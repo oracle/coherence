@@ -33,13 +33,13 @@ public class DaemonPoolGrowthPolicy
     public DaemonPoolGrowthPolicy()
         {
         this(Config.getDouble("coherence.daemonpool.workload.cpu.threshold", 0.90d),
-             Config.getInteger("coherence.daemonpool.workload.probe.samples", 2),
+             Config.getInteger("coherence.daemonpool.workload.probe.samples", 5),
              Config.getDouble("coherence.daemonpool.workload.probe.improvement", 0.02d),
              Config.getLong("coherence.daemonpool.workload.probe.cooldown", 30000L),
              Config.getInteger("coherence.daemonpool.workload.baseline.samples", 5),
              Config.getDouble("coherence.daemonpool.workload.baseline.stability", 0.10d),
              Config.getDouble("coherence.daemonpool.workload.baseline.change", 0.20d),
-             Config.getDouble("coherence.daemonpool.workload.probe.efficiency", 0.10d));
+             Config.getDouble("coherence.daemonpool.workload.probe.efficiency", 0.75d));
         }
 
     /**
@@ -130,7 +130,7 @@ public class DaemonPoolGrowthPolicy
                 double dflReference = m_dflReferenceThroughput > 0.0d
                         ? m_dflReferenceThroughput : m_dflBaselineAverage;
                 startProbe(cCurrent, cTarget, dflReference,
-                        m_dflBaselineAverage, true);
+                        m_dflBaselineAverage, sample.getBacklog(), true);
                 m_fSeekLower = false;
                 return Decision.resize(cTarget - cCurrent,
                         fContinuing
@@ -174,12 +174,14 @@ public class DaemonPoolGrowthPolicy
                         clearUpperRejection();
                         }
                     startProbe(cCurrent, cTarget, m_dflBaselineAverage,
-                            m_dflBaselineAverage, false);
+                            m_dflBaselineAverage, sample.getBacklog(), false);
                     return Decision.resize(cTarget - cCurrent,
                             "stable off-CPU saturation without runnable backlog");
                     }
                 }
-            return Decision.none();
+            return isOffCpuSaturated(sample) && !hasSustainedOffCpuSaturation(sample)
+                    ? Decision.resample()
+                    : Decision.none();
             }
 
         if (sample.getThreadCount() != m_cProbeThreads)
@@ -213,8 +215,11 @@ public class DaemonPoolGrowthPolicy
         // benchmark phase used to consume the following idle samples and be
         // rejected as a -100% result.  Pause the evaluation across a brief
         // idle gap and require a complete set of fresh active samples when
-        // work resumes.  If the pool remains idle, abandon the probe without
-        // learning an upper rejection so normal idle contraction can resume.
+        // work resumes. If the pool remains idle, restore the pre-probe
+        // worker count without learning an upper rejection. Otherwise an
+        // unevaluated grow near the end of one workload becomes the starting
+        // point for the next workload and can ratchet the pool upward across
+        // repeated idle boundaries.
         if (isIdle(sample))
             {
             m_cProbeSampleCount       = 0;
@@ -224,17 +229,23 @@ public class DaemonPoolGrowthPolicy
                 return Decision.hold("the worker-count probe is paused across an idle workload");
                 }
 
+            int cPrevious = m_cProbePrevious;
+            int cDelta    = cPrevious - sample.getThreadCount();
+
             clearProbe();
             clearBaseline();
             clearOffCpuSaturation();
-            return Decision.none("the worker-count probe was abandoned across an idle workload");
+            return cDelta == 0
+                    ? Decision.none("the worker-count probe was abandoned across an idle workload")
+                    : Decision.resize(cDelta,
+                            "the worker-count probe was reverted across an idle workload");
             }
         m_cProbeIdleSampleCount = 0;
 
         m_dflProbeThroughputTotal += sample.getThroughput();
         if (++m_cProbeSampleCount < f_cProbeSamples)
             {
-            return Decision.hold("an above-CPU worker probe still being evaluated");
+            return Decision.holdForSample("an above-CPU worker probe still being evaluated");
             }
 
         double dflAverage     = m_dflProbeThroughputTotal / m_cProbeSampleCount;
@@ -245,6 +256,7 @@ public class DaemonPoolGrowthPolicy
         int     cPrevious  = m_cProbePrevious;
         double  dflBaseline = m_dflProbeBaseline;
         double  dflPreviousThroughput = m_dflProbePreviousThroughput;
+        int     cPreviousBacklog = m_cProbePreviousBacklog;
         boolean fDownward = m_fProbeDownward;
         int     cProbeDelta = m_cProbeThreads - cPrevious;
 
@@ -264,7 +276,7 @@ public class DaemonPoolGrowthPolicy
                 }
             else
                 {
-                // Do not treat two samples that admitted this batch as a
+                // do not treat the samples that admitted this batch as a
                 // fully primed baseline for the next batch. Re-observe the
                 // retained window before another upward probe; otherwise
                 // noisy remote-client traffic can ratchet several accepted
@@ -297,7 +309,7 @@ public class DaemonPoolGrowthPolicy
             {
             setReference(cPrevious, dflBaseline);
             setUpperRejection(cPrevious, cPrevious + cProbeDelta,
-                    dflPreviousThroughput, sample.getBacklog());
+                    dflPreviousThroughput, cPreviousBacklog);
             m_ldtProbeRejected = sample.getTimestamp();
             }
         return Decision.resize(-cProbeDelta,
@@ -328,7 +340,7 @@ public class DaemonPoolGrowthPolicy
 
         if (m_cProbeThreads != 0)
             {
-            return Decision.hold("an above-CPU worker probe still being evaluated");
+            return Decision.holdForSample("an above-CPU worker probe still being evaluated");
             }
 
         if (cThreads >= sample.getMaximumThreadCount())
@@ -374,7 +386,7 @@ public class DaemonPoolGrowthPolicy
         // A rejected probe describes the workload shape under which it was
         // measured, not an eternal ceiling. A materially larger queued
         // pressure means the demand shape has changed even when noisy remote
-        // throughput cannot establish five adjacent stable samples.
+        // throughput cannot establish a stable five-sample window.
         if (fSustainedSaturation && isUpperRejectionPressureChanged(sample))
             {
             clearUpperRejection();
@@ -386,12 +398,15 @@ public class DaemonPoolGrowthPolicy
             return Decision.hold("the above-CPU worker probe cooldown");
             }
 
-        if (!fSustainedSaturation
-                && (m_cBaselineConcurrency != cThreads
+        // A queued/off-CPU ramp proves demand, but it does not provide a
+        // throughput reference against which an added worker batch can be
+        // judged.  Require the same stable baseline for every PDP probe;
+        // otherwise a rising client ramp can make an ineffective batch look
+        // proportionally useful and ratchet the pool above its knee.
+        if (m_cBaselineConcurrency != cThreads
                 || m_cBaselineSampleCount < f_cBaselineSamples)
-           )
             {
-            return Decision.hold("waiting for a stable throughput baseline");
+            return Decision.holdForSample("waiting for a stable throughput baseline");
             }
 
         int cTarget;
@@ -465,7 +480,7 @@ public class DaemonPoolGrowthPolicy
                 && m_cBaselineSampleCount >= f_cBaselineSamples
                 ? m_dflBaselineAverage : sample.getThroughput();
         startProbe(sample.getThreadCount(), cThreadCount, dflBaseline,
-                dflBaseline, false);
+                dflBaseline, sample.getBacklog(), false);
         clearOffCpuSaturation();
         }
 
@@ -490,18 +505,21 @@ public class DaemonPoolGrowthPolicy
         m_cProbeIdleSampleCount   = 0;
         m_dflProbeBaseline        = 0.0d;
         m_dflProbePreviousThroughput = 0.0d;
+        m_cProbePreviousBacklog   = 0;
         m_dflProbeThroughputTotal = 0.0d;
         m_fProbeDownward          = false;
         }
 
     private void startProbe(int cPrevious, int cTarget, double dflBaseline,
-            double dflPreviousThroughput, boolean fDownward)
+            double dflPreviousThroughput, int cPreviousBacklog,
+            boolean fDownward)
         {
         m_cProbePrevious          = cPrevious;
         m_cProbeThreads           = cTarget;
         m_cProbeSampleCount       = 0;
         m_dflProbeBaseline        = dflBaseline;
         m_dflProbePreviousThroughput = dflPreviousThroughput;
+        m_cProbePreviousBacklog   = Math.max(0, cPreviousBacklog);
         m_dflProbeThroughputTotal = 0.0d;
         m_fProbeDownward          = fDownward;
         }
@@ -662,14 +680,27 @@ public class DaemonPoolGrowthPolicy
             }
 
         boolean fSameThreads = m_cBaselineConcurrency == cThreads;
+        double  dflMinimum   = fSameThreads
+                ? Math.min(m_dflBaselineMinimum, dflThroughput) : dflThroughput;
+        double  dflMaximum   = fSameThreads
+                ? Math.max(m_dflBaselineMaximum, dflThroughput) : dflThroughput;
+
+        // Stability applies to the complete observation window. Comparing
+        // only adjacent samples allowed a gradual client ramp to rise by far
+        // more than the configured tolerance while every individual step
+        // remained just under it. A probe then compared its post-grow window
+        // with a stale average and credited the traffic ramp to new workers.
         boolean fStable = fSameThreads && m_dflBaselinePrevious > 0.0d
-                && Math.abs(dflThroughput - m_dflBaselinePrevious) / m_dflBaselinePrevious
+                && dflMinimum > 0.0d
+                && (dflMaximum - dflMinimum) / dflMinimum
                         <= f_dflBaselineStability;
         if (!fStable)
             {
             m_cBaselineConcurrency = cThreads;
             m_cBaselineSampleCount = 1;
             m_dflBaselineAverage   = dflThroughput;
+            m_dflBaselineMinimum   = dflThroughput;
+            m_dflBaselineMaximum   = dflThroughput;
             }
         else
             {
@@ -678,6 +709,8 @@ public class DaemonPoolGrowthPolicy
                     / (cWeight + 1);
             m_cBaselineSampleCount = Math.min(f_cBaselineSamples,
                     m_cBaselineSampleCount + 1);
+            m_dflBaselineMinimum = dflMinimum;
+            m_dflBaselineMaximum = dflMaximum;
             }
         m_dflBaselinePrevious = dflThroughput;
 
@@ -702,6 +735,8 @@ public class DaemonPoolGrowthPolicy
         m_cBaselineSampleCount = f_cBaselineSamples;
         m_dflBaselineAverage   = dflThroughput;
         m_dflBaselinePrevious  = dflThroughput;
+        m_dflBaselineMinimum   = dflThroughput;
+        m_dflBaselineMaximum   = dflThroughput;
         }
 
     private void clearBaseline()
@@ -710,6 +745,8 @@ public class DaemonPoolGrowthPolicy
         m_cBaselineSampleCount = 0;
         m_dflBaselineAverage   = 0.0d;
         m_dflBaselinePrevious  = 0.0d;
+        m_dflBaselineMinimum   = 0.0d;
+        m_dflBaselineMaximum   = 0.0d;
         }
 
     private void setReference(int cThreads, double dflThroughput)
@@ -855,38 +892,46 @@ public class DaemonPoolGrowthPolicy
             RESIZE
             }
 
-        private Decision(Action action, int cDelta, boolean fProbe, String sReason)
+        private Decision(Action action, int cDelta, boolean fProbe, boolean fResampleSoon, String sReason)
             {
-            f_action = action;
-            f_cDelta = cDelta;
-            f_fProbe = fProbe;
-            f_sReason = sReason;
+            f_action        = action;
+            f_cDelta        = cDelta;
+            f_fProbe        = fProbe;
+            f_fResampleSoon = fResampleSoon;
+            f_sReason       = sReason;
             }
 
-        public static Decision none()                 { return new Decision(Action.NONE, 0, false, null); }
-        public static Decision none(String sReason)   { return new Decision(Action.NONE, 0, false, sReason); }
-        public static Decision hold(String sReason)   { return new Decision(Action.HOLD, 0, false, sReason); }
+        public static Decision none()                 { return new Decision(Action.NONE, 0, false, false, null); }
+        public static Decision none(String sReason)   { return new Decision(Action.NONE, 0, false, false, sReason); }
+        public static Decision resample()             { return new Decision(Action.NONE, 0, false, true, null); }
+        public static Decision hold(String sReason)   { return new Decision(Action.HOLD, 0, false, false, sReason); }
+        public static Decision holdForSample(String sReason)
+            {
+            return new Decision(Action.HOLD, 0, false, true, sReason);
+            }
         public static Decision resize(int cDelta, String sReason)
             {
             if (cDelta == 0)
                 {
                 throw new IllegalArgumentException("a resize delta must not be zero");
                 }
-            return new Decision(Action.RESIZE, cDelta, true, sReason);
+            return new Decision(Action.RESIZE, cDelta, true, false, sReason);
             }
         public static Decision grow(int cDelta, boolean fProbe, String sReason)
             {
-            return new Decision(Action.GROW, cDelta, fProbe, sReason);
+            return new Decision(Action.GROW, cDelta, fProbe, false, sReason);
             }
 
-        public Action getAction()     { return f_action; }
-        public int getDelta()         { return f_cDelta; }
-        public boolean isProbe()      { return f_fProbe; }
-        public String getReason()     { return f_sReason; }
+        public Action getAction()       { return f_action; }
+        public int getDelta()           { return f_cDelta; }
+        public boolean isProbe()        { return f_fProbe; }
+        public boolean isResampleSoon() { return f_fResampleSoon; }
+        public String getReason()       { return f_sReason; }
 
         private final Action  f_action;
         private final int     f_cDelta;
         private final boolean f_fProbe;
+        private final boolean f_fResampleSoon;
         private final String  f_sReason;
         }
 
@@ -910,12 +955,15 @@ public class DaemonPoolGrowthPolicy
     private int    m_cProbeIdleSampleCount;
     private double m_dflProbeBaseline;
     private double m_dflProbePreviousThroughput;
+    private int    m_cProbePreviousBacklog;
     private double m_dflProbeThroughputTotal;
     private long   m_ldtProbeRejected = Long.MIN_VALUE;
     private int    m_cBaselineConcurrency;
     private int    m_cBaselineSampleCount;
     private double m_dflBaselineAverage;
     private double m_dflBaselinePrevious;
+    private double m_dflBaselineMinimum;
+    private double m_dflBaselineMaximum;
     private int    m_cReferenceConcurrency;
     private double m_dflReferenceThroughput;
     private int    m_cUpperRejectedConcurrency;
