@@ -488,6 +488,23 @@ public class DaemonPoolIT
         }
 
     @Test
+    public void shouldTrackAcceptedTargetWhileDaemonStartupIsInProgress()
+        {
+        DelayedResizeDaemonPoolStub pool = new DelayedResizeDaemonPoolStub(5);
+        pool.setDaemonCountMin(1);
+        pool.setDaemonCountMax(20);
+        pool.setDaemonCount(5);
+
+        DaemonPool.ResizeTask resizeTask =
+                (DaemonPool.ResizeTask) pool._newChild("ResizeTask");
+
+        assertThat(resizeTask.resizeDaemonPool(3, "test"), is(8));
+        assertThat(pool.getDaemonCount(), is(5));
+        assertThat(pool.getDaemonCountTarget(), is(8));
+        assertThat(pool.getResizeGrowCount(), is(1L));
+        }
+
+    @Test
     public void shouldSuppressCpuBoundGrowthAtProcessorCount()
         {
         ResizeTaskDaemonPoolStub pool       = new ResizeTaskDaemonPoolStub();
@@ -564,6 +581,52 @@ public class DaemonPoolIT
         }
 
     @Test
+    public void shouldAccelerateSamplingWhileCollectingOffCpuEvidence()
+        {
+        ResizeTaskDaemonPoolStub pool       = new ResizeTaskDaemonPoolStub();
+        DaemonPool.ResizeTask    resizeTask = createResizeTask(pool, 5, 1, 20);
+
+        pool.setWorkloadAwareResizeEnabled(true);
+        pool.setWorkloadProcessorCount(5);
+        pool.setBacklog(100);
+        pool.setActiveAssociationCount(20);
+        pool.setWorkerCpuNanos(500000000L);
+        configureRun(resizeTask, pool, 5, 0L, 0L, 1000.0d, 0, 5000L, 5);
+        resizeTask.setLastWorkerCpuNanos(0L);
+        pool.setStatsTaskCount(1000L);
+        pool.setStatsActiveMillis(5000L);
+
+        resizeTask.run();
+
+        assertThat(pool.getDaemonCount(), is(5));
+        assertThat(pool.getScheduledMillis(), is(1000L));
+        assertThat(resizeTask.getPeriodMillis(), is(1000L));
+        }
+
+    @Test
+    public void shouldNotOversampleWhileCollectingOffCpuEvidence()
+        {
+        ResizeTaskDaemonPoolStub pool       = new ResizeTaskDaemonPoolStub();
+        DaemonPool.ResizeTask    resizeTask = createResizeTask(pool, 5, 1, 20);
+
+        pool.setWorkloadAwareResizeEnabled(true);
+        pool.setWorkloadProcessorCount(5);
+        pool.setBacklog(100);
+        pool.setActiveAssociationCount(20);
+        pool.setWorkerCpuNanos(500000000L);
+        configureRun(resizeTask, pool, 5, 0L, 0L, 1000.0d, 0, 100L, 5);
+        resizeTask.setLastWorkerCpuNanos(0L);
+        pool.setStatsTaskCount(1000L);
+        pool.setStatsActiveMillis(5000L);
+
+        resizeTask.run();
+
+        assertThat(pool.getDaemonCount(), is(5));
+        assertThat(pool.getScheduledMillis(), is(1000L));
+        assertThat(resizeTask.getPeriodMillis(), is(1000L));
+        }
+
+    @Test
     public void shouldRevertAboveProcessorProbeWithoutThroughputBenefit()
         {
         ResizeTaskDaemonPoolStub pool       = new ResizeTaskDaemonPoolStub();
@@ -576,9 +639,9 @@ public class DaemonPoolIT
         configureRun(resizeTask, pool, 5, 0L, 0L, 1000.0d, 0, 500L, 5);
         resizeTask.setLastWorkerCpuNanos(0L);
 
-        // Sustained off-CPU saturation now starts the probe after three
-        // samples without waiting for the five-sample throughput baseline.
-        for (int i = 1; i <= 3; i++)
+        // The above-CPU probe requires five stable baseline samples before
+        // applying the complete growth batch from five to seven workers.
+        for (int i = 1; i <= 5; i++)
             {
             resizeTask.setLastRunMillis(Base.getSafeTimeMillis() - 1000L);
             resizeTask.setLastWorkerCpuSampleMillis(Base.getSafeTimeMillis() - 1000L);
@@ -587,11 +650,11 @@ public class DaemonPoolIT
             pool.setStatsActiveMillis(i * 5000L);
 
             resizeTask.run();
-            assertThat(pool.getDaemonCount(), is(i < 3 ? 5 : 7));
+            assertThat(pool.getDaemonCount(), is(i < 5 ? 5 : 7));
             }
 
         pool.setActiveDaemonCount(7);
-        for (int i = 4; i <= 5; i++)
+        for (int i = 6; i <= 10; i++)
             {
             resizeTask.setLastRunMillis(Base.getSafeTimeMillis() - 1000L);
             resizeTask.setLastWorkerCpuSampleMillis(Base.getSafeTimeMillis() - 1000L);
@@ -600,7 +663,7 @@ public class DaemonPoolIT
             pool.setStatsActiveMillis(i * 5000L);
 
             resizeTask.run();
-            assertThat(pool.getDaemonCount(), is(i < 5 ? 7 : 5));
+            assertThat(pool.getDaemonCount(), is(i < 10 ? 7 : 5));
             }
 
         assertTrue(pool.getLastWorkloadGrowthDecision()
@@ -1191,6 +1254,40 @@ public class DaemonPoolIT
         protected long    m_cWorkerCpuNanos = -1L;
         protected long    m_ldtStatsLastResetMillis;
         protected long    m_ldtStatsLastResizeMillis;
+        }
+
+    /**
+     * A pool whose live daemon array deliberately trails its accepted target,
+     * as it can while a large platform-worker batch is being started.
+     */
+    protected static class DelayedResizeDaemonPoolStub
+            extends ResizeTaskDaemonPoolStub
+        {
+        protected DelayedResizeDaemonPoolStub(int cActual)
+            {
+            m_cActual = cActual;
+            }
+
+        @Override
+        public int getDaemonCount()
+            {
+            return m_cActual;
+            }
+
+        @Override
+        public synchronized void setDaemonCount(int cThreads)
+            {
+            m_cTarget = cThreads;
+            }
+
+        @Override
+        protected int getDaemonCountTarget()
+            {
+            return m_cTarget;
+            }
+
+        private final int m_cActual;
+        private int       m_cTarget;
         }
 
     protected static class TestDaemonPool
