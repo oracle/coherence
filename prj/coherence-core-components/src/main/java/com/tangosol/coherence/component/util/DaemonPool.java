@@ -1741,6 +1741,20 @@ public class DaemonPool
         {
         return isStarted() ? getDaemons().length : __m_DaemonCount;
         }
+
+    /**
+     * Return the target number of daemons for the current resize operation.
+     *
+     * Unlike {@link #getDaemonCount()}, this value reflects a resize request
+     * immediately, while daemon creation or retirement may still be in
+     * progress.
+     *
+     * @return the target daemon count
+     */
+    protected int getDaemonCountTarget()
+        {
+        return __m_DaemonCount;
+        }
     
     // Accessor for the property "DaemonCountMax"
     /**
@@ -5546,6 +5560,13 @@ public class DaemonPool
          * The stateful workload-aware growth policy.
          */
         private transient DaemonPoolGrowthPolicy m_policyGrowth;
+
+        /**
+         * Whether the policy is gathering evidence that should be sampled at
+         * the worker CPU sampling cadence rather than the relaxed resize
+         * cadence.
+         */
+        private transient boolean m_fWorkloadResampleSoon;
         
         /**
          * Property LastResize
@@ -6388,6 +6409,7 @@ public class DaemonPool
                 }
 
             DaemonPoolGrowthPolicy.Decision decision = getGrowthPolicy().evaluateProbe(sample);
+            m_fWorkloadResampleSoon |= decision.isResampleSoon();
             if (decision.getReason() != null)
                 {
                 getDaemonPool().recordWorkloadGrowthDecision(decision.getReason(), false);
@@ -6410,6 +6432,7 @@ public class DaemonPool
 
             DaemonPoolGrowthPolicy.Decision decision = getGrowthPolicy().requestGrowth(
                     m_sampleWorkload, cRequested);
+            m_fWorkloadResampleSoon |= decision.isResampleSoon();
             if (decision.getAction() != DaemonPoolGrowthPolicy.Decision.Action.GROW)
                 {
                 getDaemonPool().recordWorkloadGrowthDecision(decision.getReason(), true);
@@ -6591,7 +6614,15 @@ public class DaemonPool
             
             pool.setDaemonCount(cNew);
 
-            int cApplied = pool.getDaemonCount();
+            // Starting or retiring a large batch is asynchronous. Use the
+            // accepted target rather than the current daemon-array length so
+            // the resize controller retains the direction of the resize and
+            // the workload policy evaluates the requested batch as a single
+            // throughput probe after the transition completes. Reading the
+            // current array length here can make a slow transition look like
+            // an external series of partial resizes, losing the active probe
+            // and allowing each partial step to ratchet the pool upward.
+            int cApplied = pool.getDaemonCountTarget();
             pool.recordResize(cCurrent, cApplied, sReason);
 
             return cApplied;
@@ -6629,6 +6660,8 @@ public class DaemonPool
             boolean fCountOverutilized = false;
             boolean fPreserveResize    = false;
             boolean fWorkerCpuSampled  = false;
+
+            m_fWorkloadResampleSoon = false;
             
             if (pool.isInTransition())
                 {
@@ -6916,6 +6949,19 @@ public class DaemonPool
                     setLastWorkerCpuSampleMillis(ldtNow);
                     }
                 setLastResize(fPreserveResize ? cLast : cResize);
+
+                if (m_fWorkloadResampleSoon)
+                    {
+                    long cSamplePeriod = Math.max(getPeriodMin(),
+                            pool.getWorkloadCpuSamplePeriodMillis());
+                    // Probe and baseline evidence must span genuine sampling
+                    // intervals.  Merely capping a slower resize period let an
+                    // already-accelerated 100 ms period collect all five
+                    // throughput samples during a short ramp and retain an
+                    // otherwise inefficient worker batch.
+                    cPeriod = cSamplePeriod;
+                    setPeriodMillis(cSamplePeriod);
+                    }
 
                 pool.schedule(this, cPeriod);
                 }

@@ -47,6 +47,7 @@ public class DaemonPoolGrowthPolicyTest
 
         assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
         assertThat(decision.getReason(), is("CPU-bound work at the CPU allocation"));
+        assertThat(decision.isResampleSoon(), is(false));
         }
 
     @Test
@@ -116,6 +117,7 @@ public class DaemonPoolGrowthPolicyTest
         decision = policy.evaluateProbe(sample(2000L, 7, 1, 40, 5, 100, 20,
                 0.30d, 1005.0d, DaemonPoolSizing.Role.SERVICE));
         assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
+        assertThat(decision.isResampleSoon(), is(true));
 
         decision = policy.evaluateProbe(sample(3000L, 7, 1, 40, 5, 100, 20,
                 0.30d, 1000.0d, DaemonPoolSizing.Role.SERVICE));
@@ -201,6 +203,7 @@ public class DaemonPoolGrowthPolicyTest
                         0.25d, 1060.0d, DaemonPoolSizing.Role.SERVICE), 6);
         assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
         assertThat(decision.getReason(), is("waiting for a stable throughput baseline"));
+        assertThat(decision.isResampleSoon(), is(true));
 
         policy.evaluateProbe(sample(4000L, 6, 1, 40, 5, 100, 20,
                 0.25d, 1060.0d, DaemonPoolSizing.Role.SERVICE));
@@ -242,7 +245,7 @@ public class DaemonPoolGrowthPolicyTest
         }
 
     @Test
-    public void shouldAbandonAnUpwardProbeAfterAStableIdleWorkloadGap()
+    public void shouldRevertAnUpwardProbeAfterAStableIdleWorkloadGap()
         {
         DaemonPoolGrowthPolicy policy = policy();
         DaemonPoolGrowthPolicy.Sample baseline = sample(1000L, 16, 1, 512, 16,
@@ -258,9 +261,10 @@ public class DaemonPoolGrowthPolicyTest
                         0, 0, 0, 0.0d, 0.0d,
                         DaemonPoolSizing.Role.BLOCKING_IO));
 
-        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.NONE));
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.RESIZE));
+        assertThat(decision.getDelta(), is(-8));
         assertThat(decision.getReason(),
-                is("the worker-count probe was abandoned across an idle workload"));
+                is("the worker-count probe was reverted across an idle workload"));
         assertThat(policy.isProbeActive(), is(false));
         }
 
@@ -286,23 +290,143 @@ public class DaemonPoolGrowthPolicyTest
         }
 
     @Test
-    public void shouldProbeSustainedOffCpuWorkDuringAnUnstableRamp()
+    public void shouldRejectAnInefficientAboveCpuProbe()
+        {
+        DaemonPoolGrowthPolicy policy = efficientPolicy();
+        DaemonPoolGrowthPolicy.Sample baseline = sample(1000L, 128, 1, 2048, 64,
+                128, 100, 0, 0.05d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO);
+
+        prime(policy, baseline, 5);
+        DaemonPoolGrowthPolicy.Decision decision = policy.requestGrowth(baseline, 128);
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.GROW));
+        assertThat(decision.getDelta(), is(42));
+        policy.onProbeApplied(baseline, 170);
+
+        for (int i = 1; i < 5; i++)
+            {
+            decision = policy.evaluateProbe(sample(1000L + i * 1000L,
+                    170, 1, 2048, 64, 170, 100, 0, 0.05d, 1100.0d,
+                    DaemonPoolSizing.Role.BLOCKING_IO));
+            assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
+            }
+        decision = policy.evaluateProbe(sample(6000L, 170, 1, 2048, 64,
+                170, 100, 0, 0.05d, 1100.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.RESIZE));
+        assertThat(decision.getDelta(), is(-42));
+        }
+
+    @Test
+    public void shouldRetainAnEfficientAboveCpuProbe()
+        {
+        DaemonPoolGrowthPolicy policy = efficientPolicy();
+        DaemonPoolGrowthPolicy.Sample baseline = sample(1000L, 128, 1, 2048, 64,
+                128, 100, 0, 0.05d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO);
+
+        prime(policy, baseline, 5);
+        policy.onProbeApplied(baseline, 170);
+
+        DaemonPoolGrowthPolicy.Decision decision = null;
+        for (int i = 1; i <= 5; i++)
+            {
+            decision = policy.evaluateProbe(sample(1000L + i * 1000L,
+                    170, 1, 2048, 64, 170, 100, 0, 0.05d, 1300.0d,
+                    DaemonPoolSizing.Role.BLOCKING_IO));
+            }
+
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.NONE));
+        assertThat(policy.isProbeActive(), is(false));
+        }
+
+    @Test
+    public void shouldWaitForStableThroughputDuringAnOffCpuRamp()
         {
         DaemonPoolGrowthPolicy policy = policy();
 
-        policy.evaluateProbe(sample(1000L, 16, 1, 512, 16, 100, 100,
-                0.10d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO));
-        policy.evaluateProbe(sample(2000L, 16, 1, 512, 16, 100, 100,
-                0.10d, 1400.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+        assertThat(policy.evaluateProbe(sample(1000L, 16, 1, 512, 16, 100, 100,
+                0.10d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO)).isResampleSoon(), is(true));
+        assertThat(policy.evaluateProbe(sample(2000L, 16, 1, 512, 16, 100, 100,
+                0.10d, 1400.0d, DaemonPoolSizing.Role.BLOCKING_IO)).isResampleSoon(), is(true));
         policy.evaluateProbe(sample(3000L, 16, 1, 512, 16, 100, 100,
                 0.10d, 1900.0d, DaemonPoolSizing.Role.BLOCKING_IO));
 
         DaemonPoolGrowthPolicy.Decision decision = policy.requestGrowth(
                 sample(3000L, 16, 1, 512, 16, 100, 100,
                         0.10d, 1900.0d, DaemonPoolSizing.Role.BLOCKING_IO), 16);
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
+        assertThat(decision.getReason(), is("waiting for a stable throughput baseline"));
+
+        policy.evaluateProbe(sample(4000L, 16, 1, 512, 16, 100, 100,
+                0.10d, 1900.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+        policy.evaluateProbe(sample(5000L, 16, 1, 512, 16, 100, 100,
+                0.10d, 1900.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+        decision = policy.requestGrowth(sample(5000L, 16, 1, 512, 16,
+                100, 100, 0.10d, 1900.0d,
+                DaemonPoolSizing.Role.BLOCKING_IO), 16);
         assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.GROW));
         assertThat(decision.getDelta(), is(8));
         assertThat(decision.isProbe(), is(true));
+        }
+
+    @Test
+    public void shouldMeasureBaselineStabilityAcrossTheCompleteWindow()
+        {
+        DaemonPoolGrowthPolicy policy = efficientPolicy();
+
+        for (int i = 0; i < 5; i++)
+            {
+            policy.evaluateProbe(sample(1000L + i * 1000L,
+                    128, 1, 2048, 64, 128, 100, 0, 0.05d,
+                    1000.0d + i * 50.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+            }
+
+        DaemonPoolGrowthPolicy.Decision decision = policy.requestGrowth(
+                sample(5000L, 128, 1, 2048, 64, 128, 100, 0,
+                        0.05d, 1200.0d, DaemonPoolSizing.Role.BLOCKING_IO), 128);
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
+        assertThat(decision.getReason(), is("waiting for a stable throughput baseline"));
+
+        for (int i = 1; i <= 5; i++)
+            {
+            policy.evaluateProbe(sample(5000L + i * 1000L,
+                    128, 1, 2048, 64, 128, 100, 0, 0.05d,
+                    1200.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+            }
+        decision = policy.requestGrowth(sample(10000L, 128, 1, 2048, 64,
+                128, 100, 0, 0.05d, 1200.0d,
+                DaemonPoolSizing.Role.BLOCKING_IO), 128);
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.GROW));
+        assertThat(decision.isProbe(), is(true));
+        }
+
+    @Test
+    public void shouldCompareRejectedProbePressureWithItsPreProbeBacklog()
+        {
+        DaemonPoolGrowthPolicy policy = policy();
+        DaemonPoolGrowthPolicy.Sample baseline = sample(1000L, 16, 1, 512, 16,
+                1000, 0, 0.10d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO);
+
+        prime(policy, baseline);
+        policy.onProbeApplied(baseline, 24);
+        policy.evaluateProbe(sample(2000L, 24, 1, 512, 16,
+                100, 0, 0.10d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+        policy.evaluateProbe(sample(3000L, 24, 1, 512, 16,
+                100, 0, 0.10d, 1000.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+
+        for (int i = 0; i < 3; i++)
+            {
+            policy.evaluateProbe(sample(4000L + i * 1000L,
+                    16, 1, 512, 16, 1500, 0, 0.10d, 1000.0d,
+                    DaemonPoolSizing.Role.BLOCKING_IO));
+            }
+        DaemonPoolGrowthPolicy.Decision decision = policy.requestGrowth(
+                sample(40000L, 16, 1, 512, 16,
+                        1500, 0, 0.10d, 1000.0d,
+                        DaemonPoolSizing.Role.BLOCKING_IO), 16);
+
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
+        assertThat(decision.getReason(),
+                is("the learned worker-probe bound for this workload"));
         }
 
     @Test
@@ -330,6 +454,16 @@ public class DaemonPoolGrowthPolicyTest
                 sample(6000L, 16, 1, 512, 16,
                         200, 0, 0.10d, 800.0d,
                         DaemonPoolSizing.Role.BLOCKING_IO), 16);
+        assertThat(decision.getAction(), is(DaemonPoolGrowthPolicy.Decision.Action.HOLD));
+        assertThat(decision.getReason(), is("waiting for a stable throughput baseline"));
+
+        policy.evaluateProbe(sample(7000L, 16, 1, 512, 16,
+                200, 0, 0.10d, 800.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+        policy.evaluateProbe(sample(8000L, 16, 1, 512, 16,
+                200, 0, 0.10d, 800.0d, DaemonPoolSizing.Role.BLOCKING_IO));
+        decision = policy.requestGrowth(sample(8000L, 16, 1, 512, 16,
+                200, 0, 0.10d, 800.0d,
+                DaemonPoolSizing.Role.BLOCKING_IO), 16);
         assertThat(decision.getReason(), decision.getAction(),
                 is(DaemonPoolGrowthPolicy.Decision.Action.GROW));
         assertThat(decision.getDelta(), is(8));
@@ -635,12 +769,25 @@ public class DaemonPoolGrowthPolicyTest
         return new DaemonPoolGrowthPolicy(0.90d, 2, 0.02d, 30000L);
         }
 
+    private static DaemonPoolGrowthPolicy efficientPolicy()
+        {
+        return new DaemonPoolGrowthPolicy(0.90d, 5, 0.02d, 30000L,
+                5, 0.10d, 0.20d, 0.75d);
+        }
+
     private static void prime(DaemonPoolGrowthPolicy policy,
             DaemonPoolGrowthPolicy.Sample sample)
         {
-        policy.evaluateProbe(sample);
-        policy.evaluateProbe(sample);
-        policy.evaluateProbe(sample);
+        prime(policy, sample, 3);
+        }
+
+    private static void prime(DaemonPoolGrowthPolicy policy,
+            DaemonPoolGrowthPolicy.Sample sample, int cSamples)
+        {
+        for (int i = 0; i < cSamples; i++)
+            {
+            policy.evaluateProbe(sample);
+            }
         }
 
     private static void establishReference(DaemonPoolGrowthPolicy policy,
