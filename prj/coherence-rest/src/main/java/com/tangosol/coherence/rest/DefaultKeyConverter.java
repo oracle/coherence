@@ -100,10 +100,7 @@ public class DefaultKeyConverter
             {
             if (Date.class.equals(m_clzKey))
                 {
-                synchronized (DATE_FORMAT)
-                    {
-                    return DATE_FORMAT.parse(sKey);
-                    }
+                return DATE_FORMAT.parse(sKey);
                 }
             if (m_ctorFromString == null)
                 {
@@ -124,10 +121,7 @@ public class DefaultKeyConverter
         {
         if (Date.class.equals(m_clzKey))
             {
-            synchronized (DATE_FORMAT)
-                {
-                return DATE_FORMAT.format(oKey);
-                }
+            return DATE_FORMAT.format(oKey);
             }
         if (UUID.class.equals(m_clzKey) || UID.class.equals(m_clzKey))
             {
