@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  ~ Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+  ~ Copyright (c) 2000, 2026, Oracle and/or its affiliates.
   ~
   ~ Licensed under the Universal Permissive License v 1.0 as shown at
   ~ https://oss.oracle.com/licenses/upl.
@@ -71,20 +71,14 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
         <configuration>
-          <!-- coherence-discovery need to run on JDK 7 VM as well, hence source is set as 1.7 -->
-          <source>${java.version.seven}</source>
-          <target>${java.version.seven}</target>
+          <source>${java.version}</source>
+          <target>${java.version}</target>
           <includes>
             <include>com/tangosol/discovery/**/*.java</include>
           </includes>
         </configuration>
       </plugin>
 
-      <!-- make sure that only JDK 7 API's are used -->
-      <plugin>
-        <groupId>org.codehaus.mojo</groupId>
-        <artifactId>animal-sniffer-maven-plugin</artifactId>
-      </plugin>
     </plugins>
   </build>
 
