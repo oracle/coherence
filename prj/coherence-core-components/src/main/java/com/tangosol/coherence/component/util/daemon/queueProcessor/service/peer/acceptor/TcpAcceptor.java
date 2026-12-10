@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -3894,16 +3894,21 @@ public class TcpAcceptor
             // import com.tangosol.util.ThreadGate;
             
             ThreadGate gate = getThreadGate();
+            boolean    fClosed;
             gate.barEntry(-1L);
             try
                 {
                 notifyWaitingThreads();
-                return super.closeInternal(fNotify, e, cMillis);
+                fClosed = super.closeInternal(fNotify, e, cMillis);
                 }
             finally
                 {
                 gate.open();
                 }
+
+            // the last worker may have exited while the entry barrier prevented
+            // its close-on-exit attempt; retry after releasing that barrier
+            return fClosed || super.closeInternal(fNotify, e, 0L);
             }
         
         // Accessor for the property "ClusterName"
