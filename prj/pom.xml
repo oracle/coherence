@@ -716,7 +716,14 @@
 
     <!-- library dependency versions -->
     <asciidoctor.diagram.version>2.0.2</asciidoctor.diagram.version>
-    <asm.version>7.2</asm.version>
+    <!--
+         When changing asm.version, also change the value of the constant
+         defined in com.tangosol.util.asm.BaseClassReaderInternal#MAX_MAJOR_VERSION
+         to have the same value as the latest class opcode defined in
+         org.objectweb.asm.Opcodes.  As of ASM 9.11.1, this is Opcodes.V28
+         whose value is 72.
+    -->
+    <asm.version>9.11.1</asm.version>
     <bdb.version>6.2.31</bdb.version>
     <bnd.version>6.4.0</bnd.version>
     <com.sun.xml.bind.version>2.3.0</com.sun.xml.bind.version>
