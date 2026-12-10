@@ -12,6 +12,7 @@ import com.oracle.coherence.testing.util.CoherenceModeHelper;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -20,7 +21,9 @@ import java.nio.charset.StandardCharsets;
 
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,10 +33,12 @@ import java.util.jar.JarOutputStream;
 
 import javax.xml.transform.Source;
 import javax.xml.transform.Result;
+import javax.xml.transform.stream.StreamSource;
 
 import javax.xml.validation.Schema;
 import javax.xml.validation.SchemaFactory;
 import javax.xml.validation.Validator;
+import javax.xml.validation.ValidatorHandler;
 
 import org.junit.After;
 import org.junit.Before;
@@ -52,6 +57,7 @@ import org.xml.sax.InputSource;
 import org.xml.sax.Parser;
 import org.xml.sax.SAXException;
 import org.xml.sax.SAXNotRecognizedException;
+import org.xml.sax.SAXNotSupportedException;
 import org.xml.sax.XMLReader;
 
 import static org.hamcrest.CoreMatchers.anyOf;
@@ -297,6 +303,171 @@ public class SaxParserTest
         }
 
     @Test
+    public void testUnsupportedSchemaFactoryRetriesWithJdk()
+            throws Exception
+        {
+        File fileSchema = m_tempFolder.newFile();
+        Files.write(fileSchema.toPath(), TEST_SCHEMA.getBytes(StandardCharsets.UTF_8));
+        SchemaFactory schemaFactory = new UnsupportedSchemaFactory()
+            {
+            @Override
+            public void setProperty(String sName, Object oValue)
+                    throws SAXNotSupportedException
+                {
+                if (XML_ACCESS_EXTERNAL_SCHEMA.equals(sName))
+                    {
+                    assertEquals("file", oValue);
+                    throw new SAXNotSupportedException(sName);
+                    }
+                assertEquals(XML_ACCESS_EXTERNAL_DTD, sName);
+                assertEquals("", oValue);
+                }
+            };
+        AtomicInteger cRetries = new AtomicInteger();
+
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            new SaxParser().validateXsd("<root xmlns=\"urn:test\">value</root>",
+                    Collections.singletonList(fileSchema.getAbsolutePath()), schemaFactory, () ->
+                        {
+                        cRetries.incrementAndGet();
+                        return SaxParser.createDefaultSchemaFactory();
+                        });
+            assertEquals(1, cRetries.get());
+            }
+        }
+
+    @Test
+    public void testUnsupportedValidatorReopensSchemaSourcesForJdk()
+            throws Exception
+        {
+        SchemaFactory schemaFactory = schemaFactoryWithValidator(new UnsupportedValidator());
+        AtomicInteger cOpened = new AtomicInteger();
+        AtomicBoolean fFirstClosed = new AtomicBoolean();
+        SaxParser parser = new SaxParser()
+            {
+            @Override
+            protected Source[] resolveSchemaSources(List<String> listSchemaUris)
+                {
+                if (cOpened.incrementAndGet() == 1)
+                    {
+                    return new Source[] {new StreamSource(new StringReader(TEST_SCHEMA)
+                        {
+                        @Override
+                        public void close()
+                            {
+                            fFirstClosed.set(true);
+                            super.close();
+                            }
+                        })};
+                    }
+                assertTrue("The first schema source must be closed before reopening", fFirstClosed.get());
+                return new Source[] {new StreamSource(new StringReader(TEST_SCHEMA))};
+                }
+            };
+
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            parser.validateXsd("<root xmlns=\"urn:test\">value</root>",
+                    Collections.singletonList("schema.xsd"), schemaFactory, SaxParser::createDefaultSchemaFactory);
+            assertEquals(2, cOpened.get());
+            }
+        }
+
+    @Test
+    public void testSchemaValidationFailsClosedWhenFallbackRejectsProperty()
+            throws Exception
+        {
+        AtomicInteger cRetries = new AtomicInteger();
+        SaxParser parser = new SaxParser()
+            {
+            @Override
+            protected Source[] resolveSchemaSources(List<String> listSchemaUris)
+                {
+                throw new AssertionError("Schema sources must only be opened after applying both properties");
+                }
+            };
+
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            SAXException e = expectSaxException(() -> parser.validateXsd("<root/>",
+                    Collections.singletonList("unused.xsd"), new UnsupportedSchemaFactory(), () ->
+                        {
+                        cRetries.incrementAndGet();
+                        return new UnsupportedSchemaFactory();
+                        }));
+            assertEquals(1, cRetries.get());
+            assertThat(e.getMessage(), containsString(XML_ACCESS_EXTERNAL_DTD));
+            assertTrue(e.getCause() instanceof SAXNotRecognizedException);
+            assertEquals(1, e.getSuppressed().length);
+            assertTrue(e.getSuppressed()[0].getCause() instanceof SAXNotRecognizedException);
+            }
+        }
+
+    @Test
+    public void testSchemaValidationFailsClosedWhenFallbackValidatorRejectsProperty()
+            throws Exception
+        {
+        File fileSchema = m_tempFolder.newFile();
+        Files.write(fileSchema.toPath(), TEST_SCHEMA.getBytes(StandardCharsets.UTF_8));
+
+        SAXNotRecognizedException rejection = new SAXNotRecognizedException(XML_ACCESS_EXTERNAL_SCHEMA);
+        RecordingValidator validator = new RecordingValidator()
+            {
+            @Override
+            public void setProperty(String sName, Object oValue)
+                    throws SAXNotRecognizedException
+                {
+                super.setProperty(sName, oValue);
+                if (XML_ACCESS_EXTERNAL_SCHEMA.equals(sName))
+                    {
+                    throw rejection;
+                    }
+                }
+
+            @Override
+            public void validate(Source source, Result result)
+                {
+                fail("Document validation must stop when the fallback validator rejects a required property");
+                }
+            };
+        AtomicInteger cRetries = new AtomicInteger();
+
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            SAXException e = expectSaxException(() -> new SaxParser().validateXsd(
+                    "<root xmlns=\"urn:test\">value</root>", Collections.singletonList(fileSchema.getAbsolutePath()),
+                    new UnsupportedSchemaFactory(), () ->
+                        {
+                        cRetries.incrementAndGet();
+                        return schemaFactoryWithValidator(validator);
+                        }));
+            assertThat(e.getMessage(), containsString(XML_ACCESS_EXTERNAL_SCHEMA));
+            assertSame(rejection, e.getCause());
+            assertEquals(expectedExternalAccessProperties(),
+                    validator.m_mapProperties);
+            assertEquals(1, cRetries.get());
+            }
+        }
+
+    @Test
+    public void testSchemaValidationDoesNotRetryInvalidXml()
+            throws Exception
+        {
+        File fileSchema = m_tempFolder.newFile();
+        Files.write(fileSchema.toPath(), TEST_SCHEMA.getBytes(StandardCharsets.UTF_8));
+
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            expectSaxException(() -> new SaxParser().validateXsd("<unknown xmlns=\"urn:test\"/>",
+                    Collections.singletonList(fileSchema.getAbsolutePath()), SaxParser.createDefaultSchemaFactory(), () ->
+                        {
+                        throw new AssertionError("Schema validation errors must not trigger a provider fallback");
+                        }));
+            }
+        }
+
+    @Test
     public void testRequiredProtectionSetAppliesToParserAndValidatorPaths()
             throws Exception
         {
@@ -451,6 +622,48 @@ public class SaxParserTest
         XmlDocument  xml          = simpleParser.parseXml(sXml);
 
         new SaxParser().validateXsd(sXml, xml);
+        }
+
+    private static Map<String, Object> expectedExternalAccessProperties()
+        {
+        Map<String, Object> mapProperties = new HashMap<>();
+        mapProperties.put(XML_ACCESS_EXTERNAL_DTD, "");
+        mapProperties.put(XML_ACCESS_EXTERNAL_SCHEMA, "file");
+        return mapProperties;
+        }
+
+    private static SchemaFactory schemaFactoryWithValidator(Validator validator)
+        {
+        return new UnsupportedSchemaFactory()
+            {
+            @Override
+            public void setProperty(String sName, Object oValue)
+                {
+                f_mapProperties.put(sName, oValue);
+                }
+
+            @Override
+            public Schema newSchema(Source[] aSchemas)
+                {
+                assertEquals(expectedExternalAccessProperties(), f_mapProperties);
+                return new Schema()
+                    {
+                    @Override
+                    public Validator newValidator()
+                        {
+                        return validator;
+                        }
+
+                    @Override
+                    public ValidatorHandler newValidatorHandler()
+                        {
+                        throw new UnsupportedOperationException();
+                        }
+                    };
+                }
+
+            private final Map<String, Object> f_mapProperties = new HashMap<>();
+            };
         }
 
     private static SAXException expectSaxException(CheckedRunnable runnable)
@@ -643,7 +856,7 @@ public class SaxParserTest
 
         @Override
         public void setProperty(String sName, Object oValue)
-                throws SAXNotRecognizedException
+                throws SAXNotRecognizedException, SAXNotSupportedException
             {
             throw new SAXNotRecognizedException("unsupported property: " + sName);
             }
@@ -735,6 +948,7 @@ public class SaxParserTest
         {
         @Override
         public void setProperty(String sName, Object oValue)
+                throws SAXNotRecognizedException
             {
             m_mapProperties.put(sName, oValue);
             }
