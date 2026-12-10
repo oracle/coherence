@@ -8,5 +8,6 @@
 <security-config xmlns="http://xmlns.oracle.com/coherence/coherence-security-config"
                  version="1.0">
   <allowed-classes>
+    <class name="com.tangosol.coherence.docker.TestProcessor" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>
