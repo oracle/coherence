@@ -29,6 +29,8 @@
     <class name="processor.IndexIntegrityTests$BackdoorMutatingProcessor" source="manual" executable="true"/>
     <class name="processor.IndexIntegrityTests$BackdoorSameKeyProcessor" source="manual" executable="true"/>
     <class name="processor.IndexIntegrityTests$IndexVerifierProcessor" source="manual" executable="true"/>
+    <class name="processor.InvokeFilterContentionTests$BlockingProcessor" source="manual" executable="true"/>
+    <class name="processor.InvokeFilterContentionTests$IncrementProcessor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$AtomicUpdateProcessor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$Coh14323Processor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$Coh4090Processor" source="manual" executable="true"/>
