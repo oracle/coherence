@@ -1,12 +1,15 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.internal.util;
 
 import com.tangosol.util.Base;
+
+import java.security.AccessController;
+import java.security.PrivilegedExceptionAction;
 
 /**
  * Factory and utility methods for the {@link DaemonPool} classes and
@@ -57,7 +60,8 @@ public abstract class Daemons
         {
         try
             {
-            DAEMON_POOL_CLASS = Class.forName(DAEMON_POOL);
+            DAEMON_POOL_CLASS = AccessController.doPrivileged((PrivilegedExceptionAction<Class<?>>) () ->
+                    Class.forName(DAEMON_POOL));
             }
         catch (Throwable e)
             {

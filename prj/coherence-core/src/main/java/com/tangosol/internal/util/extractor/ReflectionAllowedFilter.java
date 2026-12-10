@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.internal.util.extractor;
 
@@ -13,6 +13,9 @@ import com.tangosol.net.CacheFactory;
 import com.tangosol.util.Base;
 import com.tangosol.util.CopyOnWriteMap;
 import com.tangosol.util.Filter;
+
+import java.security.AccessController;
+import java.security.PrivilegedAction;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -498,7 +501,8 @@ public class ReflectionAllowedFilter
      * {@link ReflectionAllowedFilter} instance initialized by the value of the system property {@link #REFLECT_FILTER_PROPERTY}.
      */
     public final static ReflectionAllowedFilter INSTANCE =
-        ensureSafeFilter(Config.getProperty(REFLECT_FILTER_PROPERTY, DEFAULT_FILTER_LIST));
+        AccessController.doPrivileged((PrivilegedAction<ReflectionAllowedFilter>) () ->
+                ensureSafeFilter(Config.getProperty(REFLECT_FILTER_PROPERTY, DEFAULT_FILTER_LIST)));
 
     // ----- data members ---------------------------------------------------
     
