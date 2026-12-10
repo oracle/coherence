@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService;
@@ -21,6 +21,7 @@ import org.junit.Test;
 import java.util.HashMap;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assume.assumeFalse;
 import static org.mockito.Mockito.*;
 
 /**
@@ -36,6 +37,9 @@ public class PartitionedCacheStorageBinaryEntryTest
     @Test
     public void testExpire()
         {
+        assumeFalse("Mockito inline mocking of TDE components fails on Java 11",
+                "11".equals(System.getProperty("java.specification.version")));
+
         Binary binVal  = new Binary("value".getBytes());
         Binary binVal2 = new Binary("value2".getBytes());
 

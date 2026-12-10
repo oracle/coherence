@@ -35,6 +35,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.ArgumentMatchers.same;
@@ -220,6 +221,9 @@ public class StandardTest
     @Test
     public void shouldRecordPendingSecureResponseFromCheckPermission() throws Exception
         {
+        assumeFalse("Mockito inline mocking of TDE components fails on Java 11",
+                "11".equals(System.getProperty("java.specification.version")));
+
         AccessControllerStub        controller        = new AccessControllerStub();
         Subject                     subject           = new Subject();
         String                      sService          = "DistributedService";
