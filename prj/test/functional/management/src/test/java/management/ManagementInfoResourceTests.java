@@ -203,12 +203,8 @@ public class ManagementInfoResourceTests
         propsServer1.setProperty("test.persistence.archive.dir", m_dirArchive.getAbsolutePath());
         propsServer1.setProperty("coherence.reporter.output.directory", m_dirReporterOutput.getAbsolutePath());
 
-        if (Boolean.getBoolean("test.security.enabled"))
-            {
-            System.setProperty("java.security.debug", "access,failure,domains");
-            propsServer1.setProperty("java.security.debug", "access,failure,domains");
-            }
-
+        // keep security tracing opt-in via test.security.debug because access and domain tracing
+        // can generate hundreds of megabytes of member logs during cluster setup
         CoherenceClusterMember member1 = startCacheServer(SERVER_PREFIX + "-1", "rest", CACHE_CONFIG, propsServer1);
 
         Properties propsServer2 = new Properties();
