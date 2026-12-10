@@ -3137,27 +3137,21 @@ public class Storage
         PartitionedCache.InvocationContext ctxInvoke = fInvoke ? getService().getInvocationContext() : null;
 
         // replace all valid keys with corresponding entries or statuses
-        // Note: for QUERY_INVOKE the keys are sorted to avoid a deadldock
+        // for QUERY_INVOKE the keys are sorted to avoid a deadlock
         for (int i = 0, c = aoResult.length; i < c; i++)
             {
-            Binary binKey   = (Binary) aoResult[i];
+            Binary      binKey = (Binary) aoResult[i];
+            EntryStatus status = fInvoke ? ctxInvoke.lockEntry(this, binKey, false) : null;
+
+            // for an invocation, read under the lock so the processor sees the latest value
             Binary binValue = (Binary) mapPrime.get(binKey);
-
-            if (binValue != null) // must've expired if it's null
+            if (binValue != null) // the entry may have expired or been removed
                 {
-                EntryStatus status = fInvoke
-                                     ? ctxInvoke.lockEntry(this, binKey, false)
-                                     : null;
+                BinaryEntry entry = fInvoke
+                                    ? status.getBinaryEntry().setBinaryValue(binValue)
+                                    : instantiateBinaryEntry(binKey, binValue, true);
 
-                BinaryEntry entry  = fInvoke
-                                     ? status.getBinaryEntry().setBinaryValue(binValue)
-                                     : instantiateBinaryEntry(binKey, binValue, true);
-
-                // Check (after locking the key or creating a read-only copy) that the
-                // BinaryEntry still matches the filter.
-                //
-                // The value might have changed after the initial filtering, so we need to
-                // re-read and re-evaluate after we have locked it or copied it (COH-1209, COH-3647)
+                // re-evaluate because the value may have changed since filtering (COH-1209, COH-3647)
                 if (filterOrig == null || InvocableMapHelper.evaluateEntry(filterOrig, entry))
                     {
                     aoResult[cResults++] = fInvoke ? status : entry;
