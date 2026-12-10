@@ -569,6 +569,7 @@ public class SafeStubJmxDiscoveryTests
             Path log = directory.resolve(sName + "-client.log");
             List<String> command = new ArrayList<>(Arrays.asList(
                     Paths.get(System.getProperty("test.jvm.java.home", System.getProperty("java.home")), "bin", "java").toString(),
+                    "-Djava.net.preferIPv4Stack=true",
                     "-cp", memberClasspath()));
             command.addAll(options);
             command.add(ClientMain.class.getName());
@@ -627,6 +628,7 @@ public class SafeStubJmxDiscoveryTests
 
             List<String> command = new ArrayList<>(Arrays.asList(
                     Paths.get(System.getProperty("test.jvm.java.home", System.getProperty("java.home")), "bin", "java").toString(),
+                    "-Djava.net.preferIPv4Stack=true",
                     "-cp", memberClasspath(),
                     "-Dcoherence.cluster=" + cluster.clusterName,
                     "-Dcoherence.clusterport=" + cluster.clusterPort,
