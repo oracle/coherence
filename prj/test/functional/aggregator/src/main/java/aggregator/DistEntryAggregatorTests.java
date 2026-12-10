@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -11,21 +11,29 @@ package aggregator;
 import com.oracle.bedrock.runtime.coherence.CoherenceClusterMember;
 import com.oracle.coherence.testing.AbstractFunctionalTest;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
+import com.tangosol.net.partition.PartitionSet;
+import com.tangosol.util.CompositeKey;
 import com.tangosol.util.Filter;
 import com.tangosol.util.InvocableMap;
 
 import com.tangosol.util.NullImplementation;
+import com.tangosol.util.aggregator.Count;
 import com.tangosol.util.aggregator.DoubleSum;
 import com.tangosol.util.extractor.IdentityExtractor;
+import com.tangosol.util.extractor.KeyExtractor;
 import com.tangosol.util.extractor.ReflectionExtractor;
 import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.EqualsFilter;
+import com.tangosol.util.filter.PartitionedFilter;
 import data.Trade;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Properties;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 
@@ -64,6 +72,43 @@ public class DistEntryAggregatorTests
         System.setProperty("coherence.distributed.localstorage", "true");
 
         AbstractEntryAggregatorTests._startup();
+        }
+
+    @Test
+    public void shouldCountEachMatchingKeyOnceInSinglePartition()
+        {
+        NamedCache<CompositeKey<String, Integer>, String> cache = getNamedCache("dist-single-partition-count");
+        try
+            {
+            PartitionedService service = (PartitionedService) cache.getCacheService();
+            int cPartitions = service.getPartitionCount();
+            assertEquals(257, cPartitions);
+
+            String sGroup = "group";
+            CompositeKey<String, Integer> keyAbsent = new CompositeKey<>(sGroup, 0);
+            int nPartition = service.getKeyPartitioningStrategy().getKeyPartition(keyAbsent);
+            PartitionSet parts = new PartitionSet(cPartitions, nPartition);
+            Map<CompositeKey<String, Integer>, String> entries = Map.of(
+                    new CompositeKey<>(sGroup, 1), "one",
+                    new CompositeKey<>(sGroup, 2), "two",
+                    new CompositeKey<>(sGroup, 3), "three");
+
+            // use a value index so the query takes the indexed path and still has to evaluate the key filter
+            cache.addIndex(IdentityExtractor.INSTANCE(), false, null);
+            cache.putAll(entries);
+
+            assertEquals(Integer.valueOf(0), cache.aggregate(new PartitionedFilter<>(
+                    new EqualsFilter<>(new KeyExtractor<>(), keyAbsent), parts), new Count<>()));
+            for (CompositeKey<String, Integer> key : entries.keySet())
+                {
+                assertEquals("Count for " + key, Integer.valueOf(1), cache.aggregate(new PartitionedFilter<>(
+                        new EqualsFilter<>(new KeyExtractor<>(), key), parts), new Count<>()));
+                }
+            }
+        finally
+            {
+            cache.destroy();
+            }
         }
 
     @Test
