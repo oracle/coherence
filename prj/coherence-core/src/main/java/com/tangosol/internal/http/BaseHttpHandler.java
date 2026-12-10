@@ -208,6 +208,23 @@ public abstract class BaseHttpHandler
         Object  oEntity = response.getEntity();
         int     nLength = oEntity == null ? -1 : 0;
 
+        if (oEntity == null)
+            {
+            Headers requestHeaders = exchange.getRequestHeaders();
+            String  sContentLength = requestHeaders.getFirst("Content-Length");
+            if (!requestHeaders.containsKey("Transfer-Encoding")
+                    && (sContentLength == null || Long.parseLong(sContentLength) == 0))
+                {
+                // complete the input before the JDK marks an empty response as finished
+                exchange.getRequestBody().close();
+                }
+            else
+                {
+                // avoid waiting for an unread request body before sending the response
+                headers.set("Connection", "close");
+                }
+            }
+
         exchange.sendResponseHeaders(response.getStatus().getStatusCode(), nLength);
 
         if (oEntity != null)
