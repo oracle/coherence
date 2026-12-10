@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,6 +10,9 @@ import com.tangosol.coherence.config.Config;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.OperationalContext;
 import com.tangosol.util.Base;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
+import java.security.PrivilegedExceptionAction;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
 
@@ -115,7 +118,8 @@ public abstract class Daemons
      * Coherence ForkJoinPool parallelism.
      */
     private static final int FORK_JOIN_POOL_PARALLELISM =
-            Config.getInteger("coherence.forkjoinpool.parallelism", Runtime.getRuntime().availableProcessors());
+            AccessController.doPrivileged((PrivilegedAction<Integer>) () ->
+                    Config.getInteger("coherence.forkjoinpool.parallelism", Runtime.getRuntime().availableProcessors()));
     /**
      * The DaemonPool class.
      */
@@ -127,9 +131,11 @@ public abstract class Daemons
         {
         try
             {
-            DAEMON_POOL_CLASS = Class.forName(DAEMON_POOL);
+            DAEMON_POOL_CLASS = AccessController.doPrivileged((PrivilegedExceptionAction<Class<?>>) () ->
+                    Class.forName(DAEMON_POOL));
             FORK_JOIN_POOL    = FORK_JOIN_POOL_PARALLELISM > 1
-                                ? new ForkJoinPool(FORK_JOIN_POOL_PARALLELISM, ForkJoinPoolWorker::new, null, false)
+                                ? AccessController.doPrivileged((PrivilegedAction<ForkJoinPool>) () ->
+                                        new ForkJoinPool(FORK_JOIN_POOL_PARALLELISM, ForkJoinPoolWorker::new, null, false))
                                 : null;
             }
         catch (Throwable e)
