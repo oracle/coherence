@@ -2501,7 +2501,7 @@ public class Storage
 
             Advancer advancer = (Advancer) _newChild("Advancer");
 
-            advancer.setIterator(new SimpleEnumerator(result.getResults()));
+            advancer.setIterator(new SimpleEnumerator(result.getResults(), 0, result.getCount()));
             advancer.setSize(result.getCount());
             advancer.setFilter(result.getFilterRemaining());
             advancer.setFilterOriginal(filter);
