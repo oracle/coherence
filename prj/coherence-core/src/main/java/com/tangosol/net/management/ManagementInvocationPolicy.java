@@ -38,6 +38,9 @@ import java.math.BigInteger;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
+import java.security.AccessController;
+import java.security.PrivilegedExceptionAction;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -663,9 +666,8 @@ public final class ManagementInvocationPolicy
         {
         try
             {
-            return server != null && server.isRegistered(name)
-                    ? server.getMBeanInfo(name)
-                    : null;
+            return AccessController.doPrivilegedWithCombiner((PrivilegedExceptionAction<MBeanInfo>) () ->
+                    server != null && server.isRegistered(name) ? server.getMBeanInfo(name) : null);
             }
         catch (SecurityException e)
             {
