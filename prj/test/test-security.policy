@@ -1,3 +1,6 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Licensed under the Universal Permissive License v 1.0 as shown at
+// https://oss.oracle.com/licenses/upl.
 //
 // This file contains the minimum set of security permissions necessary to run
 // Coherence.
@@ -820,4 +823,14 @@ grant codeBase "file:${oracle.coherence.lib}/../../test/functional/guardian/targ
   permission java.net.SocketPermission "*", "connect,resolve,accept,listen";
   permission java.lang.RuntimePermission "shutdownHooks";
   permission java.lang.RuntimePermission "exitVM";
+};
+
+grant codeBase "file:${oracle.coherence.lib}/../../test/functional/management/target/test-classes/-" {
+    // ColonPasswordLoginModule commits and removes the authenticated principal
+    permission javax.security.auth.AuthPermission "modifyPrincipals";
+};
+
+grant codeBase "file:${oracle.coherence.lib}/../../test/functional/metrics/target/test-classes/-" {
+    // ColonPasswordLoginModule commits and removes the authenticated principal
+    permission javax.security.auth.AuthPermission "modifyPrincipals";
 };
