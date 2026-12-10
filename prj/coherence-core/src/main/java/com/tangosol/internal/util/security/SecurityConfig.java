@@ -196,12 +196,8 @@ public final class SecurityConfig
         try (InputStream in = url.openStream();
              InputStream inSchema = schema())
             {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setNamespaceAware(true);
-            factory.setSchema(SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI)
-                    .newSchema(new StreamSource(inSchema)));
-
-            DocumentBuilder builder = factory.newDocumentBuilder();
+            DocumentBuilder builder =
+                    createHardenedDocumentBuilderFactory(inSchema).newDocumentBuilder();
             builder.setErrorHandler(THROWING_ERROR_HANDLER);
 
             Document document = builder.parse(in);
@@ -226,6 +222,47 @@ public final class SecurityConfig
             {
             throw new IllegalStateException("Unable to load " + RESOURCE_SECURITY_CONFIG + " from " + url, e);
             }
+        }
+
+    /**
+     * Creates a {@link DocumentBuilderFactory} for parsing a security-config.xml,
+     * hardened against XML External Entity (XXE) attacks. DOCTYPE declarations and
+     * external general/parameter entities are disabled, matching the hardening
+     * already applied to the other security-config XML parsers in this codebase
+     * ({@code SecurityConfigGenerator}, {@code XmlSchemaSource}). The security-config
+     * schema uses neither a DOCTYPE nor external entities, so a valid configuration
+     * file is unaffected.
+     *
+     * @param inSchema the security-config XSD to validate against. Not null.
+     *
+     * @return a hardened, schema-validating {@code DocumentBuilderFactory}. Not null.
+     *
+     * @throws ParserConfigurationException if a hardening feature is not supported
+     * @throws SAXException if the schema cannot be read
+     */
+    static DocumentBuilderFactory createHardenedDocumentBuilderFactory(InputStream inSchema)
+            throws ParserConfigurationException, SAXException
+        {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+
+        // Harden against XXE. The security-config.xml files shipped with Coherence
+        // use neither a DOCTYPE nor external entities, so this rejects no valid config.
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setXIncludeAware(false);
+
+        SchemaFactory schemaFactory =
+                SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+        schemaFactory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        schemaFactory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        factory.setSchema(schemaFactory.newSchema(new StreamSource(inSchema)));
+
+        return factory;
         }
 
     private static InputStream schema()
