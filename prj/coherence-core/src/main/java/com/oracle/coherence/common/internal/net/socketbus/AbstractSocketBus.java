@@ -1891,18 +1891,41 @@ public abstract class AbstractSocketBus
             }
 
         /**
-         * Schedule an invocation against this channel on the SelectionService.
+         * Schedule a logical command on the current channel owner.
          *
          * @param runnable  the runnable to invoke
          */
         protected synchronized void invoke(Runnable runnable)
+            {
+            SocketChannel channel = m_channel;
+            invoke(channel, () ->
+                {
+                synchronized (Connection.this)
+                    {
+                    if (m_channel != channel)
+                        {
+                        invoke(runnable);
+                        return;
+                        }
+                    }
+                runnable.run();
+                });
+            }
+
+        /**
+         * Schedule an invocation on a specific physical channel.
+         *
+         * @param channel   the channel whose selector owns the invocation
+         * @param runnable  the runnable to invoke
+         */
+        protected synchronized void invoke(SocketChannel channel, Runnable runnable)
             {
             Queue<Runnable> queueDeferred = m_queueDeferred;
             if (queueDeferred == null)
                 {
                 try
                     {
-                    getSelectionService().invoke(m_channel, runnable, /*cMillisDelay*/ 0);
+                    getSelectionService().invoke(channel, runnable, /*cMillisDelay*/ 0);
                     }
                 catch (IOException e)
                     {
@@ -3129,7 +3152,7 @@ public abstract class AbstractSocketBus
                                         final SocketChannel channelNew = getChannel();
                                         final SelectionService.Handler handlerNew = this;
 
-                                        connOld.invoke(
+                                        connOld.invoke(connOld.m_channel,
                                                 new Runnable()
                                                 {
                                                 @Override
