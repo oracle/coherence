@@ -6067,7 +6067,12 @@ public abstract class ExternalizableHelper
         {
         ObjectInputStream ois = new ResolvingObjectInputStream(stream,
                 RemotableSupport.get(ensureClassLoader(loader)));
-        setObjectInputFilter(ois, DefaultObjectInputFilter.create(filterBridge));
+        Object filter = DefaultObjectInputFilter.create(filterBridge);
+        AccessController.doPrivileged((PrivilegedAction<Void>) () ->
+            {
+            setObjectInputFilter(ois, filter);
+            return null;
+            });
         return ois;
         }
 

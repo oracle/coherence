@@ -23,6 +23,9 @@ import java.io.InputStream;
 
 import java.net.URL;
 
+import java.security.AccessController;
+import java.security.PrivilegedAction;
+
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
@@ -57,7 +60,7 @@ public final class SecurityConfig
         SecurityConfig config = S_CONFIG.get();
         if (config == null)
             {
-            config = load();
+            config = AccessController.doPrivilegedWithCombiner((PrivilegedAction<SecurityConfig>) SecurityConfig::load);
             if (!S_CONFIG.compareAndSet(null, config))
                 {
                 config = S_CONFIG.get();
