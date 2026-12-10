@@ -9,10 +9,11 @@ package xsd;
 import static com.tangosol.util.Base.getContextClassLoader;
 import static com.tangosol.util.Base.read;
 
+import static org.hamcrest.CoreMatchers.anyOf;
+import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import com.oracle.coherence.common.base.Resources;
@@ -21,6 +22,8 @@ import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
 import com.tangosol.net.CacheFactory;
 
+import com.tangosol.run.xml.SaxParser;
+import com.tangosol.run.xml.SimpleDocument;
 import com.tangosol.run.xml.SimpleParser;
 import com.tangosol.run.xml.XmlDocument;
 import com.tangosol.run.xml.XmlElement;
@@ -30,10 +33,13 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.model.Statement;
 import org.junit.runners.Parameterized;
+
+import org.xml.sax.SAXException;
 
 import javax.xml.XMLConstants;
 import javax.xml.parsers.SAXParserFactory;
@@ -41,6 +47,9 @@ import javax.xml.validation.SchemaFactory;
 
 import java.io.File;
 import java.io.IOException;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.util.Arrays;
 import java.util.Collection;
@@ -66,7 +75,8 @@ public class XsdValidationTests
     public XsdValidationTests(String sSaxParserFactoryImplName, String sSchemaFactoryImplName, String sSecurityMode)
         {
         m_xmlParserRule = xmlParserRule(sSaxParserFactoryImplName, sSchemaFactoryImplName, sSecurityMode);
-        m_fLegacyParser = sSchemaFactoryImplName.equals("org.apache.xerces.jaxp.validation.XMLSchemaFactory");
+        m_fHardenedXerces = sSchemaFactoryImplName.equals("org.apache.xerces.jaxp.validation.XMLSchemaFactory")
+                && !"compatibility".equals(sSecurityMode);
         }
 
     // ----- test lifecycle methods -----------------------------------------
@@ -80,7 +90,7 @@ public class XsdValidationTests
                 {"com.sun.org.apache.xerces.internal.jaxp.SAXParserFactoryImpl", "com.sun.org.apache.xerces.internal.jaxp.validation.XMLSchemaFactory", null},
                 {"com.sun.org.apache.xerces.internal.jaxp.SAXParserFactoryImpl", "com.sun.org.apache.xerces.internal.jaxp.validation.XMLSchemaFactory", "compatibility"},
 
-                // tolerating unsupported XML protections requires explicit compatibility mode
+                {"org.apache.xerces.jaxp.SAXParserFactoryImpl", "org.apache.xerces.jaxp.validation.XMLSchemaFactory", null},
                 {"org.apache.xerces.jaxp.SAXParserFactoryImpl", "org.apache.xerces.jaxp.validation.XMLSchemaFactory", "compatibility"}
             });
         }
@@ -88,26 +98,79 @@ public class XsdValidationTests
     // ----- test methods ---------------------------------------------------
 
     @Test
-    public void testHardenedModeRequiresXmlProtections()
+    public void testHardenedModeResolvesPackagedSchemas()
             throws Exception
         {
-        for (String sSecurityMode : new String[] {null, "hardened"})
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
             {
-            try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityMode(sSecurityMode))
-                {
-                if (m_fLegacyParser)
-                    {
-                    IOException error = assertThrows(IOException.class,
-                            () -> XmlValidator.validate("cache-config-coh-5916-1.xml"));
-                    assertTrue(error.getMessage(), error.getMessage().contains("XML protection"));
-                    assertTrue(error.getMessage(), error.getMessage().contains(XMLConstants.ACCESS_EXTERNAL_DTD));
-                    }
-                else
-                    {
-                    XmlValidator.validate("cache-config-coh-5916-1.xml");
-                    }
-                }
+            String sProvider = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI).getClass().getName();
+            XmlValidator.validate("cache-config-coh-5916-1.xml");
+            assertEquals(sProvider, SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI).getClass().getName());
             }
+        }
+
+    @Test
+    public void testHardenedXercesRejectsExternalReferencesInSchemas()
+            throws Exception
+        {
+        Assume.assumeTrue(m_fHardenedXerces);
+
+        String sDtd     = writeFixture("");
+        String sEntity  = writeFixture("value");
+        String sInclude = writeFixture(SAMPLE_SCHEMA);
+        String sImport  = writeFixture("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'"
+                + " targetNamespace='urn:coherence:other'>"
+                + "<xs:simpleType name='Sample'><xs:restriction base='xs:string'/></xs:simpleType>" + SCHEMA_END);
+
+        String[] asDtdSchemas =
+            {
+            documentType("xs:schema", sDtd) + SAMPLE_SCHEMA,
+            entityDeclaration("xs:schema", sEntity) + SCHEMA_START
+                    + "<xs:annotation><xs:documentation>&fixture;</xs:documentation></xs:annotation>"
+                    + SAMPLE_ELEMENT + SCHEMA_END,
+            parameterEntityDeclaration("xs:schema", sDtd) + SAMPLE_SCHEMA
+            };
+        String[] asReferencedSchemas =
+            {
+            SCHEMA_START + "<xs:include schemaLocation='" + sInclude + "'/>" + SCHEMA_END,
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:other='urn:coherence:other'>"
+                    + "<xs:import namespace='urn:coherence:other' schemaLocation='" + sImport + "'/>"
+                    + "<xs:element name='sample' type='other:Sample'/>" + SCHEMA_END
+            };
+
+        SaxParser parser = new SaxParser();
+        for (String sSchema : asDtdSchemas)
+            {
+            assertExternalReferenceBlocked(parser, SAMPLE_DOCUMENT, documentWithSchema(sSchema), "accessExternalDTD");
+            }
+        for (String sSchema : asReferencedSchemas)
+            {
+            assertExternalReferenceBlocked(parser, SAMPLE_DOCUMENT, documentWithSchema(sSchema), "accessExternalSchema");
+            }
+        }
+
+    @Test
+    public void testHardenedXercesRejectsExternalReferencesInDocuments()
+            throws Exception
+        {
+        Assume.assumeTrue(m_fHardenedXerces);
+
+        SaxParser   parser  = new SaxParser();
+        XmlDocument xml     = documentWithSchema(SAMPLE_SCHEMA);
+        String      sDtd    = writeFixture("");
+        String      sEntity = writeFixture("value");
+
+        // Validate directly to exercise the validator independently of the initial XML parse
+        assertExternalReferenceBlocked(parser, documentType("sample", sDtd) + SAMPLE_DOCUMENT,
+                xml, "accessExternalDTD");
+        assertExternalReferenceBlocked(parser, entityDeclaration("sample", sEntity) + "<sample>&fixture;</sample>",
+                xml, "accessExternalDTD");
+        assertExternalReferenceBlocked(parser, parameterEntityDeclaration("sample", sDtd) + SAMPLE_DOCUMENT,
+                xml, "accessExternalDTD");
+
+        // The compiled local grammar suffices for validation
+        parser.validateXsd("<sample xmlns:xsi='" + XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI
+                + "' xsi:noNamespaceSchemaLocation='" + writeFixture(SAMPLE_SCHEMA) + "'>value</sample>", xml);
         }
 
    /**
@@ -357,6 +420,47 @@ public class XsdValidationTests
 
     // ----- helpers --------------------------------------------------------
 
+    private XmlDocument documentWithSchema(String sSchema)
+            throws IOException
+        {
+        XmlDocument xml = new SimpleDocument("sample");
+        xml.addAttribute("xmlns:xsi").setString(XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI);
+        xml.addAttribute("xsi:noNamespaceSchemaLocation").setString(writeFixture(sSchema));
+        return xml;
+        }
+
+    private String writeFixture(String sContents)
+            throws IOException
+        {
+        Path path = m_folder.newFile().toPath();
+        Files.writeString(path, sContents);
+        return path.toUri().toString();
+        }
+
+    private static void assertExternalReferenceBlocked(SaxParser parser, String sXml, XmlDocument xml, String sProperty)
+        {
+        SAXException e = assertThrows(SAXException.class, () -> parser.validateXsd(sXml, xml));
+        assertEquals("expected the JDK retry to retain the original provider failure", 1, e.getSuppressed().length);
+        Assert.assertThat(e.getMessage(), anyOf(
+                containsString(sProperty),
+                containsString("CatalogResolver is enabled")));
+        }
+
+    private static String documentType(String sRoot, String sDtd)
+        {
+        return "<!DOCTYPE " + sRoot + " SYSTEM '" + sDtd + "'>";
+        }
+
+    private static String entityDeclaration(String sRoot, String sEntity)
+        {
+        return "<!DOCTYPE " + sRoot + " [<!ENTITY fixture SYSTEM '" + sEntity + "'>]>";
+        }
+
+    private static String parameterEntityDeclaration(String sRoot, String sDtd)
+        {
+        return "<!DOCTYPE " + sRoot + " [<!ENTITY % fixture SYSTEM '" + sDtd + "'>%fixture;]>";
+        }
+
     static TestRule xmlParserRule(String sSaxParser, String sSchemaFactory, String sSecurityMode)
         {
         return (base, description) -> new Statement()
@@ -398,5 +502,14 @@ public class XsdValidationTests
     @Rule
     public final TestRule m_xmlParserRule;
 
-    private final boolean m_fLegacyParser;
+    @Rule
+    public TemporaryFolder m_folder = new TemporaryFolder();
+
+    private final boolean m_fHardenedXerces;
+
+    private static final String SCHEMA_START       = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>";
+    private static final String SAMPLE_ELEMENT     = "<xs:element name='sample' type='xs:string'/>";
+    private static final String SCHEMA_END         = "</xs:schema>";
+    private static final String SAMPLE_SCHEMA      = SCHEMA_START + SAMPLE_ELEMENT + SCHEMA_END;
+    private static final String SAMPLE_DOCUMENT    = "<sample>value</sample>";
     }
