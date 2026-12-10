@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -23,6 +23,7 @@ import com.tangosol.net.Cluster;
 import com.tangosol.net.InvocationService;
 import com.tangosol.net.Member;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
 
 import com.tangosol.net.ServiceInfo;
 import com.tangosol.net.events.EventInterceptor;
@@ -186,6 +187,19 @@ public class JmxTests
             }
         }
 
+    @Test
+    public void testStatusHABC2()
+        {
+        try
+            {
+            testStatusHAHelper("PAS-cache", "ENDANGERED", "NODE-SAFE", "MACHINE-SAFE", "RACK-SAFE", "SITE-SAFE", 2);
+            }
+        finally
+            {
+            AbstractFunctionalTest._shutdown();
+            }
+        }
+
     /**
     * Test statusHA display under simple partition strategy, COH-10345
     */
@@ -195,7 +209,7 @@ public class JmxTests
         {
         try
             {
-            testStatusHAHelper("PAS-cache", "ENDANGERED", "NODE-SAFE", "MACHINE-SAFE", "RACK-SAFE", "SITE-SAFE");
+            testStatusHAHelper("PAS-cache", "ENDANGERED", "NODE-SAFE", "MACHINE-SAFE", "RACK-SAFE", "SITE-SAFE", 1);
             }
         finally
             {
@@ -206,7 +220,7 @@ public class JmxTests
     /**
     * Helper function for testStatusHAPAS()
     */
-    public void testStatusHAHelper(String sStrategy, String sEndangered, String sNode, String sMachine, String sRack, String sSite)
+    public void testStatusHAHelper(String sStrategy, String sEndangered, String sNode, String sMachine, String sRack, String sSite, int cBackup)
         {
         System.setProperty("tangosol.coherence.log.level", "3");
         System.setProperty("tangosol.coherence.management", "all");
@@ -214,6 +228,7 @@ public class JmxTests
         System.setProperty("tangosol.coherence.rack", "rack-test");
         System.setProperty("tangosol.coherence.site", "site-test");
         System.setProperty("tangosol.coherence.machine", "machine-test");
+        System.setProperty("tangosol.coherence.distributed.backupcount", String.valueOf(cBackup));
 
         AbstractFunctionalTest._startup();
 
@@ -231,6 +246,15 @@ public class JmxTests
 
         CoherenceClusterMember member1 = startCacheServerWithIdentity("server1-" + sStrategy, "site1", "rack1", "machine1");
         checkCacheStatusHA(sService, iNodeId, sEndangered);
+
+        CoherenceClusterMember memberExtra = null;
+        if (cBackup == 2)
+            {
+            // two backups require three storage members in distinct failure domains
+            memberExtra = startCacheServerWithIdentity("server-extra-" + sStrategy, "site-extra", "rack-extra", "machine-extra");
+            Eventually.assertDeferred(() -> ((PartitionedService) service).getOwnershipEnabledMembers().size(), is(2));
+            checkCacheStatusHA(sService, iNodeId, sEndangered);
+            }
 
         CoherenceClusterMember member2 = startCacheServerWithIdentity("server2-" + sStrategy, "site2", "rack2", "machine2");
         checkCacheStatusHA(sService, iNodeId, sSite);
@@ -254,6 +278,12 @@ public class JmxTests
 
         stopCacheServer("server1-" + sStrategy);
         member1.waitFor();
+
+        if (memberExtra != null)
+            {
+            stopCacheServer("server-extra-" + sStrategy);
+            memberExtra.waitFor();
+            }
         }
 
     /**
