@@ -5124,6 +5124,8 @@ public abstract class BaseManagementInfoResourceTests
             throw new RuntimeException("Error creating persistence directories", ioe);
             }
 
+        // keep security tracing opt-in via test.security.debug because access and domain tracing
+        // can generate hundreds of megabytes of member logs during topic setup
         OptionsByType commonOptions = AbstractTestInfrastructure.createCacheServerOptions(clsMain.getName(), null, System.getProperties());
 
         AbstractTestInfrastructure.addTestProperties(commonOptions);
@@ -5174,17 +5176,6 @@ public abstract class BaseManagementInfoResourceTests
         propsServer1.add(LocalHost.only());
         propsServer1.add(DisplayName.of(SERVER_PREFIX));
         propsServer1.add(m_testLogs);
-
-        if (Boolean.getBoolean("test.security.enabled"))
-            {
-            // Workaround: Hitting stack overflow with security manager debugging of access with MultiCluster.
-            String sDebug = clsMain.isAssignableFrom(MultiCluster.class)
-                                ? "failure,domains"
-                                : "access,failure,domains";
-
-            System.setProperty("java.security.debug", sDebug);
-            propsServer1.add(SystemProperty.of("java.security.debug", sDebug));
-            }
 
         builder.include(1, CoherenceClusterMember.class,
                         BedrockInvocationProperties.inherit(beforeLaunch.apply(propsServer1)).asArray());
