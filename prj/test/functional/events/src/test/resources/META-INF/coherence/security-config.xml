@@ -11,6 +11,7 @@
     <class name="events.EntryEventsTests" source="manual"/>
     <class name="events.EntryEventsTests$CountingExtractor" source="manual" executable="true"/>
     <class name="events.EventTestHelper$EnsureServiceInvocable" source="manual" executable="true"/>
+    <class name="events.ServerEventsTests" source="manual"/>
     <class name="events.ServerEventsTests$CustomProcessor" source="manual" executable="true"/>
     <class name="events.TransactionEventTests$EvictingProcesser" source="manual" executable="true"/>
     <class name="events.TransactionEventTests$RippleProcessor" source="manual" executable="true"/>
