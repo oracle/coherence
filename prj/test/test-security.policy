@@ -661,6 +661,28 @@ grant codeBase "file:${oracle.coherence.lib}/../../coherence-testing-support/tar
   permission java.security.AllPermission;
 };
 
+// allow POF test fixtures to resolve serializer limits through current and legacy environment names
+grant codeBase "file:${oracle.coherence.lib}/../../coherence-core/target/coherence-core-${test.project.version}-tests.jar" {
+  permission java.lang.RuntimePermission "getenv.coherence.serializer.limit.maxContainerBytes";
+  permission java.lang.RuntimePermission "getenv.coherence.serializer.limit.maxElements";
+  permission java.lang.RuntimePermission "getenv.coherence.serializer.limit.maxMapEntries";
+  permission java.lang.RuntimePermission "getenv.tangosol.coherence.serializer.limit.maxContainerBytes";
+  permission java.lang.RuntimePermission "getenv.tangosol.coherence.serializer.limit.maxElements";
+  permission java.lang.RuntimePermission "getenv.tangosol.coherence.serializer.limit.maxMapEntries";
+  permission java.lang.RuntimePermission "getenv.tangosol.serializer.limit.maxContainerBytes";
+  permission java.lang.RuntimePermission "getenv.tangosol.serializer.limit.maxElements";
+  permission java.lang.RuntimePermission "getenv.tangosol.serializer.limit.maxMapEntries";
+  permission java.lang.RuntimePermission "getenv.COHERENCE_SERIALIZER_LIMIT_MAXCONTAINERBYTES";
+  permission java.lang.RuntimePermission "getenv.COHERENCE_SERIALIZER_LIMIT_MAXELEMENTS";
+  permission java.lang.RuntimePermission "getenv.COHERENCE_SERIALIZER_LIMIT_MAXMAPENTRIES";
+  permission java.lang.RuntimePermission "getenv.TANGOSOL_COHERENCE_SERIALIZER_LIMIT_MAXCONTAINERBYTES";
+  permission java.lang.RuntimePermission "getenv.TANGOSOL_COHERENCE_SERIALIZER_LIMIT_MAXELEMENTS";
+  permission java.lang.RuntimePermission "getenv.TANGOSOL_COHERENCE_SERIALIZER_LIMIT_MAXMAPENTRIES";
+  permission java.lang.RuntimePermission "getenv.TANGOSOL_SERIALIZER_LIMIT_MAXCONTAINERBYTES";
+  permission java.lang.RuntimePermission "getenv.TANGOSOL_SERIALIZER_LIMIT_MAXELEMENTS";
+  permission java.lang.RuntimePermission "getenv.TANGOSOL_SERIALIZER_LIMIT_MAXMAPENTRIES";
+};
+
 grant codeBase "file:${test.project.dir}/target/-" {
   permission java.lang.RuntimePermission "createClassLoader";
   permission java.lang.RuntimePermission "getClassLoader";
