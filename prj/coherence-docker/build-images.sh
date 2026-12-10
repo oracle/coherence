@@ -283,6 +283,21 @@ then
   buildah login -u "${GHCR_USERNAME}" -p "${GHCR_PASSWORD}" ghcr.io
 fi
 
+# remove build workspaces and temporary tags even when the build fails
+cleanup() {
+  buildah rm "container-amd64" || true
+  buildah rm "builder-amd64" || true
+  buildah rmi "coherence:amd64" || true
+  buildah rm "container-arm64" || true
+  buildah rm "builder-arm64" || true
+  buildah rmi "coherence:arm64" || true
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Build the amd64 image
 common_image amd64 linux "${AMD_BASE_IMAGE}" "${IMAGE_NAME}-amd64" "${JAVA_EA_BASE_URL}"
 
@@ -367,11 +382,5 @@ then
     fi
   fi
 fi
-
-# Clean-up
-buildah rm "container-amd64" || true
-buildah rmi "coherence:amd64" || true
-buildah rm "container-arm64" || true
-buildah rmi "coherence:arm64" || true
 
 
