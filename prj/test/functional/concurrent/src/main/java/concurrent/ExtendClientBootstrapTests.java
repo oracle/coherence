@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -46,13 +46,17 @@ import static org.hamcrest.MatcherAssert.assertThat;
  */
 public class ExtendClientBootstrapTests
     {
+    private static final String CLUSTER_NAME = "ExtendClientBootstrap-" + System.nanoTime();
+
     @Test
     public void shouldUseNameService()
         {
         LocalPlatform platform = LocalPlatform.get();
 
         try (CoherenceClusterMember member = platform.launch(CoherenceClusterMember.class,
+                                                             SystemProperty.of("coherence.concurrent.extend.enabled", true),
                                                              IPv4Preferred.yes(),
+                                                             SystemProperty.of("coherence.cluster", CLUSTER_NAME),
                                                              LocalHost.only(),
                                                              Logging.atMax(),
                                                              m_testLogs))
@@ -62,7 +66,8 @@ public class ExtendClientBootstrapTests
             try (CoherenceClusterMember client = platform.launch(CoherenceClusterMember.class,
                                                                  SystemProperty.of("coherence.client", "remote"),
                                                                  IPv4Preferred.yes(),
-                                                                 LocalHost.only(),
+                                                                 SystemProperty.of("coherence.cluster", CLUSTER_NAME),
+                                                             LocalHost.only(),
                                                                  Logging.atMax(),
                                                                  m_testLogs))
                 {
@@ -79,9 +84,11 @@ public class ExtendClientBootstrapTests
         Capture<Integer> nConcurrentPort = new Capture<>(platform.getAvailablePorts());
 
         try (CoherenceClusterMember member = platform.launch(CoherenceClusterMember.class,
+                                                             SystemProperty.of("coherence.concurrent.extend.enabled", true),
                                                              SystemProperty.of("coherence.extend.port", nPort),
                                                              SystemProperty.of("coherence.concurrent.extend.port", nConcurrentPort),
                                                              IPv4Preferred.yes(),
+                                                             SystemProperty.of("coherence.cluster", CLUSTER_NAME),
                                                              LocalHost.only(),
                                                              m_testLogs))
             {
@@ -94,7 +101,8 @@ public class ExtendClientBootstrapTests
                                                                  SystemProperty.of("coherence.concurrent.extend.address", "127.0.0.1"),
                                                                  SystemProperty.of("coherence.concurrent.extend.port", nConcurrentPort),
                                                                  IPv4Preferred.yes(),
-                                                                 LocalHost.only(),
+                                                                 SystemProperty.of("coherence.cluster", CLUSTER_NAME),
+                                                             LocalHost.only(),
                                                                  m_testLogs))
                 {
                 assertRemoteClient(client);

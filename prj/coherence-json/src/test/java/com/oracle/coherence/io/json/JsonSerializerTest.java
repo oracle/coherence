@@ -108,19 +108,23 @@ class JsonSerializerTest
     @Test
     void shouldFallBackToJsonObjectWhenClassIsMissing()
         {
-        String json = "{\"@class\":\"com.missing.Point\",\"x\":22,\"y\":42}";
+        try (CoherenceModeHelper.ModeScope ignored =
+                CoherenceModeHelper.securityCompatibility())
+            {
+            String json = "{\"@class\":\"com.missing.Point\",\"x\":22,\"y\":42}";
 
-        JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                       builder -> builder.setEnforceTypeAliases(false),
-                                                       false);
+            JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
+                                                           builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
+                                                           false);
 
-        JsonObject     obj        = (JsonObject) serializer.underlying().deserialize(json, Object.class);
-        assertEquals("com.missing.Point", obj.getClassName());
-        assertEquals(22, obj.getInt("x"));
-        assertEquals(42, obj.getInt("y"));
+            JsonObject     obj        = (JsonObject) serializer.underlying().deserialize(json, Object.class);
+            assertEquals("com.missing.Point", obj.getClassName());
+            assertEquals(22, obj.getInt("x"));
+            assertEquals(42, obj.getInt("y"));
 
-        String json2 = serializer.underlying().serialize(obj);
-        assertEquals(json, json2);
+            String json2 = serializer.underlying().serialize(obj);
+            assertEquals(json, json2);
+            }
         }
 
     @Test
@@ -359,46 +363,52 @@ class JsonSerializerTest
     @Test
     void shouldSerializeLambdaListUsingExternalizableHelper()
         {
-        Remote.Function                  f1 = s -> s + "prefix";
-        Remote.Function<Person, Integer> f2 = Person::getAge;
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityCompatibility())
+            {
+            Remote.Function                  f1 = s -> s + "prefix";
+            Remote.Function<Person, Integer> f2 = Person::getAge;
 
-        Holder<List<Remote.Function>> holder = new Holder(new ArrayList(Arrays.asList(f1, f2)));
-        Binary                        binary = ExternalizableHelper.toBinary(holder, m_serializer);
+            Holder<List<Remote.Function>> holder = new Holder(new ArrayList(Arrays.asList(f1, f2)));
+            Binary                        binary = ExternalizableHelper.toBinary(holder, m_serializer);
 
-        System.out.println("Json Serialization of class " + Holder.class.getSimpleName() + ": " +
-                           new String(binary.toByteArray()));
+            System.out.println("Json Serialization of class " + Holder.class.getSimpleName() + ": " +
+                               new String(binary.toByteArray()));
 
-        Holder    result = ExternalizableHelper.fromBinary(binary, m_serializer, Holder.class);
-        ArrayList fcts   = (ArrayList) result.getValues();
-        Person    p      = new Person("Smith", 45, false);
+            Holder    result = ExternalizableHelper.fromBinary(binary, m_serializer, Holder.class);
+            ArrayList fcts   = (ArrayList) result.getValues();
+            Person    p      = new Person("Smith", 45, false);
 
-        assertThat(((Remote.Function) fcts.get(0)).apply("foo"), is(f1.apply("foo")));
-        assertThat(((Remote.Function<Person, Integer>) fcts.get(1)).apply(p), is(f2.apply(p)));
-        assertThat(result.getValues().size(), is(holder.getValues().size()));
+            assertThat(((Remote.Function) fcts.get(0)).apply("foo"), is(f1.apply("foo")));
+            assertThat(((Remote.Function<Person, Integer>) fcts.get(1)).apply(p), is(f2.apply(p)));
+            assertThat(result.getValues().size(), is(holder.getValues().size()));
+            }
         }
 
     @Test
     void shouldSerializeLambdaInMap()
         {
-        Remote.Function                  f1 = s -> s + "prefix";
-        Remote.Function<Person, Integer> f2 = Person::getAge;
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityCompatibility())
+            {
+            Remote.Function                  f1 = s -> s + "prefix";
+            Remote.Function<Person, Integer> f2 = Person::getAge;
 
-        Map map = new LinkedHashMap();
-        map.put(1, f1);
-        map.put(2, f2);
-        PutAll<Integer, Remote.Function> expected = new PutAll<>(map);
+            Map map = new LinkedHashMap();
+            map.put(1, f1);
+            map.put(2, f2);
+            PutAll<Integer, Remote.Function> expected = new PutAll<>(map);
 
-        Binary binary = ExternalizableHelper.toBinary(expected, m_serializer);
+            Binary binary = ExternalizableHelper.toBinary(expected, m_serializer);
 
-        System.out.println("Json Serialization of class " + expected.getClass().getSimpleName() + ": " +
-                           new String(binary.toByteArray()));
+            System.out.println("Json Serialization of class " + expected.getClass().getSimpleName() + ": " +
+                               new String(binary.toByteArray()));
 
-        Person                           p      = new Person("Smith", 45, false);
-        PutAll<Integer, Remote.Function> actual = ExternalizableHelper.fromBinary(binary, m_serializer, PutAll.class);
+            Person                           p      = new Person("Smith", 45, false);
+            PutAll<Integer, Remote.Function> actual = ExternalizableHelper.fromBinary(binary, m_serializer, PutAll.class);
 
-        assertThat(expected.m_map.get(1).apply("foo"), is(actual.m_map.get(1).apply("foo")));
-        assertThat(((Remote.Function<Person, Integer>) map.get(2)).apply(p), is(actual.m_map.get(2).apply(p)));
-        assertThat(expected.m_map.size(), is(actual.m_map.size()));
+            assertThat(expected.m_map.get(1).apply("foo"), is(actual.m_map.get(1).apply("foo")));
+            assertThat(((Remote.Function<Person, Integer>) map.get(2)).apply(p), is(actual.m_map.get(2).apply(p)));
+            assertThat(expected.m_map.size(), is(actual.m_map.size()));
+            }
         }
 
     @Test
@@ -570,7 +580,7 @@ class JsonSerializerTest
     void shouldRejectKnownExecutableClassMetadataNames()
         {
         JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                       builder -> builder.setEnforceTypeAliases(false),
+                                                       builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
                                                        false);
 
         try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
@@ -587,7 +597,7 @@ class JsonSerializerTest
     void shouldAllowClassMetadataThatPassesGateWhenTypeEnforcementDisabled()
         {
         JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                       builder -> builder.setEnforceTypeAliases(false),
+                                                       builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
                                                        false);
 
         Object result = serializer.underlying().deserialize("{\"@class\":\"common.data.Person\","
@@ -601,7 +611,7 @@ class JsonSerializerTest
     void shouldRejectNestedKnownExecutableClassMetadata()
         {
         JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                       builder -> builder.setEnforceTypeAliases(false),
+                                                       builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
                                                        false);
         String json = "{\"@class\":\"" + Holder.class.getName() + "\","
                       + "\"value\":{\"@class\":\"internal.util.invoke.RemoteConstructor\"}}";
@@ -619,7 +629,7 @@ class JsonSerializerTest
     void shouldAllowNestedClassMetadataThatPassesGate()
         {
         JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                       builder -> builder.setEnforceTypeAliases(false),
+                                                       builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
                                                        false);
         String json = "{\"@class\":\"" + Holder.class.getName() + "\","
                       + "\"value\":{\"@class\":\"common.data.Person\","
@@ -652,7 +662,7 @@ class JsonSerializerTest
         try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
             {
             JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                           builder -> builder.setEnforceTypeAliases(false),
+                                                           builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
                                                            false);
 
             assertClassMetadataRejected(serializer, sClassName);
@@ -813,7 +823,7 @@ class JsonSerializerTest
     public void shouldSerializeBackslash()
         {
         JsonSerializer serializer = new JsonSerializer(Base.getContextClassLoader(),
-                                                       builder -> builder.setEnforceTypeAliases(false),
+                                                       builder -> configureTestAliases(builder).setEnforceTypeAliases(false),
                                                        false);
 
         Genson              genson = serializer.underlying();

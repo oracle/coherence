@@ -8,15 +8,27 @@
 <security-config xmlns="http://xmlns.oracle.com/coherence/coherence-security-config"
                  version="1.0">
   <allowed-classes>
+    <class name="com.oracle.coherence.concurrent.Latches" source="manual"/>
     <class name="com.oracle.coherence.concurrent.PermitAcquirer" source="manual"/>
     <class name="com.oracle.coherence.concurrent.RemoteCountDownLatch$Sync" source="manual"/>
     <class name="com.oracle.coherence.concurrent.RemoteSemaphore$Sync" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.Semaphores" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.AsyncRemoteAtomicBoolean" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.AsyncRemoteAtomicInteger" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.AsyncRemoteAtomicLong" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.AsyncRemoteAtomicMarkableReference" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.AsyncRemoteAtomicReference" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.AsyncRemoteAtomicStampedReference" source="manual"/>
     <class name="com.oracle.coherence.concurrent.atomic.Atomics$SerializableAtomicMarkableReference" source="manual"/>
     <class name="com.oracle.coherence.concurrent.atomic.Atomics$SerializableAtomicStampedReference" source="manual"/>
     <class name="com.oracle.coherence.concurrent.atomic.LocalAtomicInteger" source="manual"/>
     <class name="com.oracle.coherence.concurrent.atomic.LocalAtomicLong" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.RemoteAtomicBoolean" source="manual"/>
     <class name="com.oracle.coherence.concurrent.atomic.RemoteAtomicInteger" source="manual"/>
     <class name="com.oracle.coherence.concurrent.atomic.RemoteAtomicLong" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.RemoteAtomicMarkableReference" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.RemoteAtomicReference" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.atomic.RemoteAtomicStampedReference" source="manual"/>
     <class name="com.oracle.coherence.concurrent.cdi.Count$Literal" source="manual"/>
     <class name="com.oracle.coherence.concurrent.cdi.Permits$Literal" source="manual"/>
     <class name="com.oracle.coherence.concurrent.executor.ClusteredAssignment" source="manual"/>
@@ -75,8 +87,11 @@
     <class name="com.oracle.coherence.concurrent.executor.function.Predicates$RolePredicate" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.function.Predicates$ThrowablePredicate" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.internal.Cause" source="manual"/>
+    <class name="com.oracle.coherence.concurrent.executor.internal.ClusteredTaskInterceptor" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.internal.ClusteredTaskInterceptor$SequenceComparator" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.internal.ClusteredTaskInterceptor$SetTaskStateProcessor" source="manual" executable="true"/>
+    <class name="com.oracle.coherence.concurrent.executor.internal.LifecycleEventInterceptor" source="manual" executable="true"/>
+    <class name="com.oracle.coherence.concurrent.executor.internal.LiveObjectEventInterceptor" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.internal.LiveObjectEventInterceptor$ExpiredProcessor" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.internal.LiveObjectEventInterceptor$MemberAwareProcessor" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.options.CloseExecutor" source="manual"/>
@@ -88,6 +103,8 @@
     <class name="com.oracle.coherence.concurrent.executor.options.Role" source="manual"/>
     <class name="com.oracle.coherence.concurrent.executor.options.Storage" source="manual"/>
     <class name="com.oracle.coherence.concurrent.executor.processors.LocalOnlyProcessor" source="manual" executable="true"/>
+    <class name="com.oracle.coherence.concurrent.executor.subscribers.RecordingSubscriber" source="manual" executable="true"/>
+    <class name="com.oracle.coherence.concurrent.executor.subscribers.SystemOutSubscriber" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.subscribers.internal.AnyFutureSubscriber" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.subscribers.internal.FutureSubscriber" source="manual" executable="true"/>
     <class name="com.oracle.coherence.concurrent.executor.tasks.CronTask" source="manual" executable="true"/>

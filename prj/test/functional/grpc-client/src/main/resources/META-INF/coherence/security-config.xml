@@ -11,12 +11,6 @@
     <class name="grpc.client.AbstractGrpcClientIT" source="manual" lambda-target="true"/>
     <class name="grpc.client.DeferKeyAssociationCheckGrpcIT" source="manual" lambda-target="true"/>
     <class name="grpc.client.GetEntryPartition" source="manual" executable="true"/>
-    <class name="grpc.client.Person" source="manual"/>
-    <class name="grpc.client.PersonMapTrigger" source="manual" executable="true"/>
-    <class name="grpc.client.TestAssociatedKey" source="manual"/>
-    <class name="grpc.client.TestPartitionKey" source="manual"/>
-    <class name="grpc.client.UnusableAggregator" source="manual" executable="true"/>
-    <class name="grpc.client.Uppercase" source="manual" executable="true"/>
     <class name="grpc.client.GrpcNamedCacheInstallGateIntegrationTest$AnnotatedAggregator" source="manual" executable="true"/>
     <class name="grpc.client.GrpcNamedCacheInstallGateIntegrationTest$AnnotatedComparator" source="manual" executable="true"/>
     <class name="grpc.client.GrpcNamedCacheInstallGateIntegrationTest$AnnotatedExtractor" source="manual" executable="true"/>
@@ -27,5 +21,16 @@
     <class name="grpc.client.GrpcNamedCacheInstallGateIntegrationTest$PlainExtractor" source="manual"/>
     <class name="grpc.client.GrpcNamedCacheInstallGateIntegrationTest$PlainFilter" source="manual"/>
     <class name="grpc.client.GrpcNamedCacheInstallGateIntegrationTest$PlainProcessor" source="manual"/>
+    <class name="grpc.client.Person" source="manual"/>
+    <class name="grpc.client.PersonMapTrigger" source="manual" executable="true"/>
+    <class name="grpc.client.TestAssociatedKey" source="manual"/>
+    <class name="grpc.client.TestFunctions$AppendSuffix" source="manual" executable="true"/>
+    <class name="grpc.client.TestFunctions$DoubleValue" source="manual" executable="true"/>
+    <class name="grpc.client.TestFunctions$IncreaseAge" source="manual" executable="true"/>
+    <class name="grpc.client.TestFunctions$RemoveValue" source="manual" executable="true"/>
+    <class name="grpc.client.TestFunctions$ReturnResult" source="manual" executable="true"/>
+    <class name="grpc.client.TestPartitionKey" source="manual"/>
+    <class name="grpc.client.UnusableAggregator" source="manual" executable="true"/>
+    <class name="grpc.client.Uppercase" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -38,6 +38,8 @@ import com.oracle.coherence.grpc.ValuesRequest;
 import com.oracle.coherence.grpc.proxy.ConfigurableCacheFactorySuppliers;
 import com.oracle.coherence.grpc.proxy.NamedCacheService;
 import com.oracle.coherence.grpc.proxy.NamedCacheServiceImpl;
+import com.oracle.coherence.testing.SystemPropertyResource;
+
 import com.tangosol.internal.util.processor.BinaryProcessors;
 import com.tangosol.io.DefaultSerializer;
 import com.tangosol.io.NamedSerializerFactory;
@@ -96,6 +98,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -156,6 +159,7 @@ class NamedCacheServiceImplTest
     @BeforeEach
     void setupEach()
         {
+        m_serializerAllowlist = new SystemPropertyResource("coherence.grpc.serializer.allowlist", JAVA_FORMAT);
         NamedCache testCache = new CacheStub<>(TEST_CACHE_NAME, false);
         m_testAsyncCache = testCache.async();
 
@@ -173,6 +177,12 @@ class NamedCacheServiceImplTest
         m_dependencies.setRegistry(registry);
         m_dependencies.setExecutor(ForkJoinPool.commonPool());
         m_dependencies.setConfigurableCacheFactorySupplier(m_ccfSupplier); 
+        }
+
+    @AfterEach
+    void cleanupEach()
+        {
+        m_serializerAllowlist.close();
         }
 
     // ----- test methods ---------------------------------------------------
@@ -250,19 +260,23 @@ class NamedCacheServiceImplTest
     @Test
     public void shouldNotCreateRequestHolderIfRequestSerializerNotFound()
         {
-        NamedCacheServiceImpl service = new NamedCacheServiceImpl(m_dependencies);
+        try (SystemPropertyResource ignored =
+                new SystemPropertyResource("coherence.grpc.serializer.allowlist", "BAD"))
+            {
+            NamedCacheServiceImpl service = new NamedCacheServiceImpl(m_dependencies);
 
-        CompletionStage<CacheRequestHolder<String, Void>> stage =
-                service.createHolderAsync("foo", GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, "BAD");
-        assertThat(stage, is(notNullValue()));
+            CompletionStage<CacheRequestHolder<String, Void>> stage =
+                    service.createHolderAsync("foo", GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, "BAD");
+            assertThat(stage, is(notNullValue()));
 
-        Throwable error = assertThrows(Throwable.class, () ->
-                stage.toCompletableFuture().get(1, TimeUnit.MINUTES));
-        Throwable cause = rootCause(error);
-        assertThat(cause, is(instanceOf(StatusRuntimeException.class)));
-        Status status = ((StatusRuntimeException) cause).getStatus();
-        assertThat(status.getCode(),        is(Status.INVALID_ARGUMENT.getCode()));
-        assertThat(status.getDescription(), is("invalid request format, cannot find serializer with name 'BAD'"));
+            Throwable error = assertThrows(Throwable.class, () ->
+                    stage.toCompletableFuture().get(1, TimeUnit.MINUTES));
+            Throwable cause = rootCause(error);
+            assertThat(cause, is(instanceOf(StatusRuntimeException.class)));
+            Status status = ((StatusRuntimeException) cause).getStatus();
+            assertThat(status.getCode(),        is(Status.INVALID_ARGUMENT.getCode()));
+            assertThat(status.getDescription(), is("invalid request format, cannot find serializer with name 'BAD'"));
+            }
         }
 
     @Test
@@ -1751,4 +1765,6 @@ class NamedCacheServiceImplTest
     private AsyncNamedCache<Binary, Binary> m_testAsyncCache;
 
     private ConfigurableCacheFactory m_testCCF;
+
+    private SystemPropertyResource m_serializerAllowlist;
     }

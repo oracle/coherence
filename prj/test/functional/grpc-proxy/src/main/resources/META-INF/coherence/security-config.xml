@@ -14,5 +14,7 @@
     <class name="grpc.proxy.MapListenerProxyTest$PlainFilter" source="manual"/>
     <class name="grpc.proxy.MapListenerProxyTest$PlainTrigger" source="manual"/>
     <class name="grpc.proxy.MapListenerProxyTest$XmlAllowedFilter" source="manual" executable="true"/>
+    <class name="grpc.proxy.Person" source="manual"/>
+    <class name="grpc.proxy.PersonMapTrigger" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>

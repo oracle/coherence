@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -51,6 +51,7 @@ public class GrpcClientFailoverTests
         SessionConfiguration sessionConfiguration = SessionConfiguration.builder()
                 .withParameter("coherence.profile", "thin")
                 .withParameter("coherence.client", "grpc")
+                .withParameter("coherence.serializer", "pof")
                 .build();
 
         CoherenceConfiguration coherenceConfiguration = CoherenceConfiguration.builder()
@@ -166,7 +167,7 @@ public class GrpcClientFailoverTests
 
     // ----- data members ---------------------------------------------------
 
-    public static final String CLUSTER_NAME = "GrpcClientFailoverTests";
+    public static final String CLUSTER_NAME = "GrpcClientFailoverTests-" + System.nanoTime();
 
     @RegisterExtension
     static TestLogsExtension s_testLogs = new TestLogsExtension(GrpcClientFailoverTests.class);

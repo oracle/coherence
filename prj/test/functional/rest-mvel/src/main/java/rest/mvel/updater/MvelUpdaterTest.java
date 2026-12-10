@@ -1,10 +1,12 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 package rest.mvel.updater;
+
+import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
 import com.tangosol.coherence.rest.util.updater.MvelUpdater;
 
@@ -15,6 +17,8 @@ import java.net.URLClassLoader;
 
 import java.util.stream.IntStream;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 /**
@@ -22,6 +26,18 @@ import org.junit.Test;
  */
 public class MvelUpdaterTest
     {
+    @Before
+    public void setup()
+        {
+        m_scope = CoherenceModeHelper.securityCompatibility();
+        }
+
+    @After
+    public void cleanup()
+        {
+        m_scope.close();
+        }
+
     @Test
     public void testAsmOptimization() throws Exception
         {
@@ -61,4 +77,5 @@ public class MvelUpdaterTest
         IntStream.range(0, 100).forEach(i -> street1Updator.update(addressObj, "street12"));
         }
 
+    private CoherenceModeHelper.ModeScope m_scope;
     }

@@ -299,7 +299,19 @@ public class DefaultHttpServer
                             subject == null ? exchange.getPrincipal() : subject.getPrincipals().iterator().next(), isSecure()),
                         new MapPropertiesDelegate());
                 request.setEntityStream(exchange.getRequestBody());
-                request.getHeaders().putAll(exchange.getRequestHeaders());
+
+                // Copy request headers into mutable lists.
+                //
+                // HttpExchange#getRequestHeaders() can expose header value lists backed by
+                // unmodifiable collections. Jersey's URI content-negotiation filter mutates
+                // request headers for extension-based requests like "/entries.json" by calling
+                // MultivaluedMap.putSingle("Accept", ...), which clears any existing values.
+                // Re-using the original header lists therefore causes an
+                // UnsupportedOperationException during request filtering.
+                for (Map.Entry<String, List<String>> entry : exchange.getRequestHeaders().entrySet())
+                    {
+                    request.getHeaders().put(entry.getKey(), new ArrayList<>(entry.getValue()));
+                    }
                 responseWriter = new Writer(exchange);
                 request.setWriter(responseWriter);
                 handleRequest(m_hApplication, request, subject);

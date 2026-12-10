@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -17,6 +17,8 @@ import com.oracle.coherence.grpc.MapListenerResponse;
 
 import com.oracle.coherence.grpc.proxy.NamedCacheService;
 import com.oracle.coherence.grpc.proxy.NamedCacheServiceImpl;
+
+import com.oracle.coherence.testing.SystemPropertyResource;
 
 import com.tangosol.io.Serializer;
 import com.tangosol.io.SerializerFactory;
@@ -51,6 +53,7 @@ import com.tangosol.util.ValueExtractor;
 import io.reactivex.rxjava3.disposables.Disposable;
 import io.reactivex.rxjava3.observers.TestObserver;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 
 import org.junit.jupiter.params.provider.Arguments;
@@ -80,9 +83,10 @@ public abstract class BaseNamedCacheServiceImplIT
     @BeforeAll
     protected static void setup()
         {
+        s_serializerAllowlist = new SystemPropertyResource("coherence.grpc.serializer.allowlist", "java");
         System.setProperty("coherence.ttl",         "0");
         System.setProperty("coherence.wka",         "127.0.0.1");
-        System.setProperty("coherence.cluster",     "NamedCacheServiceImplIT");
+        System.setProperty("coherence.cluster",     "NamedCacheServiceImplIT-" + System.nanoTime());
         System.setProperty("coherence.cacheconfig", "coherence-config.xml");
         System.setProperty("coherence.pof.config",  "test-pof-config.xml");
         System.setProperty("coherence.override",    "test-coherence-override.xml");
@@ -93,6 +97,16 @@ public abstract class BaseNamedCacheServiceImplIT
         NamedCacheService.DefaultDependencies deps = new NamedCacheService.DefaultDependencies();
         deps.setConfigurableCacheFactorySupplier(BaseNamedCacheServiceImplIT::ensureCCF);
         s_service = new NamedCacheServiceImpl(deps);
+        }
+
+    @AfterAll
+    protected static void restoreSerializerAllowlist()
+        {
+        if (s_serializerAllowlist != null)
+            {
+            s_serializerAllowlist.close();
+            s_serializerAllowlist = null;
+            }
         }
 
     // ----- inner class: CollectingMapListener -----------------------------
@@ -516,4 +530,6 @@ public abstract class BaseNamedCacheServiceImplIT
     private static NamedCacheService s_service;
 
     private final static Map<String, ConfigurableCacheFactory> s_mapCCF = new ConcurrentHashMap<>();
+
+    private static SystemPropertyResource s_serializerAllowlist;
     }

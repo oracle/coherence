@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -69,7 +69,7 @@ public class DefaultInsecureCacheConfigGrpcIT
 
         CoherenceClusterMember member      = cluster.getAny();
         int                    nGrpcPort   = member.getGrpcProxyPort();
-        int                    nExtendPort = member.getOptions().get(Ports.class).getPort("coherence.extend.port").getActualPort();
+        int                    nExtendPort = member.getExtendProxyPort();
 
         System.setProperty("coherence.pof.config", "test-pof-config.xml");
 
@@ -177,7 +177,7 @@ public class DefaultInsecureCacheConfigGrpcIT
 
     static final Map<String, Session> SESSIONS = new HashMap<>();
 
-    static final String CLUSTER_NAME = "DefaultCacheConfigGrpcIT";
+    static final String CLUSTER_NAME = "DefaultInsecureGrpcIT-" + java.util.UUID.randomUUID();
 
     static final LocalPlatform PLATFORM = LocalPlatform.get();
 
@@ -194,6 +194,8 @@ public class DefaultInsecureCacheConfigGrpcIT
                   OperationalOverride.of("test-coherence-override.xml"),
                   Pof.config("test-pof-config.xml"),
                   SystemProperty.of("coherence.serializer", "pof"),
+                  // explicitly permit the Java format exercised by the serializer matrix
+                  SystemProperty.of("coherence.grpc.serializer.allowlist", "java"),
                   SystemProperty.of("coherence.extend.port", PORTS, Ports.capture()),
                   SystemProperty.of("coherence.grpc.server.socketprovider", "grpc-insecure"),
                   WellKnownAddress.loopback(),
