@@ -13,6 +13,9 @@ import com.tangosol.internal.util.CoherenceMode;
 import com.tangosol.internal.util.security.SecurityConfig;
 import com.tangosol.io.SerializationGeneratedClasses;
 
+import java.security.AccessController;
+import java.security.PrivilegedAction;
+
 import java.lang.invoke.MethodHandles;
 import java.lang.StackWalker;
 import java.lang.StackWalker.StackFrame;
@@ -784,7 +787,8 @@ public final class SerializationAllowlist
      * caller identity.
      */
     private static final StackWalker STACK_WALKER =
-            StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+            AccessController.doPrivileged((PrivilegedAction<StackWalker>) () ->
+                    StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE));
 
     // ----- data members ---------------------------------------------------
 
