@@ -183,6 +183,19 @@ then
   buildah login -u "${GHCR_USERNAME}" -p "${GHCR_PASSWORD}" ghcr.io
 fi
 
+# remove temporary image workspaces even when the build fails
+cleanup() {
+  buildah rm "container-amd64" || true
+  buildah rmi "coherence:amd64" || true
+  buildah rm "container-arm64" || true
+  buildah rmi "coherence:arm64" || true
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # pull in all the base images
 buildah pull "docker-daemon:${AMD_BASE_IMAGE}" || true
 buildah pull "docker-daemon:${ARM_BASE_IMAGE}" || true
@@ -200,10 +213,5 @@ then
   echo "Pushed linux/${IMAGE_ARCH} image ${IMAGE_NAME} to Docker daemon"
 fi
 
-# Clean-up
-buildah rm "container-amd64" || true
-buildah rmi "coherence:amd64" || true
-buildah rm "container-arm64" || true
-buildah rmi "coherence:arm64" || true
 
 
