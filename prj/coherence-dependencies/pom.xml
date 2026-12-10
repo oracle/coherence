@@ -149,10 +149,10 @@
          When changing asm.version, also change the value of the constant
          defined in com.tangosol.util.asm.BaseClassReaderInternal#MAX_MAJOR_VERSION
          to have the same value as the latest class opcode defined in
-         org.objectweb.asm.Opcodes.  As of ASM 9.8, this is Opcodes.V25 whose
-         value is 69.
+         org.objectweb.asm.Opcodes.  As of ASM 9.11.1, this is Opcodes.V28
+         whose value is 72.
     -->
-    <asm.version>9.8</asm.version>
+    <asm.version>9.11.1</asm.version>
 
     <bdb.version>6.2.31</bdb.version>
     <bnd.version>6.4.1</bnd.version>
@@ -1602,7 +1602,7 @@
       <url>https://oss.oracle.com/licenses/upl</url>
       <distribution>repo</distribution>
       <comments>
-        Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+        Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
         Licensed under the Universal Permissive License v 1.0 as shown at
         https://oss.oracle.com/licenses/upl.
