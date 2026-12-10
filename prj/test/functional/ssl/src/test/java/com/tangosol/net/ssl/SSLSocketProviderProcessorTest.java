@@ -1,10 +1,12 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.net.ssl;
+
+import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
 import com.oracle.coherence.common.internal.net.WrapperSocket;
 import com.oracle.coherence.common.net.SSLSocketProvider;
@@ -93,29 +95,7 @@ public class SSLSocketProviderProcessorTest
         assertNotNull(sslDeps.getExecutor());
         assertNull(sslDeps.getHostnameVerifier());
 
-        try
-            {
-            provider.ensureSessionValidity(
-                    sslDeps.getSSLContext().createSSLEngine().getSession(),
-                    new WrapperSocket(provider.openSocket())
-                        {
-                        public InetAddress getInetAddress()
-                            {
-                            try
-                                {
-                                return InetAddress.getLocalHost();
-                                }
-                            catch (UnknownHostException e)
-                                {
-                                throw new IllegalStateException();
-                                }
-                            }
-                        });
-            }
-        catch (SSLException sse)
-            {
-            fail("SSLException: "+sse);
-            }
+        assertUnverifiedSessionPolicy(provider, ctx);
         }
 
     @Test
@@ -165,29 +145,7 @@ public class SSLSocketProviderProcessorTest
         assertNull(sslDeps.getEnabledProtocolVersions());
         assertThat(sslDeps.getClientAuth(), is(SSLSocketProvider.ClientAuthMode.none));
 
-        try
-            {
-            provider.ensureSessionValidity(
-                    sslDeps.getSSLContext().createSSLEngine().getSession(),
-                    new WrapperSocket(provider.openSocket())
-                        {
-                        public InetAddress getInetAddress()
-                            {
-                            try
-                                {
-                                return InetAddress.getLocalHost();
-                                }
-                            catch (UnknownHostException e)
-                                {
-                                throw new IllegalStateException();
-                                }
-                            }
-                        });
-            }
-        catch (SSLException sse)
-            {
-            fail("SSLException: "+sse);
-            }
+        assertUnverifiedSessionPolicy(provider, ctx);
         }
 
     @Test
@@ -239,31 +197,33 @@ public class SSLSocketProviderProcessorTest
         assertFalse(ciphers.contains(BLACK_LISTED_CIPHER));
 
         SSLSocketProvider provider = new SSLSocketProvider(sslDeps);
-        try
-            {
-            provider.ensureSessionValidity(
-                    sslDeps.getSSLContext().createSSLEngine().getSession(),
-                    new WrapperSocket(provider.openSocket())
-                        {
-                        public InetAddress getInetAddress()
-                            {
-                            try
-                                {
-                                return InetAddress.getLocalHost();
-                                }
-                            catch (UnknownHostException e)
-                                {
-                                throw new IllegalStateException();
-                                }
-                            }
-                        });
-            }
-        catch (SSLException sse)
-            {
-            fail("SSLException: "+sse);
-            }
+        assertUnverifiedSessionPolicy(provider, ctx);
         }
 
+
+    private void assertUnverifiedSessionPolicy(SSLSocketProvider provider, SSLContext context)
+            throws IOException
+        {
+        try (WrapperSocket socket = new WrapperSocket(provider.openSocket())
+                {
+                @Override
+                public InetAddress getInetAddress()
+                    {
+                    return InetAddress.getLoopbackAddress();
+                    }
+                })
+            {
+            try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+                {
+                assertThrows(SSLException.class,
+                        () -> provider.ensureSessionValidity(context.createSSLEngine().getSession(), socket));
+                }
+            try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityCompatibility())
+                {
+                provider.ensureSessionValidity(context.createSSLEngine().getSession(), socket);
+                }
+            }
+        }
 
     @Test
     public void testCustomConfiguration()

@@ -6,6 +6,8 @@
  */
 package management;
 
+import com.oracle.coherence.testing.util.HttpTestAuth;
+
 import com.oracle.bedrock.runtime.coherence.CoherenceClusterMember;
 import com.oracle.bedrock.runtime.coherence.ServiceStatus;
 import com.oracle.bedrock.runtime.concurrent.RemoteCallable;
@@ -177,6 +179,7 @@ public class ManagementInfoResourceTests
         propsServer1.setProperty("coherence.management.extendedmbeanname", "true");
         propsServer1.setProperty("coherence.member", SERVER_PREFIX + "-1");
         propsServer1.setProperty("coherence.management.http", "inherit");
+        propsServer1.setProperty("java.security.auth.login.config", HttpTestAuth.loginConfig());
         propsServer1.setProperty("coherence.management.http.override-port", "0");
         propsServer1.setProperty("coherence.management.readonly", Boolean.toString(isReadOnly()));
         propsServer1.setProperty("com.oracle.coherence.common.internal.util.HeapDump.dir", ".");
@@ -187,6 +190,7 @@ public class ManagementInfoResourceTests
             m_dirSnapshot  = FileHelper.createTempDir();
             m_dirSnapshot2 = FileHelper.createTempDir();
             m_dirArchive   = FileHelper.createTempDir();
+            m_dirReporterOutput = FileHelper.createTempDir();
             s_dirJFR       = FileHelper.createTempDir();
             }
         catch (IOException ioe)
@@ -197,6 +201,7 @@ public class ManagementInfoResourceTests
         propsServer1.setProperty("test.persistence.active.dir", m_dirActive.getAbsolutePath());
         propsServer1.setProperty("test.persistence.snapshot.dir", m_dirSnapshot.getAbsolutePath());
         propsServer1.setProperty("test.persistence.archive.dir", m_dirArchive.getAbsolutePath());
+        propsServer1.setProperty("coherence.reporter.output.directory", m_dirReporterOutput.getAbsolutePath());
 
         if (Boolean.getBoolean("test.security.enabled"))
             {
@@ -229,6 +234,7 @@ public class ManagementInfoResourceTests
         cache.put(1, binValue);
 
         m_client = ClientBuilder.newBuilder()
+                .register(HttpTestAuth.RequestFilter.class)
                 .register(JacksonFeature.class).build();
 
         m_aMembers[0] = member1;
@@ -246,6 +252,7 @@ public class ManagementInfoResourceTests
         FileHelper.deleteDirSilent(m_dirArchive);
         FileHelper.deleteDirSilent(m_dirSnapshot);
         FileHelper.deleteDirSilent(m_dirSnapshot2);
+        FileHelper.deleteDirSilent(m_dirReporterOutput);
         }
 
     // ----- tests ----------------------------------------------------------
@@ -1494,7 +1501,8 @@ public class ManagementInfoResourceTests
     public void testClusterMemberUpdateFailure()
             throws Exception
         {
-        assertClusterMemberUpdateFailureStatus(Response.Status.OK);
+        withClusterMode(MODE_PROD, CoherenceMode.SECURITY_MODE_COMPATIBILITY, () ->
+                assertClusterMemberUpdateFailureStatus(Response.Status.OK));
         withClusterMode(MODE_PROD, CoherenceMode.SECURITY_MODE_HARDENED, () ->
                 assertClusterMemberUpdateFailureStatus(Response.Status.UNAUTHORIZED));
         }
@@ -1515,7 +1523,8 @@ public class ManagementInfoResourceTests
     public void testCacheMemberUpdateFailure()
             throws Exception
         {
-        assertCacheMemberUpdateFailureStatus(Response.Status.OK);
+        withClusterMode(MODE_PROD, CoherenceMode.SECURITY_MODE_COMPATIBILITY, () ->
+                assertCacheMemberUpdateFailureStatus(Response.Status.OK));
         withClusterMode(MODE_PROD, CoherenceMode.SECURITY_MODE_HARDENED, () ->
                 assertCacheMemberUpdateFailureStatus(Response.Status.UNAUTHORIZED));
         }
@@ -1582,8 +1591,8 @@ public class ManagementInfoResourceTests
 
         String sMember = SERVER_PREFIX + "-1";
 
-        // create a temp directory so we don't pollute any directories
-        File tempDirectory = FileHelper.createTempDir();
+        File tempDirectory = Files.createTempDirectory(m_dirReporterOutput.toPath(), "member-report-output")
+                .toFile().getCanonicalFile();
 
         try {
             setReporterAttribute(sMember, "outputPath", tempDirectory.getAbsolutePath());
@@ -3801,6 +3810,11 @@ public class ManagementInfoResourceTests
      * Archive directory.
      */
     protected static File m_dirArchive;
+
+    /**
+     * Root for reporter output during the test.
+     */
+    protected static File m_dirReporterOutput;
 
     /**
      * Temporary directory to store JFR files.

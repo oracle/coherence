@@ -1590,6 +1590,26 @@ descriptor: pof-config.xsd.
       </serializer>
     </user-type>
 
+    <user-type>
+      <type-id>495</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$ReplaceFunction</class-name>
+    </user-type>
+    <user-type>
+      <type-id>496</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$ComputeIfAbsent</class-name>
+    </user-type>
+    <user-type>
+      <type-id>497</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$ComputeIfPresent</class-name>
+    </user-type>
+    <user-type>
+      <type-id>498</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$Compute</class-name>
+    </user-type>
+    <user-type>
+      <type-id>499</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$Merge</class-name>
+    </user-type>
   </user-type-list>
 
   <allow-interfaces>true</allow-interfaces>

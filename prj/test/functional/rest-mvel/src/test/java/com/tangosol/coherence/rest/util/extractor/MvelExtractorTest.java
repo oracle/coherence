@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.coherence.rest.util.extractor;
 
+import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
 import com.tangosol.coherence.rest.util.JsonMap;
 
@@ -18,6 +19,8 @@ import java.net.URLClassLoader;
 
 import java.util.stream.IntStream;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -28,6 +31,18 @@ import static org.junit.Assert.*;
  */
 public class MvelExtractorTest
     {
+    @Before
+    public void setup()
+        {
+        m_scope = CoherenceModeHelper.securityCompatibility();
+        }
+
+    @After
+    public void cleanup()
+        {
+        m_scope.close();
+        }
+
     @Test
     public void testExtractionFromObject()
         {
@@ -84,4 +99,6 @@ public class MvelExtractorTest
 
         IntStream.range(0, 100).forEach(i -> assertEquals("street1", street1Extractor.extract(addressObj)));
         }
+
+    private CoherenceModeHelper.ModeScope m_scope;
     }

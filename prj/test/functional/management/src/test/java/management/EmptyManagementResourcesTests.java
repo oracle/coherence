@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 
 package management;
+
+import com.oracle.coherence.testing.util.HttpTestAuth;
 
 import static com.oracle.bedrock.deferred.DeferredHelper.invoking;
 
@@ -66,6 +68,7 @@ public class EmptyManagementResourcesTests
         System.setProperty("coherence.management", "dynamic");
 
         Properties propsServer1 = new Properties();
+        propsServer1.setProperty("java.security.auth.login.config", HttpTestAuth.loginConfig());
         propsServer1.setProperty("coherence.cluster", CLUSTER_NAME);
         propsServer1.setProperty("coherence.management.extendedmbeanname", "true");
         propsServer1.setProperty("coherence.member", SERVER_PREFIX + "-1");
@@ -85,7 +88,7 @@ public class EmptyManagementResourcesTests
         Eventually.assertThat(invoking(member2).getServiceStatus(SERVICE_NAME),
                 is(ServiceStatus.NODE_SAFE));
 
-        m_client = ClientBuilder.newBuilder().register(JacksonFeature.class).build();
+        m_client = ClientBuilder.newBuilder().register(HttpTestAuth.RequestFilter.class).register(JacksonFeature.class).build();
         }
 
     @AfterClass
@@ -211,5 +214,5 @@ public class EmptyManagementResourcesTests
     /**
      * Name of the Coherence cluster.
      */
-    public static final String CLUSTER_NAME = "mgmtEmptyResourceCluster";
+    public static final String CLUSTER_NAME = "mgmtEmptyResourceCluster" + "-" + System.nanoTime();
     }

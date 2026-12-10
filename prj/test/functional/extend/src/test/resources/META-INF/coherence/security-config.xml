@@ -8,6 +8,9 @@
 <security-config xmlns="http://xmlns.oracle.com/coherence/coherence-security-config"
                  version="1.0">
   <allowed-classes>
+    <class name="data.Person" source="manual"/>
+    <class name="data.Person$Key" source="manual"/>
+    <class name="data.Trade" source="manual"/>
     <class name="extend.AbstractExtendTests$IntegerComparator" source="manual" executable="true"/>
     <class name="extend.AbstractExtendTests$NonSyntheticEntryFilter" source="manual" executable="true"/>
     <class name="extend.AbstractExtendTests$TestEntryProcessor" source="manual" executable="true"/>

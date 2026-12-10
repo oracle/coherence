@@ -8,6 +8,7 @@
 <security-config xmlns="http://xmlns.oracle.com/coherence/coherence-security-config"
                  version="1.0">
   <allowed-classes>
+    <class name="cache.AsyncNamedCacheTests" source="manual"/>
     <class name="cache.BackingMapTests$CustomMap" source="manual"/>
     <class name="cache.BinaryEntryExpiryTest$TestProcessor" source="manual" executable="true"/>
     <class name="cache.CQCTests$InsertProcessor" source="manual" executable="true"/>
@@ -16,5 +17,7 @@
     <class name="cache.MapListenerTests$COH9787Processor" source="manual" executable="true"/>
     <class name="cache.MapListenerTests$UnforgivingCSC$UnforgivingDeferredCacheEvent" source="manual"/>
     <class name="cache.SessionBackingMapTests$Session" source="manual"/>
+    <class name="data.Person" source="manual"/>
+    <class name="java.lang.NullPointerException" source="manual"/>
   </allowed-classes>
 </security-config>

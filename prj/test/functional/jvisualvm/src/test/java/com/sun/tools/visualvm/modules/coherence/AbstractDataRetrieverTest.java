@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.sun.tools.visualvm.modules.coherence;
 
@@ -658,6 +658,7 @@ public abstract class AbstractDataRetrieverTest
         System.setProperty("tangosol.coherence.tcmp.enabled", "false");
         System.setProperty("tangosol.coherence.override", "test-client-cache-override.xml");
         System.setProperty("tangosol.coherence.cacheconfig", "test-client-cache-config.xml");
+        System.setProperty("test.remote.cluster", CLUSTER_NAME);
 
         RequestSender requestSender = getRequestSender();
         ObjectName objName = requestSender

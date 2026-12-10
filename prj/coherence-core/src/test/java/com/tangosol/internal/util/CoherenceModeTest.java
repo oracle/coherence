@@ -36,11 +36,12 @@ public class CoherenceModeTest
     public void testDefaultModeIsDev()
         {
         setMode(null);
+        setSecurityMode(null);
 
         assertSame(CoherenceMode.DEV, CoherenceMode.current());
         assertTrue(CoherenceMode.isDev());
         assertFalse(CoherenceMode.isProd());
-        assertFalse(CoherenceMode.isSecurityHardeningEnabled());
+        assertTrue(CoherenceMode.isSecurityHardeningEnabled());
         }
 
     @Test
@@ -141,13 +142,13 @@ public class CoherenceModeTest
         }
 
     @Test
-    public void testSecurityModeDefaultsCompatibilityForReleasedModes()
+    public void testSecurityModeDefaultsHardenedForReleasedModes()
         {
-        assertPredicates("eval", false);
-        assertPredicates("dev", false);
-        assertPredicates("development", false);
-        assertPredicates("prod", false);
-        assertPredicates("production", false);
+        assertPredicates("eval", true);
+        assertPredicates("dev", true);
+        assertPredicates("development", true);
+        assertPredicates("prod", true);
+        assertPredicates("production", true);
         }
 
     @Test
@@ -207,13 +208,12 @@ public class CoherenceModeTest
     @Test
     public void testOldSecurityHardenedPropertyIsNotAlias()
         {
-        setMode("prod");
-        setSecurityMode(null);
-        setProperty(OLD_SECURITY_HARDENED_PROPERTY, "true");
-        CoherenceMode.resetForTesting();
-
-        assertFalse(CoherenceMode.isSecurityHardeningEnabled());
-        assertFalse(CoherenceMode.isAllowlistEnforced());
+        for (String sOldValue : new String[] {"true", "false"})
+            {
+            setProperty(OLD_SECURITY_HARDENED_PROPERTY, sOldValue);
+            assertPredicates("prod", true);
+            assertPredicates("prod", false, CoherenceMode.SECURITY_MODE_COMPATIBILITY);
+            }
         }
 
     @Test
@@ -242,7 +242,7 @@ public class CoherenceModeTest
         assertEquals(sMode, sMode.equals("dev") || sMode.equals("development"), CoherenceMode.isDev());
         assertEquals("hardening:" + sMode, fHardened, CoherenceMode.isSecurityHardeningEnabled());
         assertEquals("allowlist:" + sMode, fHardened, CoherenceMode.isAllowlistEnforced());
-        assertEquals("dynamic:" + sMode, fHardened, CoherenceMode.isDynamicRemoteDefaultDeny());
+        assertFalse("dynamic:" + sMode, CoherenceMode.isDynamicRemoteDefaultDeny());
         assertEquals("executable:" + sMode, fHardened, CoherenceMode.isRemoteExecutableEnforced());
         assertEquals("rest-auth:" + sMode, fHardened, CoherenceMode.isCoherenceRestAuthEnforced());
         assertEquals("rest-passthrough:" + sMode, fHardened,

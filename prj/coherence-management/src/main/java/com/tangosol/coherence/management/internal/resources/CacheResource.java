@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2021, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.coherence.management.internal.resources;
 
@@ -77,7 +77,7 @@ public class CacheResource extends AbstractManagementResource
                         @QueryParam(COLLECTOR) String sCollector)
         {
         // collect attributes from the ObjectNames
-        Set<String> setObjectNames = getMBeanAccessor().queryKeys(getQuery(sCacheName).build());
+        Set<String> setObjectNames = queryKeys(getQuery(sCacheName));
 
         if (setObjectNames == null || setObjectNames.isEmpty())
             {
@@ -124,7 +124,7 @@ public class CacheResource extends AbstractManagementResource
         Filter<String> filterLinks = getLinksFilter(mapQuery);
         QueryBuilder   bldrQuery   = getQuery(sCacheName);
 
-        Set<String> setObjectNames = getMBeanAccessor().queryKeys(bldrQuery.build());
+        Set<String> setObjectNames = queryKeys(bldrQuery);
         if (setObjectNames == null || setObjectNames.isEmpty())
             {
             return null;

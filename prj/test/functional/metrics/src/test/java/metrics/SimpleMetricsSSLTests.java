@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package metrics;
 
@@ -12,6 +12,8 @@ import com.oracle.bedrock.testsupport.deferred.Eventually;
 
 import com.oracle.coherence.common.net.SSLSocketProvider;
 
+
+import com.oracle.coherence.testing.util.HttpTestAuth;
 
 import com.tangosol.internal.net.metrics.MetricsHttpHelper;
 
@@ -59,6 +61,7 @@ public class SimpleMetricsSSLTests
         Properties props = new Properties();
 
         props.put(PROP_METRICS_ENABLED, "true");
+        props.put("java.security.auth.login.config", HttpTestAuth.loginConfig());
         props.put("coherence.metrics.http.port", Integer.toString(metricsHttpPort));
         props.put("coherence.metrics.http.provider", "mySSLProvider");
         props.put("coherence.security.keystore", "file:server.jks");
@@ -101,6 +104,7 @@ public class SimpleMetricsSSLTests
     @Override
     protected void modifyConnection(HttpURLConnection con)
         {
+        super.modifyConnection(con);
         HttpsURLConnection httpsCon = (HttpsURLConnection) con;
 
         httpsCon.setSSLSocketFactory(s_sslSocketFactory);

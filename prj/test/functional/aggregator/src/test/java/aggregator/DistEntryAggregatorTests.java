@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -19,9 +19,13 @@ import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.EqualsFilter;
 
 import common.AbstractFunctionalTest;
+import common.SystemPropertyResource;
 
 import data.Trade;
+
 import java.util.Properties;
+import java.util.function.Consumer;
+
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -68,127 +72,112 @@ public class DistEntryAggregatorTests
     @Test
     public void testCoh27651()
         {
-        AbstractFunctionalTest._shutdown();
-        System.setProperty("coherence.distributed.localstorage", "false");
-        System.setProperty("test.thread.count", "0");
-        AbstractFunctionalTest._startup();
-
-        Properties props = new Properties();
-        props.setProperty("test.thread.count", "0");
-        props.setProperty("coherence.distributed.localstorage", "true");
-
-        // initial cluster of 4
-        for (int i = 0; i < 4; i++)
+        withIndexTestCluster(props ->
             {
-            String sServerName = "storage" + i;
-            CoherenceClusterMember clusterMember = startCacheServer(sServerName, "testIndexMap", "coherence-cache-config.xml", props);
-            waitForServer(clusterMember);
-            }
-
-        NamedCache cache = getNamedCache();
-        waitForBalanced(cache.getCacheService());
-
-        cache.addIndex(new ReflectionExtractor("toString"), false, null);
-
-        // initial load
-        for (int i = 0; i < 1000; i++)
-            {
-            cache.put("a" + i, "b" + i);
-            }
-
-        // aggregate at various points in restart
-        for (int i = 0; i < 10; i++)
-            {
-            cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
-
-            String sServerNameX = "storage-" + i;
-
-            CoherenceClusterMember clusterMemberX = startCacheServer(sServerNameX, "testIndexMap", "coherence-cache-config.xml", props);
-            waitForServer(clusterMemberX);
-
-            cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
-
+            NamedCache cache = getNamedCache();
             waitForBalanced(cache.getCacheService());
 
-            cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
+            cache.addIndex(new ReflectionExtractor("toString"), false, null);
 
-            stopCacheServer(sServerNameX);
+            // initial load
+            for (int i = 0; i < 1000; i++)
+                {
+                cache.put("a" + i, "b" + i);
+                }
 
-            cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
-            }
+            // aggregate at various points in restart
+            for (int i = 0; i < 10; i++)
+                {
+                cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
 
-        // reset test
-        for (int i = 0; i < 4; i++)
-            {
-            String sServerName = "storage" + i;
-            stopCacheServer(sServerName);
-            }
+                String sServerNameX = "storage-" + i;
 
-        AbstractFunctionalTest._shutdown();
-        System.setProperty("coherence.distributed.localstorage", "true");
-        AbstractFunctionalTest._startup();
+                CoherenceClusterMember clusterMemberX = startCacheServer(sServerNameX, "testIndexMap", "coherence-cache-config.xml", props);
+                waitForServer(clusterMemberX);
+
+                cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
+
+                waitForBalanced(cache.getCacheService());
+
+                cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
+
+                stopCacheServer(sServerNameX);
+
+                cache.aggregate(AlwaysFilter.INSTANCE, new IndexCheckAggregator("toString"));
+                }
+            });
         }
-
 
     @Test
     public void testCoh27651Double()
         {
-        AbstractFunctionalTest._shutdown();
-        System.setProperty("coherence.distributed.localstorage", "false");
-        System.setProperty("test.thread.count", "0");
-        AbstractFunctionalTest._startup();
-
-        Properties props = new Properties();
-        props.setProperty("test.thread.count", "0");
-        props.setProperty("coherence.distributed.localstorage", "true");
-
-        // initial cluster
-        for (int i = 0; i < 4; i++)
+        withIndexTestCluster(props ->
             {
-            String sServerName = "storage" + i;
-            CoherenceClusterMember clusterMember = startCacheServer(sServerName, "testIndexMap", "coherence-cache-config.xml", props);
-            waitForServer(clusterMember);
-            }
-
-        NamedCache cache = getNamedCache();
-        waitForBalanced(cache.getCacheService());
-
-        DoubleSum agent = new DoubleSum("getPrice");
-        cache.addIndex(new ReflectionExtractor("getPrice"), false, null);
-        cache.addIndex(new ReflectionExtractor("getSymbol"), false, null);
-
-        // initial load
-        for (int i = 1; i <= NENTRIES; ++i)
-            {
-            cache.put(String.valueOf(i), new Trade(i, PRICE, "IBM", 100));
-            }
-
-        // aggregate at various points in restart
-        for (int i = 0; i < 10; i++)
-            {
-            doAggregate(cache, agent);
-
-            String sServerNameX = "storage-" + i;
-            CoherenceClusterMember clusterMemberX = startCacheServer(sServerNameX, "testIndexMap", "coherence-cache-config.xml", props);
-            waitForServer(clusterMemberX);
-
-            doAggregate(cache, agent);
+            NamedCache cache = getNamedCache();
             waitForBalanced(cache.getCacheService());
-            doAggregate(cache, agent);
-            stopCacheServer(sServerNameX);
-            doAggregate(cache, agent);
-            }
 
-        // reset test
-        for (int i = 0; i < 4; i++)
-            {
-            String sServerName = "storage" + i;
-            stopCacheServer(sServerName);
-            }
+            DoubleSum agent = new DoubleSum("getPrice");
+            cache.addIndex(new ReflectionExtractor("getPrice"), false, null);
+            cache.addIndex(new ReflectionExtractor("getSymbol"), false, null);
 
+            // initial load
+            for (int i = 1; i <= NENTRIES; ++i)
+                {
+                cache.put(String.valueOf(i), new Trade(i, PRICE, "IBM", 100));
+                }
+
+            // aggregate at various points in restart
+            for (int i = 0; i < 10; i++)
+                {
+                doAggregate(cache, agent);
+
+                String sServerNameX = "storage-" + i;
+                CoherenceClusterMember clusterMemberX = startCacheServer(sServerNameX, "testIndexMap", "coherence-cache-config.xml", props);
+                waitForServer(clusterMemberX);
+
+                doAggregate(cache, agent);
+                waitForBalanced(cache.getCacheService());
+                doAggregate(cache, agent);
+                stopCacheServer(sServerNameX);
+                doAggregate(cache, agent);
+                }
+            });
+        }
+
+    private void withIndexTestCluster(Consumer<Properties> test)
+        {
         AbstractFunctionalTest._shutdown();
-        System.setProperty("coherence.distributed.localstorage", "true");
-        AbstractFunctionalTest._startup();
+
+        try (SystemPropertyResource localStorage =
+                     new SystemPropertyResource("coherence.distributed.localstorage", "false");
+             SystemPropertyResource threadCount = new SystemPropertyResource("test.thread.count", "0"))
+            {
+            try
+                {
+                AbstractFunctionalTest._startup();
+
+                Properties props = new Properties();
+                props.setProperty("test.thread.count", "0");
+                props.setProperty("coherence.distributed.localstorage", "true");
+
+                for (int i = 0; i < 4; i++)
+                    {
+                    CoherenceClusterMember member = startCacheServer("storage" + i, "testIndexMap",
+                            "coherence-cache-config.xml", props);
+                    waitForServer(member);
+                    }
+
+                test.accept(props);
+                }
+            finally
+                {
+                AbstractFunctionalTest._shutdown();
+                }
+            }
+        finally
+            {
+            AbstractFunctionalTest._startup();
+            }
         }
 
     protected void doAggregate(NamedCache cache, DoubleSum agent)

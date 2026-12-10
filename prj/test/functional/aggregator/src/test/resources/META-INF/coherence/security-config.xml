@@ -17,5 +17,8 @@
     <class name="aggregator.async.AbstractAsyncEntryAggregatorTests$CustomFilter" source="manual" executable="true"/>
     <class name="aggregator.async.AbstractAsyncEntryAggregatorTests$CustomKey" source="manual"/>
     <class name="aggregator.async.PriorityAggregatorTests$SlowAggregator" source="manual" executable="true"/>
+    <class name="data.Person" source="manual"/>
+    <class name="data.Person$Key" source="manual"/>
+    <class name="data.Trade" source="manual"/>
   </allowed-classes>
 </security-config>

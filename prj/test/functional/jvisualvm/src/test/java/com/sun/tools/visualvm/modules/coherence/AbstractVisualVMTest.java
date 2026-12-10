@@ -1,13 +1,19 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.sun.tools.visualvm.modules.coherence;
 
 import java.io.File;
+import java.io.IOException;
+
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -39,6 +45,8 @@ import com.oracle.bedrock.runtime.network.AvailablePortIterator;
 import com.oracle.bedrock.runtime.options.DisplayName;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 import com.oracle.bedrock.testsupport.junit.TestLogs;
+
+import com.oracle.coherence.testing.util.HttpTestAuth;
 
 import com.sun.tools.visualvm.modules.coherence.helper.HttpRequestSender;
 import com.sun.tools.visualvm.modules.coherence.helper.JMXRequestSender;
@@ -107,20 +115,24 @@ public abstract class AbstractVisualVMTest
             LocalPlatform platform       = LocalPlatform.get();
 
             OptionsByType optionsByTypeMemberA1 = OptionsByType.of(optionsByTypeA).add(DisplayName.of("memberA1"));
+            int           nManagementPort      = 0;
 
             if (fRestRequestSender)
                 {
+                nManagementPort = s_availablePortIteratorWKA.next();
                 optionsByTypeMemberA1.add(SystemProperty.of("coherence.management", "dynamic"));
                 optionsByTypeMemberA1.add(SystemProperty.of("coherence.management.http", "inherit"));
                 optionsByTypeMemberA1.add(SystemProperty.of("coherence.management.http.host", REST_MGMT_HOST));
-                optionsByTypeMemberA1.add(SystemProperty.of("coherence.management.http.port", REST_MGMT_PORT));
+                optionsByTypeMemberA1.add(SystemProperty.of("coherence.management.http.port", nManagementPort));
+                optionsByTypeMemberA1.add(SystemProperty.of("coherence.management.http.auth", "basic"));
+                optionsByTypeMemberA1.add(SystemProperty.of("java.security.auth.login.config", HttpTestAuth.loginConfig()));
                 }
 
             s_memberA1 = platform.launch(CoherenceCacheServer.class, optionsByTypeMemberA1.asArray());
             s_memberA2 = platform.launch(CoherenceCacheServer.class, optionsByTypeA.add(DisplayName.of("memberA2")).asArray());
 
             s_requestSender = fRestRequestSender
-                    ? new HttpRequestSender("http://" + REST_MGMT_HOST + ":" + "8080")
+                    ? createAuthenticatedRequestSender(nManagementPort)
                     : new JMXRequestSender(s_memberA1.get(JmxFeature.class)
                                                      .getDeferredJMXConnector().get().getMBeanServerConnection());
 
@@ -181,6 +193,39 @@ public abstract class AbstractVisualVMTest
         }
 
     // ----- helpers --------------------------------------------------------
+
+    private static HttpRequestSender createAuthenticatedRequestSender(int nPort)
+        {
+        String sManagementUrl = "http://" + REST_MGMT_HOST + ":" + nPort + "/management/coherence/cluster";
+
+        // attach the credentials only to connections opened by this test sender
+        URLStreamHandler handler = new URLStreamHandler()
+            {
+            @Override
+            protected URLConnection openConnection(URL url) throws IOException
+                {
+                HttpURLConnection connection = (HttpURLConnection) new URL(url.toExternalForm()).openConnection();
+                HttpTestAuth.authenticate(connection);
+                return connection;
+                }
+            };
+
+        return new HttpRequestSender(sManagementUrl)
+            {
+            @Override
+            protected URLBuilder getBasePath()
+                {
+                return new URLBuilder(sManagementUrl)
+                    {
+                    @Override
+                    public URL getUrl() throws Exception
+                        {
+                        return new URL(null, super.getUrl().toExternalForm(), handler);
+                        }
+                    };
+                }
+            };
+        }
 
     private static void safeDelete(File file)
         {
@@ -243,6 +288,7 @@ public abstract class AbstractVisualVMTest
                              CacheConfig.of(System.getProperty("tangosol.coherence.cacheconfig")),
                              Logging.at(5),
                              ClusterName.of(sClusterName),
+                             SystemProperty.of("coherence.cluster", sClusterName),
                              SystemProperty.of("test.multicast.port", Integer.toString(nWKAPort)),
                              SystemProperty.of("partition.count", Integer.toString(PARTITION_COUNT)),
                              SystemProperty.of("tangosol.coherence.management.refresh.expiry", "1s"),
@@ -510,7 +556,7 @@ public abstract class AbstractVisualVMTest
     /**
      * Cluster A Name.
      */
-    protected static String CLUSTER_NAME   = "ClusterA";
+    protected static final String CLUSTER_NAME = "VisualVM-ClusterA-" + System.nanoTime();
 
     /**
      * Cluster B Name.
@@ -521,11 +567,6 @@ public abstract class AbstractVisualVMTest
      * Rest Management Host.
      */
     protected static String REST_MGMT_HOST = "127.0.0.1";
-
-    /**
-     * Rest Management Port
-     */
-    protected static String REST_MGMT_PORT = "8080";
 
     /**
      * port iterator for ephemeral ports.

@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package metrics;
 
@@ -19,6 +19,8 @@ import com.oracle.bedrock.runtime.options.DisplayName;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 import com.oracle.bedrock.testsupport.junit.TestLogs;
 import com.oracle.bedrock.util.Capture;
+import com.oracle.coherence.testing.util.HttpTestAuth;
+
 import com.tangosol.internal.net.metrics.MetricsHttpHelper;
 import com.tangosol.net.DefaultCacheServer;
 import common.AbstractFunctionalTest;
@@ -72,7 +74,8 @@ public class MetricsWithoutRestTests
 
         builder.include(3, CoherenceClusterMember.class,
                         classPath,
-                        ClusterName.of("MetricsWithoutRestTests"),
+                        ClusterName.of(CLUSTER_NAME),
+                        SystemProperty.of("coherence.cluster", CLUSTER_NAME),
                         SystemProperty.of("coherence.management", "dynamic"),
                         SystemProperty.of("coherence.metrics.http.enabled", true),
                         SystemProperty.of("coherence.metrics.http.port", platform.getAvailablePorts()),
@@ -101,8 +104,10 @@ public class MetricsWithoutRestTests
         Capture<Integer>       nPort    = new Capture<>(platform.getAvailablePorts());
         CoherenceClusterMember member   = platform.launch(CoherenceClusterMember.class,
                                                           LocalStorage.disabled(),
-                                                          ClusterName.of("MetricsWithoutRestTests"),
+                                                          ClusterName.of(CLUSTER_NAME),
+                                                          SystemProperty.of("coherence.cluster", CLUSTER_NAME),
                                                           SystemProperty.of("coherence.management", "none"),
+                                                          SystemProperty.of("java.security.auth.login.config", HttpTestAuth.loginConfig()),
                                                           SystemProperty.of("coherence.metrics.http.enabled", true),
                                                           SystemProperty.of("coherence.metrics.http.port", nPort),
                                                           s_testLogs.builder(),
@@ -114,6 +119,7 @@ public class MetricsWithoutRestTests
         URL               metricsUrl = MetricsHttpHelper.composeURL("127.0.0.1", nPort.get());
         HttpURLConnection con        = (HttpURLConnection) metricsUrl.openConnection();
 
+        HttpTestAuth.authenticate(con);
         con.setRequestMethod("GET");
         int nResponse = con.getResponseCode();
 
@@ -139,6 +145,8 @@ public class MetricsWithoutRestTests
 
     @ClassRule
     public static TestLogs s_testLogs = new TestLogs(MetricsWithoutRestTests.class);
+
+    private static final String CLUSTER_NAME = "MetricsWithoutRestTests-" + System.nanoTime();
 
     private static CoherenceCluster s_cluster;
     }

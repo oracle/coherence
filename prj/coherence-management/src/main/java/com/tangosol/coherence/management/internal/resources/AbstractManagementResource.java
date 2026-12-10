@@ -20,6 +20,7 @@ import com.tangosol.net.management.MBeanServerProxy;
 import com.tangosol.net.management.Registry;
 
 import com.tangosol.net.management.MBeanAccessor.QueryBuilder;
+import com.tangosol.net.management.MBeanAccessor.QueryBuilder.ParsedQuery;
 
 import com.tangosol.util.Base;
 import com.tangosol.util.Filter;
@@ -482,8 +483,7 @@ public abstract class AbstractManagementResource
             {
             Filter<String>      filterLinks    = getLinksFilter(mapQuery);
             EntityMBeanResponse responseEntity = createResponse(uriParent, uriSelf, filterLinks);
-            MBeanAccessor       accessor       = getMBeanAccessor();
-            Set<String>         setObjectNames = accessor.queryKeys(bldrQuery.build());
+            Set<String>         setObjectNames = queryKeys(bldrQuery);
 
             if (setObjectNames != null && !setObjectNames.isEmpty())
                 {
@@ -1653,6 +1653,46 @@ public abstract class AbstractManagementResource
             bldrQuery.withFilter(DOMAIN_PARTITION, getDomainPartitionFilter());
             }
         return bldrQuery;
+        }
+
+    /**
+     * Return the names matching the query, including any domain partition restriction.
+     *
+     * @param bldrQuery  the MBean query builder
+     *
+     * @return the matching MBean names
+     */
+    protected Set<String> queryKeys(QueryBuilder bldrQuery)
+        {
+        ParsedQuery                 query      = bldrQuery.build();
+        Map<String, Filter<String>> mapFilters = query.getMapFilters();
+        Filter<String>              filter     = mapFilters == null || mapFilters.size() != 1
+                                                 ? null : mapFilters.get(DOMAIN_PARTITION);
+
+        if (filter == null || (filter.getClass() != QueryBuilder.NullValueFilter.class
+                && filter.getClass() != QueryBuilder.EqualsValueFilter.class))
+            {
+            return getMBeanAccessor().queryKeys(query);
+            }
+
+        // apply the built-in partition predicate locally so the proxy only receives its standard query filter
+        Set<String> setNames = getMBeanServerProxy().queryNames(query.getQuery(), Filters.always());
+        if (setNames == null || setNames.isEmpty())
+            {
+            return setNames;
+            }
+
+        try
+            {
+            return convertToObjectNames(setNames).stream()
+                    .filter(name -> filter.evaluate(name.getKeyProperty(DOMAIN_PARTITION)))
+                    .map(ObjectName::toString)
+                    .collect(Collectors.toSet());
+            }
+        catch (MalformedObjectNameException e)
+            {
+            throw Base.ensureRuntimeException(e);
+            }
         }
 
     protected MBeanAccessor getMBeanAccessor()

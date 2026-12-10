@@ -1,15 +1,13 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package rest;
 
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 import com.oracle.bedrock.runtime.coherence.CoherenceClusterMember;
-
-import com.tangosol.coherence.rest.util.MvelHelper;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -37,6 +35,8 @@ import static org.junit.Assert.assertTrue;
 public class PofMisconfiguredRestTests
         extends DefaultPofRestTests
     {
+    public static final String PROJECT = "rest";
+
     // ----- test lifecycle -------------------------------------------------
 
     @BeforeClass
@@ -46,7 +46,7 @@ public class PofMisconfiguredRestTests
 
         props.put("test.pof.config", "rest/rest-misconfigured-pof-config.xml");
 
-        CoherenceClusterMember clusterMember = startCacheServer("PofMisconfiguredRestTests", "rest", FILE_SERVER_CFG_CACHE, props);
+        CoherenceClusterMember clusterMember = startCacheServer("PofMisconfiguredRestTests", PROJECT, FILE_SERVER_CFG_CACHE, props);
         Eventually.assertDeferred(() -> clusterMember.isServiceRunning("ExtendHttpProxyService"), is(true));
         }
 
@@ -55,19 +55,10 @@ public class PofMisconfiguredRestTests
         {
         stopCacheServer("PofMisconfiguredRestTests", true);
 
-        // validate in server log that there are large number of "unknown user type" for rest types
-        validateLogMessages(System.getProperty("test.project.dir"), "target/test-output/functional/PofMisconfiguredRestTests.out",
-                            "unknown user type", 20);
-
-        if (MvelHelper.isEnabled())
-            {
-            validateLogMessages(System.getProperty("test.project.dir"), "target/test-output/functional/PofMisconfiguredRestTests.out",
-                                "unknown user type: com.tangosol.coherence.rest.util.extractor.MvelExtractor", 6);
-            validateLogMessages(System.getProperty("test.project.dir"), "target/test-output/functional/PofMisconfiguredRestTests.out",
-                                "unknown user type: com.tangosol.coherence.rest.util.MvelManipulator", 2);
-            }
-        validateLogMessages(System.getProperty("test.project.dir"), "target/test-output/functional/PofMisconfiguredRestTests.out",
-                            "unknown user type: com.tangosol.coherence.rest.util.StaticContent", 4);
+        File fileOut = ensureOutputDir(PROJECT);
+        File fileServer = new File(fileOut, "PofMisconfiguredRestTests.out");
+        validateLogMessages(fileServer, "unknown user type", 20);
+        validateLogMessages(fileServer, "unknown user type: com.tangosol.coherence.rest.util.StaticContent", 4);
         }
 
     // ----- test methods ---------------------------------------------------
@@ -447,11 +438,10 @@ public class PofMisconfiguredRestTests
 
     // ----- helpers --------------------------------------------------------
 
-    public static void validateLogMessages(String sDir, String sServerLogFilename, String sLogContains, int cCount)
+    public static void validateLogMessages(File fileServerOut, String sLogContains, int cCount)
             throws IOException
         {
-        File           fileServerOut = new File(sDir, sServerLogFilename);
-        int            i             = 0;
+        int i = 0;
 
         try (FileReader     fileReader = new FileReader(fileServerOut);
              BufferedReader reader     = new BufferedReader(fileReader))

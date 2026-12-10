@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -11,6 +11,8 @@ import com.oracle.bedrock.runtime.coherence.ServiceStatus;
 import com.oracle.bedrock.runtime.concurrent.RemoteRunnable;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 import com.oracle.bedrock.testsupport.junit.TestLogs;
+
+import com.oracle.coherence.testing.util.HttpTestAuth;
 
 import com.tangosol.discovery.NSLookup;
 import com.tangosol.internal.net.management.HttpHelper;
@@ -104,6 +106,7 @@ public class ManagementShutdownTests extends AbstractFunctionalTest
         propsServer1.setProperty("coherence.management.readonly", Boolean.toString(false));
         propsServer1.setProperty("coherence.management.http.override-port", "0");
         propsServer1.setProperty("coherence.management.http.cluster", CLUSTER_NAME);
+        propsServer1.setProperty("java.security.auth.login.config", HttpTestAuth.loginConfig());
 
         propsServer1.setProperty("coherence.cluster", CLUSTER_NAME);
         propsServer1.setProperty("coherence.management.extendedmbeanname", "true");
@@ -161,6 +164,7 @@ public class ManagementShutdownTests extends AbstractFunctionalTest
         cache.put(1, binValue);
 
         m_client = ClientBuilder.newBuilder()
+                .register(HttpTestAuth.RequestFilter.class)
                 .register(JacksonFeature.class).build();
 
         m_aMembers[0] = member1;

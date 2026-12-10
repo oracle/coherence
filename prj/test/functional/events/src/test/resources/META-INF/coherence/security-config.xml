@@ -8,6 +8,7 @@
 <security-config xmlns="http://xmlns.oracle.com/coherence/coherence-security-config"
                  version="1.0">
   <allowed-classes>
+    <class name="data.Person" source="manual"/>
     <class name="events.EntryEventsTests" source="manual"/>
     <class name="events.EntryEventsTests$CountingExtractor" source="manual" executable="true"/>
     <class name="events.EventTestHelper$EnsureServiceInvocable" source="manual" executable="true"/>
@@ -18,6 +19,7 @@
     <class name="events.TransactionEventTests$UnsolicitedPutProcesser" source="manual" executable="true"/>
     <class name="events.common.AbstractTestInterceptor$ErrorAccumulator" source="manual" executable="true"/>
     <class name="events.common.AbstractTestInterceptor$Expectations" source="manual"/>
+    <class name="events.common.AbstractTestInterceptor$Expectations$AbstractExpectation" source="manual"/>
     <class name="events.common.AbstractTestInterceptor$Expectations$CacheEntryExpectation" source="manual"/>
     <class name="events.common.AbstractTestInterceptor$ExpectationsInformerInvocable" source="manual" executable="true"/>
     <class name="events.common.AbstractTestInterceptor$ResetAccumulator" source="manual" executable="true"/>

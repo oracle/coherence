@@ -14,10 +14,12 @@
     <class name="data.BlobExternalizableLite" source="manual"/>
     <class name="data.Customer" source="manual"/>
     <class name="data.CustomerExternalizableLite" source="manual"/>
+    <class name="com.tangosol.io.BDBStoreTests$Foo" source="manual"/>
     <class name="com.tangosol.io.ObjectInputFilterTests$TestBufferInput" source="manual"/>
     <class name="com.tangosol.io.ObjectInputFilterTests$TestObjectInputStream" source="manual"/>
     <class name="io.OptionalDeserializationTest$MyResult" source="manual"/>
     <class name="io.OptionalDeserializationTest$ReturnOptionalResult" source="manual" executable="true"/>
+    <class name="java.lang.ClassNotFoundException" source="manual"/>
     <class name="lambda.AbstractRemoteFunctionTests" source="manual" lambda-target="true"/>
   </allowed-classes>
 </security-config>

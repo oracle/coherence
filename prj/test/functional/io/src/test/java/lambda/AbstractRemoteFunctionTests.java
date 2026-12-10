@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package lambda;
 
@@ -236,7 +236,9 @@ abstract public class AbstractRemoteFunctionTests
             {
             System.out.println("createClassPathExcludingTestClasses: Failed to remove test component:" + sPath + " from java.class.path: " + sClassPath);
             }
-        return sResult;
+        File fileMetadata = new File(System.getProperty("test.lambda.security.dir"));
+        assertTrue(new File(fileMetadata, "META-INF/coherence/security-config.xml").isFile());
+        return sResult + File.pathSeparator + fileMetadata.getAbsolutePath();
         }
 
     // ----- data members ---------------------------------------------------

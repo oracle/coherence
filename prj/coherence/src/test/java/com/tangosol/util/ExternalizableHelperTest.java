@@ -596,13 +596,26 @@ public class ExternalizableHelperTest extends ExternalizableHelper
         }
 
     /**
-     * Test ObjectInputStream without an ObjectInputFilter.
+     * Test ObjectInputStream without an ObjectInputFilter in compatibility mode.
      */
     @Test
-    public void testObjectInputStreamWithoutFilter()
+    public void testObjectInputStreamWithoutFilterInCompatibilityMode()
         {
-        testObjectInputFilter(false, false, 500000);
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityCompatibility())
+            {
+            testObjectInputFilter(false, false, 500000);
+            }
         }
+
+    @Test
+    public void testObjectInputStreamWithoutFilterRejectsByDefault()
+        {
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityMode(null))
+            {
+            testObjectInputFilter(false, true, 10);
+            }
+        }
+
 
     @Test
     public void testObjectInputStreamWithoutFilterRejectsInHardenedMode()
@@ -694,12 +707,21 @@ public class ExternalizableHelperTest extends ExternalizableHelper
         }
 
     /**
-     * Test ObjectInputStream without an ObjectInputFilter.
+     * Test BufferInput without a caller-supplied ObjectInputFilter.
      */
     @Test
     public void testExternalizableLiteObjectInputStreamWithoutFilter()
         {
-        testExternalizableLiteObjectInputFilter(false, false, 500000);
+        String sAllowed = System.getProperty("coherence.serialization.allowed");
+        try
+            {
+            System.setProperty("coherence.serialization.allowed", Person.class.getName());
+            testExternalizableLiteObjectInputFilter(false, false, 500000);
+            }
+        finally
+            {
+            restoreProperty("coherence.serialization.allowed", sAllowed);
+            }
         }
 
     /**

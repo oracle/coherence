@@ -1,10 +1,12 @@
 /*
- * Copyright (c) 2000, 2021, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package topics;
+
+import com.oracle.coherence.testing.util.HttpTestAuth;
 
 
 import com.oracle.bedrock.junit.CoherenceClusterOrchestration;
@@ -96,7 +98,8 @@ public class DefaultConfigJavaSerializerTopicTests
     @ClassRule
     public static CoherenceClusterOrchestration orchestration =
         new CoherenceClusterOrchestration()
-            .withOptions(ClusterName.of(DefaultConfigJavaSerializerTopicTests.class.getSimpleName() + "Cluster"),
+            .withOptions(ClusterName.of(DefaultConfigJavaSerializerTopicTests.class.getSimpleName() + "-" + System.nanoTime()),
+                    SystemProperty.of("java.security.auth.login.config", HttpTestAuth.loginConfig()),
                 CacheConfig.of(CACHE_CONFIG_FILE),
                 Pof.disabled(),
                 SystemProperty.of("coherence.localhost", "127.0.0.1"),

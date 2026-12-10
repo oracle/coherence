@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -33,6 +33,7 @@ import com.tangosol.util.ObservableMap;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.KeyExtractor;
 
+
 import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.BetweenFilter;
 
@@ -52,7 +53,9 @@ import java.util.ArrayList;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -730,51 +733,49 @@ public class CQCTests
 
         Thread.sleep(3000);
 
-        service.submit(() ->
-                       {
-                       String sName = Thread.currentThread().getName();
-                       t1Name.set(sName);
-                       CacheFactory.log(String.format("Starting thread [%s] which will create CQC instances", sName), 3);
-                       while (t1Counter.incrementAndGet() < nAttempts)
-                           {
-                           try
-                               {
-                               new ContinuousQueryCache(raw);
-                               }
-                           catch (IllegalStateException ignored)
-                               {
-                               continue;
-                               }
-                           catch (Throwable t)
-                               {
-                               CacheFactory.log(t);
-                               }
-                           Thread.yield();
-                           }
-                       CacheFactory.log(String.format("Thread [%s] complete", sName), 3);
-                       });
+        Future<?> futureCQC = service.submit(() ->
+            {
+            String sName = Thread.currentThread().getName();
+            t1Name.set(sName);
+            CacheFactory.log(String.format("Starting thread [%s] which will create CQC instances", sName));
+            while (t1Counter.incrementAndGet() < nAttempts)
+                {
+                try
+                    {
+                    new ContinuousQueryCache(raw);
+                    }
+                catch (IllegalStateException ignored)
+                    {
+                    continue;
+                    }
+                Thread.yield();
+                }
+            CacheFactory.log(String.format("Thread [%s] complete", sName));
+            });
 
-        service.submit(() ->
-                       {
-                       String sName = Thread.currentThread().getName();
-                       t2Name.set(sName);
-                       CacheFactory.log(String.format("Starting thread [%s] which will call truncate on distributed cache", sName), 3);
-                       while (t2Counter.incrementAndGet() < nAttempts)
-                           {
-                           raw.truncate();
-                           Thread.yield();
-                           }
-                       CacheFactory.log(String.format("Thread [%s] complete", sName), 3);
-                       });
+        Future<?> futureTruncate = service.submit(() ->
+            {
+            String sName = Thread.currentThread().getName();
+            t2Name.set(sName);
+            CacheFactory.log(String.format("Starting thread [%s] which will call truncate on distributed cache", sName));
+            while (t2Counter.incrementAndGet() < nAttempts)
+                {
+                raw.truncate();
+                Thread.yield();
+                }
+            CacheFactory.log(String.format("Thread [%s] complete", sName));
+            });
 
         try
             {
-            Eventually.assertDeferred(t1Counter::get, is(nAttempts));
-            Eventually.assertDeferred(t2Counter::get, is(nAttempts));
+            futureCQC.get(1, TimeUnit.MINUTES);
+            futureTruncate.get(1, TimeUnit.MINUTES);
+            assertThat(t1Counter.get(), is(nAttempts));
+            assertThat(t2Counter.get(), is(nAttempts));
             }
-        catch (Throwable t)
+        catch (TimeoutException t)
             {
-            String sMsg = "Deadlock detected!  Look for threads %s and %s in the following thread dump:";
+            String sMsg = "Workers timed out!  Look for threads %s and %s in the following thread dump:";
             CacheFactory.log(String.format(sMsg, t1Name.get(), t2Name.get()), 1);
             System.out.println(Threads.getThreadDump(Threads.LockAnalysis.FULL));
             throw t;

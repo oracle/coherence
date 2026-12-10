@@ -11,5 +11,7 @@
     <class name="persistence.AbstractSimplePersistenceTests" source="manual" lambda-target="true"/>
     <class name="persistence.AbstractCohQLPersistenceTests$CohQLInvocable" source="manual" executable="true"/>
     <class name="persistence.AbstractSnapshotAnalyzerTests$ValidatorInvocable" source="manual" executable="true"/>
+    <class name="persistence.CQCFilter" source="manual" executable="true"/>
+    <class name="persistence.IndexTriggerCheckProcessor" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>

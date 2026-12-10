@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -35,6 +35,9 @@
     <delete>
       <fileset dir="target/test-classes/" includes="*.jks"/>
     </delete>
+    <!-- valid test peers connect over loopback -->
+    <echo file="target/loopback.ext">subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1</echo>
+    <echo file="target/hostname-mismatch.ext">subjectAltName=DNS:hostname-mismatch.invalid</echo>
 
     <!-- Create the CA key and cert -->
     <exec executable="openssl" failonerror="true">
@@ -76,17 +79,22 @@
 
     <!-- Create Self-signed client certificate -->
     <exec executable="openssl" failonerror="true">
-      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/client.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 01 -out target/test-classes/client.chain"/>
+      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/client.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 01 -extfile target/loopback.ext -out target/test-classes/client.chain"/>
     </exec>
 
     <!-- Create Self-signed server certificate -->
     <exec executable="openssl" failonerror="true">
-      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/server.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 01 -out target/test-classes/server.chain"/>
+      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/server.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 01 -extfile target/loopback.ext -out target/test-classes/server.chain"/>
     </exec>
 
     <!-- Create Self-signed guest certificate -->
     <exec executable="openssl" failonerror="true">
-      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/guest.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 01 -out target/test-classes/guest.chain"/>
+      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/guest.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 01 -extfile target/loopback.ext -out target/test-classes/guest.chain"/>
+    </exec>
+
+    <!-- keep a CA-trusted certificate with the wrong hostname for rejection tests -->
+    <exec executable="openssl" failonerror="true">
+      <arg line="x509 -req -passin pass:1111 -days 3650 -in target/test-classes/guest.csr -CA target/ca/cacert.pem -CAkey target/ca/cakey.pem -set_serial 02 -extfile target/hostname-mismatch.ext -out target/test-classes/hostname-mismatch.chain"/>
     </exec>
 
     <!-- Remove passphrase from client key --> 
@@ -134,6 +142,15 @@
       <arg line="pkcs12 -export -passout pass:private -inkey target/test-classes/guest.pem -name guest -in target/test-classes/guest.chain -out target/test-classes/guest.p12"/>
     </exec>
 
+    <!-- create the hostname-mismatch keystore -->
+    <exec executable="openssl" failonerror="true">
+      <arg line="pkcs12 -export -passout pass:password -inkey target/test-classes/guest.pem -name hostname-mismatch -in target/test-classes/hostname-mismatch.chain -out target/test-classes/hostname-mismatch.p12"/>
+    </exec>
+
+    <exec executable="${keytool}" failonerror="true">
+      <arg line="-importkeystore -noprompt -srcstoretype PKCS12 -srckeystore target/test-classes/hostname-mismatch.p12 -srcstorepass password -deststoretype JKS -destkeystore target/test-classes/hostname-mismatch.jks -deststorepass password -destkeypass password"/>
+    </exec>
+
     <!-- Create the client keystore -->
     <exec executable="${keytool}" failonerror="true">
       <arg line="-importkeystore -storepass password -noprompt -srcstorepass private -srckeystore target/test-classes/client.p12 -srcstoretype pkcs12 -destkeypass private -deststoretype JKS -destkeystore target/test-classes/client.jks"/>
@@ -151,12 +168,12 @@
 
     <!-- Create the rogue keystore -->
     <exec executable="${keytool}" failonerror="true">
-      <arg line="-genkey -keyalg RSA -keysize 4096 -validity 3650 -dname 'CN=rogue, O=Evil, L=Eviland, ST=EV, C=US' -alias rogue -keypass private -keystore target/test-classes/rogue.jks -storepass password -storetype JKS"/>
+      <arg line="-genkey -keyalg RSA -keysize 4096 -validity 3650 -dname 'CN=rogue, O=Evil, L=Eviland, ST=EV, C=US' -ext SAN=DNS:localhost,IP:127.0.0.1,IP:::1 -alias rogue -keypass private -keystore target/test-classes/rogue.jks -storepass password -storetype JKS"/>
     </exec>
 
     <!-- Create the process keystore and certificate -->
     <exec executable="${keytool}" failonerror="true">
-      <arg line="-genkey -keyalg RSA -keysize 4096 -validity 3650 -dname 'CN=process, O=Oracle, L=Burlington, ST=MA, C=US' -alias process -storetype JKS -keystore target/test-classes/process.jks -keypass private -storepass password"/>
+      <arg line="-genkey -keyalg RSA -keysize 4096 -validity 3650 -dname 'CN=process, O=Oracle, L=Burlington, ST=MA, C=US' -ext SAN=DNS:localhost,IP:127.0.0.1,IP:::1 -alias process -storetype JKS -keystore target/test-classes/process.jks -keypass private -storepass password"/>
     </exec>
     <exec executable="${keytool}" failonerror="true">
       <arg line="-exportcert -alias process -file target/test-classes/process.pem -keystore target/test-classes/process.jks -storepass password"/>

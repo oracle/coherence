@@ -35,6 +35,8 @@
     <class name="com.tangosol.io.pof.PofReferenceTest$NestedTypeWithReference" source="manual"/>
     <class name="com.tangosol.io.pof.PofUniformCollectionTest$CollectionTestClass" source="manual"/>
     <class name="com.tangosol.io.pof.PofUniformCollectionTest$MapTestClass" source="manual"/>
+    <class name="com.tangosol.net.cache.BinaryStoreCacheStoreTest$RejectingRoleAwareValue" source="manual"/>
+    <class name="com.tangosol.net.cache.BinaryStoreCacheStoreTest$RoleAwareValue" source="manual"/>
     <class name="com.tangosol.net.cache.ContinuousQueryCacheTest$TestValueUpdater" source="manual"/>
     <class name="com.tangosol.net.cache.OldCache" source="manual"/>
     <class name="com.tangosol.net.cache.OldCache$Entry" source="manual"/>
@@ -57,6 +59,11 @@
     <class name="com.tangosol.util.extractor.UniversalUpdaterTest$UniversalUpdaterWithStatistics" source="manual"/>
     <class name="com.tangosol.util.primitive.DynamicMatrixTest$RefSelector" source="manual" executable="true"/>
     <class name="com.tangosol.util.primitive.DynamicMatrixTest$RowSelector" source="manual" executable="true"/>
+    <class name="data.pof.Address" source="manual"/>
+    <class name="data.pof.ExternalizablePerson" source="manual"/>
+    <class name="data.pof.Person" source="manual"/>
+    <class name="data.pof.PortablePerson" source="manual"/>
+    <class name="data.pof.SerializablePerson" source="manual"/>
     <class name="java.util.function.Function" source="manual" lambda-target="true"/>
   </allowed-classes>
 </security-config>
