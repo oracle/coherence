@@ -1,3 +1,6 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Licensed under the Universal Permissive License v 1.0 as shown at
+// https://oss.oracle.com/licenses/upl.
 //
 // This file contains the minimum set of security permissions necessary to run
 // Coherence.
@@ -601,6 +604,8 @@ grant codeBase "file:${oracle.coherence.lib}/../../test/functional/rest/target/-
 };
 
 grant codeBase "file:${oracle.coherence.lib}/../../test/functional/management/target/classes/-" {
+    // ColonPasswordLoginModule commits and removes the authenticated principal
+    permission javax.security.auth.AuthPermission "modifyPrincipals";
     // added for MultiClusterInSingleProcessTests
     permission java.net.NetPermission "getNetworkInformation";
     permission java.lang.management.ManagementPermission "monitor";
@@ -863,4 +868,9 @@ permission java.lang.RuntimePermission "getClassLoader";
 
 grant codeBase "file:${oracle.coherence.lib}/../../test/functional/near/target/-" {
    permission java.lang.RuntimePermission "getProtectionDomain";
+};
+
+grant codeBase "file:${oracle.coherence.lib}/../../test/functional/metrics/target/classes/-" {
+    // ColonPasswordLoginModule commits and removes the authenticated principal
+    permission javax.security.auth.AuthPermission "modifyPrincipals";
 };
