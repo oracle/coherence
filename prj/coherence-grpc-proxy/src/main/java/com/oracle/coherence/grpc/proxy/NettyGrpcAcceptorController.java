@@ -46,6 +46,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.ServiceLoader;
 
+import java.util.concurrent.TimeUnit;
+
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -113,20 +115,47 @@ public class NettyGrpcAcceptorController
             serverBuilder.intercept(grpcTracingInterceptor);
             }
 
-        Server server          = serverBuilder.build();
-        Server inProcessServer = inProcessBuilder.build();
+        Server  server             = serverBuilder.build();
+        Server  inProcessServer    = inProcessBuilder.build();
+        boolean fServerStarted     = false;
+        boolean fInProcessStarted  = false;
 
-        server.start();
-        inProcessServer.start();
-
-        for (SocketAddress address : inProcessServer.getListenSockets())
+        try
             {
-            Logger.info(() -> "In-Process GrpcAcceptor is now listening for connections using name \""
-                    + address + "\"");
-            }
+            server.start();
+            fServerStarted = true;
+            inProcessServer.start();
+            fInProcessStarted = true;
 
-        m_server          = server;
-        m_inProcessServer = inProcessServer;
+            for (SocketAddress address : inProcessServer.getListenSockets())
+                {
+                Logger.info(() -> "In-Process GrpcAcceptor is now listening for connections using name \""
+                        + address + "\"");
+                }
+
+            m_server          = server;
+            m_inProcessServer = inProcessServer;
+            }
+        catch (Throwable t)
+            {
+            if (fInProcessStarted)
+                {
+                closeFailedStart(inProcessServer);
+                }
+            if (fServerStarted)
+                {
+                closeFailedStart(server);
+                }
+            if (t instanceof IOException)
+                {
+                throw (IOException) t;
+                }
+            if (t instanceof RuntimeException)
+                {
+                throw (RuntimeException) t;
+                }
+            throw (Error) t;
+            }
         }
 
     @Override
@@ -213,6 +242,27 @@ public class NettyGrpcAcceptorController
             }
         server.shutdownNow();
         Logger.fine("Stopped Coherence gRPC proxy " + sName);
+        }
+
+    private void closeFailedStart(Server server)
+        {
+        if (server == null)
+            {
+            return;
+            }
+
+        server.shutdownNow();
+        try
+            {
+            if (!server.awaitTermination(5, TimeUnit.SECONDS))
+                {
+                Logger.warn("Timed out releasing a gRPC server that failed to start");
+                }
+            }
+        catch (InterruptedException e)
+            {
+            Thread.currentThread().interrupt();
+            }
         }
 
     // ----- data members ---------------------------------------------------

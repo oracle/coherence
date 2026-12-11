@@ -323,6 +323,7 @@ public class NettyHttpServer
         {
         final EventLoopGroup bossGroup   = createBossGroup();
         final EventLoopGroup workerGroup = createWorkerGroup();
+        boolean              fStarted    = false;
 
         try
             {
@@ -345,10 +346,24 @@ public class NettyHttpServer
                                                 bossGroup.shutdownGracefully();
                                                 workerGroup.shutdownGracefully();
                                                 });
+            fStarted = true;
             }
         catch (InterruptedException e)
             {
+            Thread.currentThread().interrupt();
             throw new ProcessingException(e);
+            }
+        finally
+            {
+            if (!fStarted)
+                {
+                if (container != null)
+                    {
+                    container.shutdown();
+                    }
+                bossGroup.shutdownGracefully().syncUninterruptibly();
+                workerGroup.shutdownGracefully().syncUninterruptibly();
+                }
             }
         }
 

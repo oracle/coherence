@@ -18,7 +18,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.nio.NioEventLoopGroup;
+
+import io.netty.util.concurrent.Future;
 
 import io.netty.handler.codec.http.DefaultHttpContent;
 import io.netty.handler.codec.http.DefaultHttpRequest;
@@ -49,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -56,6 +61,7 @@ import javax.security.auth.Subject;
 
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.ProcessingException;
 
 import org.glassfish.jersey.server.ApplicationHandler;
 import org.glassfish.jersey.server.ContainerRequest;
@@ -83,6 +89,52 @@ public class NettyHttpServerTest
         HttpServer server = HttpServer.create();
 
         assertThat(server, is(instanceOf(NettyHttpServer.class)));
+        }
+
+    @Test
+    public void shouldReleaseEventLoopsWhenBindIsInterrupted()
+        {
+        EventLoopProbeServer server = new EventLoopProbeServer();
+        Thread.currentThread().interrupt();
+        try
+            {
+            ProcessingException exception = assertThrows(ProcessingException.class, () ->
+                    server.createAndStartNettyServer(URI.create("http://127.0.0.1:9"),
+                            server.initApplicationContainer()));
+
+            assertTrue(exception.getCause() instanceof InterruptedException);
+            assertTrue("boss group was not shut down", server.boss.fShutdown.get());
+            assertTrue("worker group was not shut down", server.worker.fShutdown.get());
+            assertTrue(Thread.currentThread().isInterrupted());
+            }
+        finally
+            {
+            Thread.interrupted();
+            release(server.boss);
+            release(server.worker);
+            }
+        }
+
+    @Test
+    public void shouldReleaseEventLoopsWhenBindFails()
+        {
+        EventLoopProbeServer server = new EventLoopProbeServer();
+        try
+            {
+            server.createAndStartNettyServer(URI.create("http://192.0.2.1:9"),
+                    server.initApplicationContainer());
+            fail("bind to a non-local address should fail");
+            }
+        catch (Exception e)
+            {
+            assertTrue("boss group was not shut down", server.boss.fShutdown.get());
+            assertTrue("worker group was not shut down", server.worker.fShutdown.get());
+            }
+        finally
+            {
+            release(server.boss);
+            release(server.worker);
+            }
         }
 
     @Test
@@ -344,6 +396,53 @@ public class NettyHttpServerTest
             {
             return "ok";
             }
+        }
+
+    private static void release(EventLoopGroup group)
+        {
+        if (group != null)
+            {
+            group.shutdownGracefully().syncUninterruptibly();
+            }
+        }
+
+    public static class EventLoopProbeServer
+            extends NettyHttpServer
+        {
+        @Override
+        protected EventLoopGroup createBossGroup()
+            {
+            boss = new ShutdownTrackingGroup(1);
+            return boss;
+            }
+
+        @Override
+        protected EventLoopGroup createWorkerGroup()
+            {
+            worker = new ShutdownTrackingGroup(1);
+            return worker;
+            }
+
+        ShutdownTrackingGroup boss;
+        ShutdownTrackingGroup worker;
+        }
+
+    static final class ShutdownTrackingGroup
+            extends NioEventLoopGroup
+        {
+        ShutdownTrackingGroup(int cThreads)
+            {
+            super(cThreads);
+            }
+
+        @Override
+        public Future<?> shutdownGracefully(long lQuietPeriod, long lTimeout, TimeUnit unit)
+            {
+            fShutdown.set(true);
+            return super.shutdownGracefully(lQuietPeriod, lTimeout, unit);
+            }
+
+        final AtomicBoolean fShutdown = new AtomicBoolean();
         }
 
     private static class CapturingNettyHttpServer
