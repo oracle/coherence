@@ -41,6 +41,9 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
+import java.net.URL;
+import java.net.URLClassLoader;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -371,6 +374,52 @@ public class CoherencePluginTests
         }
 
     @Test
+    void shouldRoundTripTestSubclassOfMainPortableType() throws Exception
+        {
+        setupGradlePropertiesFile(m_gradleProjectRootDirectory);
+        setupGradleSettingsFile(m_gradleProjectRootDirectory, "settings", f_coherenceBuildTimeProperties.getCoherenceLocalDependencyRepo());
+        setupGradleBuildFile(m_gradleProjectRootDirectory, "applyCoherenceGradlePluginWithTestClass",
+                             f_coherenceBuildTimeProperties.getCoherenceGroupId(),
+                             f_coherenceBuildTimeProperties.getCoherenceLocalDependencyRepo(),
+                             f_coherenceBuildTimeProperties.getCoherenceGroupId(),
+                             f_coherenceBuildTimeProperties.getCoherenceVersion());
+        Path root = m_gradleProjectRootDirectory.toPath();
+        Path main = Files.createDirectories(root.resolve("src/main/java/sample"));
+        Path test = Files.createDirectories(root.resolve("src/test/java/sample"));
+        Files.writeString(main.resolve("Parent.java"), """
+                package sample;
+                import com.tangosol.io.pof.schema.annotation.*;
+                @PortableType(id = 8701)
+                public class Parent { @Portable public int value; }
+                """);
+        Files.writeString(test.resolve("Child.java"), """
+                package sample;
+                import com.tangosol.io.pof.schema.annotation.PortableType;
+                @PortableType(id = 8702)
+                public class Child extends Parent {}
+                """);
+        BuildResult build = gradleRunner().withProjectDir(m_gradleProjectRootDirectory)
+                .withArguments(gradleArguments("testClasses")).withPluginClasspath().build();
+        assertSuccess(build, ":compileTestJava");
+
+        try (var loader = new URLClassLoader(new URL[] {root.resolve("build/classes/java/main").toUri().toURL(),
+                root.resolve("build/classes/java/test").toUri().toURL()}, getClass().getClassLoader()))
+            {
+            Class parent = loader.loadClass("sample.Parent");
+            Class child = loader.loadClass("sample.Child");
+            assertThatClassIsPofInstrumented(parent);
+            assertThatClassIsPofInstrumented(child);
+            SimplePofContext context = new SimplePofContext();
+            context.registerUserType(8701, parent, new PortableTypeSerializer(8701, parent));
+            context.registerUserType(8702, child, new PortableTypeSerializer(8702, child));
+            Object original = child.getConstructor().newInstance();
+            parent.getField("value").setInt(original, 42);
+            Object copy = ExternalizableHelper.fromBinary(ExternalizableHelper.toBinary(original, context), context);
+            assertThat(parent.getField("value").getInt(copy), is(42));
+            }
+        }
+
+    @Test
     void applyCoherenceGradlePluginWithTestClass()
         {
         setupGradlePropertiesFile(m_gradleProjectRootDirectory);
@@ -645,6 +694,7 @@ public class CoherencePluginTests
 
         assertThat(gradleResult.getOutput(), containsString("Instrumenting type coherence.pof.core.FooClass"));
         assertThat(gradleResult.getOutput(), containsString("Instrumenting type coherence.pof.app.PofClass"));
+        assertThat(gradleResult.getOutput(), containsString("Instrumenting type coherence.pof.app.BookPublisher"));
         assertThat(gradleResult.getOutput(), containsString("core.jar to schema"));
 
         final Class<?> fooClass = getPofClass(this.m_gradleProjectRootDirectory, "coherence.pof.core.FooClass", "core/build/classes/java/main");
