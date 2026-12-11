@@ -1,7 +1,7 @@
 # Copyright 2020, 2026, Oracle Corporation and/or its affiliates.
 #
 # Licensed under the Universal Permissive License v 1.0 as shown at
-# http://oss.oracle.com/licenses/upl.
+# https://oss.oracle.com/licenses/upl.
 
 # ---------------------------------------------------------------------------
 # Coherence CE GitHub Actions CI build.
@@ -50,10 +50,10 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Set up JDK
-      uses: oracle-actions/setup-java@v1
+      uses: actions/setup-java@v6
       with:
-        website: oracle.com
-        release: 21
+        distribution: temurin
+        java-version: '21'
 
     - name: Cache Maven packages
       uses: actions/cache@v4
