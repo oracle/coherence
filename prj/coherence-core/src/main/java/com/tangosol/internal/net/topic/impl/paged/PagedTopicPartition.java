@@ -1283,14 +1283,18 @@ public class PagedTopicPartition
      */
     private PagedTopicSubscription ensureClosedSubscription(PagedTopicSubscription pagedTopicSubscription, SubscriberId subscriberId, int cChannel)
         {
-        if (pagedTopicSubscription == null
-                || subscriberId == null
-                || !pagedTopicSubscription.hasSubscriber(subscriberId))
+        if (pagedTopicSubscription == null)
             {
-            return pagedTopicSubscription;
+            return null;
             }
 
+        // use one snapshot even when the service has already removed this subscriber
         PagedTopicSubscription updated = new PagedTopicSubscription(pagedTopicSubscription);
+        if (subscriberId == null || !updated.hasSubscriber(subscriberId))
+            {
+            return updated;
+            }
+
         boolean                fUpdate = SubscriberId.NullSubscriber.equals(subscriberId)
                 ? updated.removeAllSubscribers()
                 : updated.removeSubscribers(subscriberId);
