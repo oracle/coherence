@@ -34,7 +34,7 @@
         <!-- revisit compatibility mode when 15.1.1.0 becomes hardened by default -->
         <coherence.compatability.security.mode>compatibility</coherence.compatability.security.mode>
 
-        <coherence.compatability.minJavaVersion>17</coherence.compatability.minJavaVersion>
+        <coherence.compatability.minJavaVersion>21</coherence.compatability.minJavaVersion>
         <coherence.compatability.maxJavaVersion/>
     </properties>
 
