@@ -6,6 +6,8 @@
  */
 package topics;
 
+import com.oracle.coherence.testing.util.HttpTestAuth;
+
 import com.oracle.bedrock.options.Timeout;
 import com.oracle.bedrock.testsupport.MavenProjectFileUtils;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
@@ -49,6 +51,7 @@ import com.tangosol.net.Invocable;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.PagedTopicService;
 import com.tangosol.net.Session;
+import com.tangosol.internal.util.CoherenceMode;
 import com.tangosol.net.TopicService;
 import com.tangosol.net.ValueTypeAssertion;
 
@@ -4483,9 +4486,10 @@ public abstract class AbstractNamedTopicTests
         HttpRequest request = HttpRequest.newBuilder()
                 .GET()
                 .uri(URI.create(sURL + "/.json"))
+                .header("Authorization", HttpTestAuth.authorization())
                 .build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode(), is(200));
+        assertThat("metrics response: " + response.body(), response.statusCode(), is(200));
         String     sJson  = response.body();
         return JSON_SERIALIZER.deserialize("{\"data\":" + sJson + "}", JsonObject.class);
         }

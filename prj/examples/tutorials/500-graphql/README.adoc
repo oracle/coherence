@@ -1,5 +1,5 @@
 ///////////////////////////////////////////////////////////////////////////////
-    Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+    Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
     Licensed under the Universal Permissive License v 1.0 as shown at
     https://oss.oracle.com/licenses/upl.
@@ -50,6 +50,14 @@ https://medium.com/helidon/microprofile-graphql-support-now-available-in-helidon
 include::../../internal/includes/what-you-need.adoc[tag=text]
 
 ==== Building the Example Code
+
+The completed example uses the default DYNAMIC lambda serialization. The
+`@Remote.Allowed` annotation on `CustomerApi` generates security metadata for
+its remote order-update lambda. When working through the `initial` project,
+add this annotation to `CustomerApi` before adding that operation. Dynamic
+remote execution must be allowed on participating members, as it is by default
+in this release.
+
 
 Whenever you are asked to build the code, please refer to the instructions below.
 

@@ -7,6 +7,7 @@
 
 plugins {
 	id 'java'
+    id 'com.oracle.coherence' version "${coherenceVersion}"
 }
 
 group = 'com.oracle.coherence.guides'
@@ -37,6 +38,10 @@ test {
     }
     useJUnitPlatform()
     systemProperty "project.build.directory", project.buildDir.toString()
+}
+
+securityConfig {
+    processTestClasses = true
 }
 
 apply from: '../../gradle/example-test-network.gradle'

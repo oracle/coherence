@@ -58,7 +58,7 @@ public class DurableEventsTest {
     /**
      * The Coherence cluster name to be used by the storage members and test
      */
-    public static final String CLUSTER_NAME = "Events";
+    public static final String CLUSTER_NAME = System.getProperty("coherence.cluster", "Events");
 
     /**
      * Directory to use for persistence and events.

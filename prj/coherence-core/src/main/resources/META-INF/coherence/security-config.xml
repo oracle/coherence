@@ -208,6 +208,7 @@
     <class name="com.tangosol.internal.net.topic.impl.paged.PagedTopicDependencies" source="manual"/>
     <class name="com.tangosol.internal.net.topic.impl.paged.PagedTopicSubscriberConnector" source="manual"/>
     <class name="com.tangosol.internal.net.topic.impl.paged.PagedTopicSubscriberConnector$State" source="manual"/>
+    <class name="com.tangosol.internal.net.topic.impl.paged.PagedTopicSubscriberInterceptor" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.topic.impl.paged.agent.CleanupSubscribers" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.topic.impl.paged.agent.CloseSubscriptionProcessor" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.topic.impl.paged.agent.CommitProcessor" source="manual" executable="true"/>
@@ -300,8 +301,12 @@
     <class name="com.tangosol.internal.util.processor.BinaryProcessors$BinarySyntheticRemoveBlindProcessor" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors" source="manual"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$BinaryGet" source="manual" executable="true"/>
+    <class name="com.tangosol.internal.util.processor.CacheProcessors$Compute" source="manual" executable="true"/>
+    <class name="com.tangosol.internal.util.processor.CacheProcessors$ComputeIfAbsent" source="manual" executable="true"/>
+    <class name="com.tangosol.internal.util.processor.CacheProcessors$ComputeIfPresent" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$Get" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$GetOrDefault" source="manual" executable="true"/>
+    <class name="com.tangosol.internal.util.processor.CacheProcessors$Merge" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$Null" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$Put" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$PutAll" source="manual" executable="true"/>
@@ -312,6 +317,7 @@
     <class name="com.tangosol.internal.util.processor.CacheProcessors$RemoveNoResults" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$RemoveValue" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$Replace" source="manual" executable="true"/>
+    <class name="com.tangosol.internal.util.processor.CacheProcessors$ReplaceFunction" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.processor.CacheProcessors$ReplaceValue" source="manual" executable="true"/>
     <class name="com.tangosol.internal.util.security.LambdaBytecodeGate$Site" source="manual"/>
     <class name="com.tangosol.internal.util.security.SecurityConfigGenerator$ReadFailure" source="manual"/>
@@ -569,8 +575,8 @@
     <class name="com.tangosol.util.DeltaSet" source="manual"/>
     <class name="com.tangosol.util.Dequeue" source="manual"/>
     <class name="com.tangosol.util.ErrorList$OverflowException" source="manual"/>
-    <class name="com.tangosol.util.Extractors" source="manual"/>
     <class name="com.tangosol.util.ExternalizableHelper$IntDecoratedObject" source="manual"/>
+    <class name="com.tangosol.util.Extractors" source="manual"/>
     <class name="com.tangosol.util.Filter" source="manual" lambda-target="true"/>
     <class name="com.tangosol.util.FilterBuildingException" source="manual"/>
     <class name="com.tangosol.util.Filters" source="manual"/>
@@ -808,8 +814,6 @@
     <class name="com.tangosol.util.function.Remote$ToLongBiFunction" source="manual" lambda-target="true"/>
     <class name="com.tangosol.util.function.Remote$ToLongFunction" source="manual" lambda-target="true"/>
     <class name="com.tangosol.util.function.Remote$UnaryOperator" source="manual" lambda-target="true"/>
-    <class name="com.tangosol.util.fsm.NonBlockingFiniteStateMachine$CoalescedEvent$Process" source="manual"/>
-    <class name="com.tangosol.util.fsm.RollbackTransitionException" source="manual"/>
     <class name="com.tangosol.util.primitive.BigDecimalPrimitivizer" source="manual"/>
     <class name="com.tangosol.util.primitive.BinaryPrimitivizer" source="manual"/>
     <class name="com.tangosol.util.primitive.BooleanPrimitivizer" source="manual"/>
