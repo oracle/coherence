@@ -18,7 +18,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.nio.NioEventLoopGroup;
+
+import io.netty.util.concurrent.Future;
 
 import io.netty.handler.codec.http.DefaultHttpContent;
 import io.netty.handler.codec.http.DefaultHttpRequest;
@@ -36,12 +40,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
+import java.net.BindException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 
 import java.nio.charset.StandardCharsets;
 
 import java.security.Principal;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -49,6 +57,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -56,10 +65,13 @@ import javax.security.auth.Subject;
 
 import javax.ws.rs.GET;
 import javax.ws.rs.Path;
+import javax.ws.rs.ProcessingException;
 
 import org.glassfish.jersey.server.ApplicationHandler;
 import org.glassfish.jersey.server.ContainerRequest;
 import org.glassfish.jersey.server.ResourceConfig;
+import org.glassfish.jersey.server.spi.AbstractContainerLifecycleListener;
+import org.glassfish.jersey.server.spi.Container;
 
 import org.junit.Test;
 
@@ -83,6 +95,88 @@ public class NettyHttpServerTest
         HttpServer server = HttpServer.create();
 
         assertThat(server, is(instanceOf(NettyHttpServer.class)));
+        }
+
+    @Test
+    public void shouldReleaseEventLoopsWhenBindIsInterrupted()
+        {
+        EventLoopProbeServer server = new EventLoopProbeServer();
+        Thread.currentThread().interrupt();
+        try
+            {
+            ProcessingException exception = assertThrows(ProcessingException.class, () ->
+                    server.createAndStartNettyServer(URI.create("http://127.0.0.1:9"),
+                            server.initApplicationContainer()));
+
+            assertTrue(exception.getCause() instanceof InterruptedException);
+            assertTrue("boss group was not shut down", server.boss.fShutdown.get());
+            assertTrue("worker group was not shut down", server.worker.fShutdown.get());
+            assertTrue(Thread.currentThread().isInterrupted());
+            }
+        finally
+            {
+            Thread.interrupted();
+            release(server.boss);
+            release(server.worker);
+            }
+        }
+
+    @Test
+    public void shouldReleaseEventLoopsWhenBindFails()
+        {
+        EventLoopProbeServer server = new EventLoopProbeServer();
+        try
+            {
+            server.createAndStartNettyServer(URI.create("http://192.0.2.1:9"),
+                    server.initApplicationContainer());
+            fail("bind to a non-local address should fail");
+            }
+        catch (Exception e)
+            {
+            assertTrue("boss group was not shut down", server.boss.fShutdown.get());
+            assertTrue("worker group was not shut down", server.worker.fShutdown.get());
+            }
+        finally
+            {
+            release(server.boss);
+            release(server.worker);
+            }
+        }
+
+    @Test
+    public void shouldPreserveBindFailureAndReleaseEventLoopsWhenJerseyShutdownFails()
+            throws IOException
+        {
+        EventLoopProbeServer server         = new EventLoopProbeServer();
+        IllegalStateException shutdownError = new IllegalStateException("test Jersey shutdown failure");
+
+        server.setResourceConfig(new ResourceConfig(TestResource.class)
+                .register(new AbstractContainerLifecycleListener()
+                    {
+                    @Override
+                    public void onShutdown(Container container)
+                        {
+                        throw shutdownError;
+                        }
+                    }));
+
+        try (ServerSocket listener = new ServerSocket())
+            {
+            listener.bind(new InetSocketAddress("127.0.0.1", 0));
+            URI uri = URI.create("http://127.0.0.1:" + listener.getLocalPort());
+
+            BindException bindError = assertThrows(BindException.class,
+                    () -> server.createAndStartNettyServer(uri, server.initApplicationContainer()));
+            assertTrue("Jersey shutdown error was not preserved",
+                    Arrays.asList(bindError.getSuppressed()).contains(shutdownError));
+            assertTrue("boss group was not terminated", server.boss.isTerminated());
+            assertTrue("worker group was not terminated", server.worker.isTerminated());
+            }
+        finally
+            {
+            release(server.boss);
+            release(server.worker);
+            }
         }
 
     @Test
@@ -344,6 +438,53 @@ public class NettyHttpServerTest
             {
             return "ok";
             }
+        }
+
+    private static void release(EventLoopGroup group)
+        {
+        if (group != null)
+            {
+            group.shutdownGracefully().syncUninterruptibly();
+            }
+        }
+
+    public static class EventLoopProbeServer
+            extends NettyHttpServer
+        {
+        @Override
+        protected EventLoopGroup createBossGroup()
+            {
+            boss = new ShutdownTrackingGroup(1);
+            return boss;
+            }
+
+        @Override
+        protected EventLoopGroup createWorkerGroup()
+            {
+            worker = new ShutdownTrackingGroup(1);
+            return worker;
+            }
+
+        ShutdownTrackingGroup boss;
+        ShutdownTrackingGroup worker;
+        }
+
+    static final class ShutdownTrackingGroup
+            extends NioEventLoopGroup
+        {
+        ShutdownTrackingGroup(int cThreads)
+            {
+            super(cThreads);
+            }
+
+        @Override
+        public Future<?> shutdownGracefully(long lQuietPeriod, long lTimeout, TimeUnit unit)
+            {
+            fShutdown.set(true);
+            return super.shutdownGracefully(lQuietPeriod, lTimeout, unit);
+            }
+
+        final AtomicBoolean fShutdown = new AtomicBoolean();
         }
 
     private static class CapturingNettyHttpServer
