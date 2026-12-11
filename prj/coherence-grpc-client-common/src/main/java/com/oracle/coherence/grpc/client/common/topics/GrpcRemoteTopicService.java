@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -125,9 +125,8 @@ public class GrpcRemoteTopicService
         }
 
     @Override
-    public void start()
+    protected void startInternal()
         {
-        super.start();
         // create a connection for service messages
         GrpcConnection grpcConnection = connect(NamedTopicProtocol.PROTOCOL_NAME, NamedTopicProtocol.VERSION,
                 NamedTopicProtocol.SUPPORTED_VERSION, GrpcConnectionV1.SERVICE_VERSION);
