@@ -348,7 +348,42 @@ public class NettyHttpServer
             }
         catch (InterruptedException e)
             {
-            throw new ProcessingException(e);
+            ProcessingException failure = new ProcessingException(e);
+            cleanupFailedStart(failure, container, bossGroup, workerGroup);
+            Thread.currentThread().interrupt();
+            throw failure;
+            }
+        catch (Throwable failure)
+            {
+            cleanupFailedStart(failure, container, bossGroup, workerGroup);
+            throw failure;
+            }
+        }
+
+    private static void cleanupFailedStart(Throwable failure, ApplicationContainer container,
+                                           EventLoopGroup bossGroup, EventLoopGroup workerGroup)
+        {
+        if (container != null)
+            {
+            tryCleanup(failure, container::shutdown);
+            }
+
+        tryCleanup(failure, () -> bossGroup.shutdownGracefully().syncUninterruptibly());
+        tryCleanup(failure, () -> workerGroup.shutdownGracefully().syncUninterruptibly());
+        }
+
+    private static void tryCleanup(Throwable failure, Runnable cleanup)
+        {
+        try
+            {
+            cleanup.run();
+            }
+        catch (Throwable cleanupFailure)
+            {
+            if (cleanupFailure != failure)
+                {
+                failure.addSuppressed(cleanupFailure);
+                }
             }
         }
 
