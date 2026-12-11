@@ -150,7 +150,7 @@ public abstract class BaseClassReaderInternal<RT, CVT>
      * Implementation Note:  This doesn't reference the constant to avoid
      *                       strange issues with moditect
      */
-    private static final int MAX_MAJOR_VERSION = 71;  // Opcodes.V27
+    private static final int MAX_MAJOR_VERSION = 72;  // Opcodes.V28
 
     // ----- data members ---------------------------------------------------
 
