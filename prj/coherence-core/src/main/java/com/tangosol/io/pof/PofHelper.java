@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2020, 2022 Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -29,7 +29,14 @@ import java.io.IOException;
 import java.io.StreamCorruptedException;
 import java.io.UTFDataFormatException;
 
+import java.lang.invoke.CallSite;
+import java.lang.invoke.ConstantCallSite;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Array;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -62,6 +69,15 @@ import java.util.TreeSet;
 import java.util.Vector;
 
 
+import static com.tangosol.dev.assembler.Constants.GETFIELD;
+import static com.tangosol.dev.assembler.Constants.GETSTATIC;
+import static com.tangosol.dev.assembler.Constants.INVOKEINTERFACE;
+import static com.tangosol.dev.assembler.Constants.INVOKESPECIAL;
+import static com.tangosol.dev.assembler.Constants.INVOKESTATIC;
+import static com.tangosol.dev.assembler.Constants.INVOKEVIRTUAL;
+import static com.tangosol.dev.assembler.Constants.PUTFIELD;
+import static com.tangosol.dev.assembler.Constants.PUTSTATIC;
+
 /**
 * Collection of helper methods for POF streams.
 *
@@ -73,6 +89,180 @@ public abstract class PofHelper
         extends Base
         implements PofConstants
     {
+    /**
+     * Link an access in a replayed helper with its original declaring context.
+     * The JVM supplies the generated class's lookup. Module access is checked
+     * by privateLookupIn before the member handle is obtained.
+     *
+     * @param caller       the JVM call-site lookup
+     * @param name         the member name
+     * @param site         the generated invocation type
+     * @param declaring    the original caller's binary name
+     * @param owner        the symbolic member owner's binary name
+     * @param descriptor   the original member descriptor
+     * @param opcode       the original JVM member instruction
+     * @return the linked call site
+     * @throws ReflectiveOperationException if the original access cannot be linked
+     */
+    public static CallSite linkInitializerMember(MethodHandles.Lookup caller, String name, MethodType site,
+            String declaring, String owner, String descriptor, int opcode) throws ReflectiveOperationException
+        {
+        Class<?> context = Class.forName(declaring, false, caller.lookupClass().getClassLoader());
+        ClassLoader loader = context.getClassLoader();
+        Class<?> type = Class.forName(owner, false, loader);
+        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(context, caller);
+        MethodHandle handle;
+        if (descriptor.startsWith("("))
+            {
+            MethodType signature = MethodType.fromMethodDescriptorString(descriptor, loader);
+            handle = switch (opcode)
+                {
+                case INVOKEVIRTUAL, INVOKEINTERFACE -> lookup.findVirtual(type, name, signature);
+                case INVOKESPECIAL-> lookup.findSpecial(type, name, signature, context);
+                case INVOKESTATIC-> lookup.findStatic(type, name, signature);
+                default       -> throw new IllegalArgumentException("Unexpected invocation opcode " + opcode);
+                };
+            }
+        else
+            {
+            Class<?> field = MethodType.fromMethodDescriptorString("()" + descriptor, loader).returnType();
+            handle = switch (opcode)
+                {
+                case GETSTATIC -> lookup.findStaticGetter(type, name, field);
+                case PUTSTATIC -> lookup.findStaticSetter(type, name, field);
+                case GETFIELD  -> lookup.findGetter(type, name, field);
+                case PUTFIELD  -> lookup.findSetter(type, name, field);
+                default  -> throw new IllegalArgumentException("Unexpected field opcode " + opcode);
+                };
+            }
+        return new ConstantCallSite(handle.asType(site));
+        }
+
+    /**
+     * Verify that an initializer will dispatch to the method inspected during
+     * POF instrumentation before replaying it on a deserialized subclass.
+     *
+     * @param value         the instance being initialized
+     * @param caller        the lookup of the class declaring the initializer
+     * @param owner         the binary name of the verified method's declaring type
+     * @param name          the method name
+     * @param descriptor    the JVM descriptor, including the return type
+     * @param access        the inspected method's access flags
+     */
+    public static void verifyInitializerDispatch(Object value, MethodHandles.Lookup caller, String owner,
+                                                 String name, String descriptor, int access)
+        {
+        if (!isInitializerDispatchVerified(value, caller, owner, name, descriptor, access))
+            {
+            throw uncheckedInitializer(value.getClass(), name);
+            }
+        }
+
+    /**
+     * Return whether execution can use the inspected implementation of a virtual initializer call.
+     * Used by generated helpers to keep verified execution in the original declaring context.
+     *
+     * @param value       the instance being initialized
+     * @param caller      the lookup of the instrumented class
+     * @param owner       the declaring type of the inspected method
+     * @param name        the inspected method name
+     * @param descriptor  the method descriptor
+     * @param access      the inspected method's access flags
+     * @return true if the inspected implementation will execute
+     */
+    public static boolean isInitializerDispatchVerified(Object value, MethodHandles.Lookup caller, String owner,
+                                                        String name, String descriptor, int access)
+        {
+        Class<?> actual = value.getClass();
+        Class<?> instrumented = caller.lookupClass();
+        if (actual == instrumented)
+            {
+            return true;
+            }
+        Class<?> declaring;
+        try
+            {
+            declaring = Class.forName(owner, false, instrumented.getClassLoader());
+            MethodType signature = MethodType.fromMethodDescriptorString(descriptor, declaring.getClassLoader());
+            try
+                {
+                // A special lookup from the leaf reveals the selected declaration, including inherited interface defaults.
+                MethodHandles.Lookup leaf = MethodHandles.privateLookupIn(actual, caller);
+                var selected = leaf.revealDirect(leaf.findSpecial(actual, name, signature, actual));
+                if (selected.getDeclaringClass() == declaring)
+                    {
+                    return true;
+                    }
+                if (Modifier.isPublic(access) && Modifier.isPublic(selected.getModifiers()))
+                    {
+                    return false;
+                    }
+                }
+            catch (IllegalAccessException | NoSuchMethodException ignored)
+                {
+                // A separately encapsulated leaf can still expose the method through ordinary public lookup.
+                if (!declaring.isInterface())
+                    {
+                    try
+                        {
+                        if (caller.revealDirect(caller.findVirtual(actual, name, signature)).getDeclaringClass() == declaring)
+                            {
+                            return true;
+                            }
+                        }
+                    catch (IllegalAccessException | NoSuchMethodException inaccessible) {}
+                    }
+                }
+            }
+        catch (ClassNotFoundException | TypeNotPresentException | LinkageError unavailable)
+            {
+            return false;
+            }
+        if (declaring.isInterface())
+            {
+            // An interface default may be replaced by a subinterface default.
+            for (Method method : actual.getMethods())
+                {
+                if (matchesInitializer(method, name, descriptor) && !method.getDeclaringClass().getName().equals(owner))
+                    {
+                    return false;
+                    }
+                }
+            return true;
+            }
+
+        boolean packageAccess = !Modifier.isPublic(access) && !Modifier.isProtected(access);
+        for (Class<?> type = actual; type != instrumented; type = type.getSuperclass())
+            {
+            if (packageAccess && (declaring.getClassLoader() != type.getClassLoader()
+                    || !declaring.getPackageName().equals(type.getPackageName())))
+                {
+                continue;
+                }
+            for (Method method : type.getDeclaredMethods())
+                {
+                if (!Modifier.isStatic(method.getModifiers()) && !Modifier.isPrivate(method.getModifiers())
+                        && matchesInitializer(method, name, descriptor))
+                    {
+                    return false;
+                    }
+                }
+            }
+        return true;
+        }
+
+    private static boolean matchesInitializer(Method method, String name, String descriptor)
+        {
+        return method.getName().equals(name)
+                && MethodType.methodType(method.getReturnType(), method.getParameterTypes()).descriptorString().equals(descriptor);
+        }
+
+    private static IllegalArgumentException uncheckedInitializer(Class<?> type, String name)
+        {
+        return new IllegalArgumentException("Cannot replay initializer with unchecked override of "
+                + name + " on " + type.getName() + "; provide an explicit PofReader constructor");
+        }
+
     // ----- type conversion ------------------------------------------------
 
     /**
