@@ -12,6 +12,9 @@ import com.tangosol.coherence.config.Config;
 import com.tangosol.internal.util.CoherenceMode;
 import com.tangosol.internal.util.security.SecurityConfig;
 import com.tangosol.io.SerializationGeneratedClasses;
+import com.tangosol.net.security.SecurityHelper;
+
+import java.security.PrivilegedAction;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.StackWalker;
@@ -760,7 +763,8 @@ public final class SerializationAllowlist
      * caller identity.
      */
     private static final StackWalker STACK_WALKER =
-            StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+            SecurityHelper.doPrivileged((PrivilegedAction<StackWalker>) () ->
+                    StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE));
 
     // ----- data members ---------------------------------------------------
 

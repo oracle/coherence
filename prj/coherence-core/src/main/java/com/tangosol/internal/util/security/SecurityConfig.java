@@ -9,6 +9,9 @@ package com.tangosol.internal.util.security;
 import com.oracle.coherence.common.base.Logger;
 
 import com.tangosol.util.Base;
+import com.tangosol.net.security.SecurityHelper;
+
+import java.security.PrivilegedAction;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -57,7 +60,7 @@ public final class SecurityConfig
         SecurityConfig config = S_CONFIG.get();
         if (config == null)
             {
-            config = load();
+            config = SecurityHelper.doPrivileged((PrivilegedAction<SecurityConfig>) SecurityConfig::load);
             if (!S_CONFIG.compareAndSet(null, config))
                 {
                 config = S_CONFIG.get();
