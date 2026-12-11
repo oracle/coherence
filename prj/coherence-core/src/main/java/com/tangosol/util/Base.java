@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -11,6 +11,7 @@ package com.tangosol.util;
 import com.oracle.coherence.common.base.Blocking;
 import com.oracle.coherence.common.base.Hasher;
 import com.oracle.coherence.common.util.CommonMonitor;
+import com.oracle.coherence.common.util.Duration;
 
 import com.tangosol.coherence.config.Config;
 
@@ -4550,6 +4551,12 @@ public abstract class Base
      * Read the contents of the specified URL and return the result as a
      * byte array.
      *
+     * Set the connect and read timeouts independently with
+     * {@code coherence.url.connect.timeout} and {@code coherence.url.read.timeout},
+     * respectively. Each defaults to 30 seconds. Use a duration such as
+     * {@code 45s} or {@code 500ms}. Set either property to {@code 0} to disable
+     * the corresponding timeout.
+     *
      * @param url  the java.net.URL object to read the contents of
      *
      * @return the contents of the specified URL as a byte array
@@ -4565,6 +4572,9 @@ public abstract class Base
             }
 
         URLConnection con = url.openConnection();
+        con.setConnectTimeout(getUrlTimeoutMillis(PROP_URL_CONNECT_TIMEOUT));
+        con.setReadTimeout(getUrlTimeoutMillis(PROP_URL_READ_TIMEOUT));
+
         int           cb  = con.getContentLength();
         byte[]        ab  = null;
         InputStream   in  = con.getInputStream();
@@ -4593,6 +4603,19 @@ public abstract class Base
             }
 
         return ab;
+        }
+
+    /**
+     * Convert the configured duration to a timeout accepted by {@link URLConnection}.
+     */
+    private static int getUrlTimeoutMillis(String sProperty)
+        {
+        Duration timeout = Config.getDuration(sProperty, DEFAULT_URL_TIMEOUT);
+        long     cNanos  = timeout.as(Duration.Magnitude.NANO);
+
+        // round positive durations up because a timeout of zero means no limit
+        long cMillis = cNanos == 0 ? 0 : 1 + (cNanos - 1) / Duration.Magnitude.MILLI.getFactor();
+        return (int) Math.min(cMillis, Integer.MAX_VALUE);
         }
 
     // ----- merge primitive array support  ---------------------------------
@@ -4870,6 +4893,21 @@ public abstract class Base
 
 
     // ----- constants ------------------------------------------------------
+
+    /**
+     * The configuration property for the URL connect timeout.
+     */
+    private static final String PROP_URL_CONNECT_TIMEOUT = "coherence.url.connect.timeout";
+
+    /**
+     * The configuration property for the URL read timeout.
+     */
+    private static final String PROP_URL_READ_TIMEOUT = "coherence.url.read.timeout";
+
+    /**
+     * The default URL connect and read timeout.
+     */
+    private static final Duration DEFAULT_URL_TIMEOUT = new Duration(30, Duration.Magnitude.SECOND);
 
     /**
      * Hex digits.
