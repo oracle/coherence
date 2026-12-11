@@ -34,8 +34,8 @@
         <!-- revisit compatibility mode when 14.1.2.0 becomes hardened by default -->
         <coherence.compatability.security.mode>compatibility</coherence.compatability.security.mode>
 
-        <coherence.compatability.minJavaVersion>17</coherence.compatability.minJavaVersion>
-        <coherence.compatability.maxJavaVersion>21</coherence.compatability.maxJavaVersion>
+        <coherence.compatability.minJavaVersion>21</coherence.compatability.minJavaVersion>
+        <coherence.compatability.maxJavaVersion/>
     </properties>
 
     <dependencies>
