@@ -347,6 +347,19 @@ public abstract class GrpcRemoteService<D extends RemoteGrpcServiceDependencies>
 
             m_fRunning = true;
             }
+        catch (Throwable e)
+            {
+            releaseFailedStart();
+            if (e instanceof RuntimeException)
+                {
+                throw (RuntimeException) e;
+                }
+            if (e instanceof Error)
+                {
+                throw (Error) e;
+                }
+            throw new IllegalStateException(e);
+            }
         finally
             {
             f_lock.unlock();
@@ -376,19 +389,7 @@ public abstract class GrpcRemoteService<D extends RemoteGrpcServiceDependencies>
                 if (m_fRunning)
                     {
                     stopInternal();
-                    if (m_channel instanceof ManagedChannel)
-                        {
-                        try
-                            {
-                            ManagedChannel managedChannel = (ManagedChannel) m_channel;
-                            managedChannel.shutdownNow();
-                            managedChannel.awaitTermination(1, TimeUnit.MINUTES);
-                            }
-                        catch (InterruptedException e)
-                            {
-                            Logger.err(e);
-                            }
-                        }
+                    shutdownChannel();
                     m_executor.stop();
                     m_fRunning = false;
                     }
@@ -396,6 +397,38 @@ public abstract class GrpcRemoteService<D extends RemoteGrpcServiceDependencies>
             finally
                 {
                 f_lock.unlock();
+                }
+            }
+        }
+
+    /**
+     * Release a channel and executor acquired by a start that did not finish.
+     */
+    private void releaseFailedStart()
+        {
+        shutdownChannel();
+        if (m_executor != null)
+            {
+            m_executor.stop();
+            }
+        }
+
+    /**
+     * Shut down the current channel when it is a {@link ManagedChannel}.
+     */
+    private void shutdownChannel()
+        {
+        if (m_channel instanceof ManagedChannel)
+            {
+            try
+                {
+                ManagedChannel managedChannel = (ManagedChannel) m_channel;
+                managedChannel.shutdownNow();
+                managedChannel.awaitTermination(1, TimeUnit.MINUTES);
+                }
+            catch (InterruptedException e)
+                {
+                Logger.err(e);
                 }
             }
         }

@@ -128,10 +128,26 @@ public class GrpcRemoteTopicService
     public void start()
         {
         super.start();
-        // create a connection for service messages
-        GrpcConnection grpcConnection = connect(NamedTopicProtocol.PROTOCOL_NAME, NamedTopicProtocol.VERSION,
-                NamedTopicProtocol.SUPPORTED_VERSION, GrpcConnectionV1.SERVICE_VERSION);
-        m_connection = new TopicServiceGrpcConnection(grpcConnection);
+        try
+            {
+            // create a connection for service messages
+            GrpcConnection grpcConnection = connect(NamedTopicProtocol.PROTOCOL_NAME, NamedTopicProtocol.VERSION,
+                    NamedTopicProtocol.SUPPORTED_VERSION, GrpcConnectionV1.SERVICE_VERSION);
+            m_connection = new TopicServiceGrpcConnection(grpcConnection);
+            }
+        catch (Throwable e)
+            {
+            stop();
+            if (e instanceof RuntimeException)
+                {
+                throw (RuntimeException) e;
+                }
+            if (e instanceof Error)
+                {
+                throw (Error) e;
+                }
+            throw new IllegalStateException(e);
+            }
         }
 
     @Override
