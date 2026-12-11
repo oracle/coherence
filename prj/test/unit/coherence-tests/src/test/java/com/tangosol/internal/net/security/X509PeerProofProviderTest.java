@@ -1283,23 +1283,43 @@ public class X509PeerProofProviderTest
             {
             PeerProofDependencies deps = protectedDependencies(subjectStore, seniorStore,
                     () -> PASSWORD.toCharArray(), () -> PASSWORD.toCharArray(), () -> PASSWORD.toCharArray());
-            X509PeerProofProvider provider = new X509PeerProofProvider(deps, generation -> {}, 100L);
+            X509PeerProofProvider provider = new X509PeerProofProvider(deps);
             s_providers.add(provider);
             provider.setLocalMemberName("member-one");
             provider.observeMemberNames(Collections.singleton("member-one"));
+            assertTrue("initial credentials unavailable at " + position + ": " + provider.getReadinessStatus(),
+                    provider.isReady());
             long generation = provider.getLocalReadinessObservation().getLifecycleGeneration();
             String key = provider.getKeyId();
-            LatePasswordProvider late = LatePasswordProvider.afterDeadline("late-secret-" + position, 250L);
+            assertFalse("initial key is empty at " + position, key.isEmpty());
+            LatePasswordProvider late = LatePasswordProvider.afterRelease("late-secret-" + position);
             installPassword(deps, position, subjectStore, seniorStore, late);
 
-            assertFalse("late password accepted at " + position, provider.refresh());
-            assertTrue("late password did not return at " + position, late.awaitReturned());
-            assertEventuallyCleared(late.password());
-            assertEquals(generation, provider.getLocalReadinessObservation().getLifecycleGeneration());
-            assertEquals(key, provider.getKeyId());
-            assertTrue(provider.isReady());
-            assertFalse(provider.getReadinessStatus().contains("late-secret"));
-            provider.close();
+            ExecutorService refreshExecutor = Executors.newSingleThreadExecutor();
+            try
+                {
+                Future<Boolean> refresh = refreshExecutor.submit(provider::refresh);
+                assertTrue("password provider was not entered at " + position, late.awaitEntered());
+                assertFalse("refresh accepted a blocked password at " + position,
+                        refresh.get(X509PeerProofProvider.CREDENTIAL_OPERATION_TIMEOUT_MILLIS + 2_000L,
+                                TimeUnit.MILLISECONDS));
+
+                // let the callback return only after refresh has reported the timeout
+                late.release();
+                assertTrue("late password did not return at " + position, late.awaitReturned());
+                assertEventuallyCleared(late.password());
+                assertEquals(generation, provider.getLocalReadinessObservation().getLifecycleGeneration());
+                assertEquals(key, provider.getKeyId());
+                assertTrue("initial credentials lost at " + position + ": " + provider.getReadinessStatus(),
+                        provider.isReady());
+                assertFalse(provider.getReadinessStatus().contains("late-secret"));
+                }
+            finally
+                {
+                late.release();
+                refreshExecutor.shutdownNow();
+                provider.close();
+                }
             }
         }
 
@@ -3771,37 +3791,21 @@ public class X509PeerProofProviderTest
     private static class LatePasswordProvider
             implements PasswordProvider
         {
-        static LatePasswordProvider afterDeadline(String value, long cDelayMillis)
-            {return new LatePasswordProvider(value.toCharArray(), cDelayMillis, false);}
-
         static LatePasswordProvider afterRelease(String value)
-            {return new LatePasswordProvider(value.toCharArray(), 0L, true);}
+            {return new LatePasswordProvider(value.toCharArray());}
 
-        private LatePasswordProvider(char[] password, long cDelayMillis, boolean fWaitForRelease)
+        private LatePasswordProvider(char[] password)
             {
             f_password = password;
-            f_cDelayMillis = cDelayMillis;
-            f_fWaitForRelease = fWaitForRelease;
             }
 
         @Override
         public char[] get()
             {
             f_entered.countDown();
-            if (f_fWaitForRelease)
+            while (f_release.getCount() != 0L)
                 {
-                while (f_release.getCount() != 0L)
-                    {
-                    try {f_release.await(10L, TimeUnit.MILLISECONDS);} catch (InterruptedException ignored) {}
-                    }
-                }
-            else
-                {
-                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(f_cDelayMillis);
-                while (System.nanoTime() < deadline)
-                    {
-                    try {Thread.sleep(10L);} catch (InterruptedException ignored) {}
-                    }
+                try {f_release.await();} catch (InterruptedException ignored) {}
                 }
             f_returned.countDown();
             return f_password;
@@ -3818,8 +3822,6 @@ public class X509PeerProofProviderTest
         char[] password() {return f_password;}
 
         private final char[] f_password;
-        private final long f_cDelayMillis;
-        private final boolean f_fWaitForRelease;
         private final CountDownLatch f_entered = new CountDownLatch(1);
         private final CountDownLatch f_release = new CountDownLatch(1);
         private final CountDownLatch f_returned = new CountDownLatch(1);
