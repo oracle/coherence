@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -9,7 +9,6 @@ package com.tangosol.coherence.management.internal;
 import com.oracle.coherence.common.base.Logger;
 
 import com.tangosol.internal.http.HttpException;
-import com.tangosol.internal.http.HttpRequest;
 
 import com.tangosol.internal.management.ManagementRoutes;
 
@@ -17,7 +16,6 @@ import com.tangosol.internal.management.resources.AbstractManagementResource;
 
 import com.tangosol.net.management.MBeanServerProxy;
 
-import com.tangosol.util.Filter;
 import com.tangosol.util.ResourceRegistry;
 
 import org.glassfish.jersey.server.ContainerRequest;
@@ -146,12 +144,6 @@ public class BaseManagementResource
                 registry.registerResource(String.class, AbstractManagementResource.CLUSTER_NAME, sClusterName);
                 }
 
-            Filter<String> filterDomainPartition = createDomainPartitionFilter(request);
-            if (filterDomainPartition != null)
-                {
-                registry.registerResource(Filter.class, AbstractManagementResource.DOMAIN_FILTER, filterDomainPartition);
-                }
-
             return BaseManagementResource.toJaxRsResponse(router.route(request));
             }
         catch (HttpException e)
@@ -184,13 +176,6 @@ public class BaseManagementResource
             }
 
         return request;
-        }
-
-    private Filter<String> createDomainPartitionFilter(HttpRequest request)
-        {
-        String sDomainPartitionName = request.getQueryParameters().getFirst(AbstractManagementResource.DOMAIN_PARTITION);
-        return (sDomainPartitionName == null)
-               ? null : s -> s.equals(sDomainPartitionName);
         }
 
     /**

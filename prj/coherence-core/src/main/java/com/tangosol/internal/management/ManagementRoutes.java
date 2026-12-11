@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.internal.management;
 
@@ -16,7 +16,6 @@ import com.tangosol.net.CacheFactory;
 
 import com.tangosol.net.management.MBeanServerProxy;
 
-import com.tangosol.util.Filter;
 import com.tangosol.util.RegistrationBehavior;
 import com.tangosol.util.ResourceRegistry;
 
@@ -26,7 +25,6 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import static com.tangosol.internal.management.resources.AbstractManagementResource.CLUSTER_NAME;
-import static com.tangosol.internal.management.resources.AbstractManagementResource.DOMAIN_FILTER;
 import static com.tangosol.util.BuilderHelper.using;
 
 /**
@@ -101,11 +99,6 @@ public class ManagementRoutes
         m_sClusterName = sClusterName;
         }
 
-    public void setDomainPartitionFilter(Filter<String> domainPartitionFilter)
-        {
-        m_domainPartitionFilter = domainPartitionFilter;
-        }
-
     // ----- RequestRouter.RequestHandlerPreprocessor methods ---------------
 
     @Override
@@ -118,10 +111,6 @@ public class ManagementRoutes
         if (m_sClusterName != null)
             {
             registry.registerResource(String.class, CLUSTER_NAME, m_sClusterName);
-            }
-        if (m_domainPartitionFilter != null)
-            {
-            registry.registerResource(Filter.class, DOMAIN_FILTER, m_domainPartitionFilter);
             }
         return Optional.empty();
         }
@@ -144,9 +133,4 @@ public class ManagementRoutes
      * An optional cluster name for all requests.
      */
     private String m_sClusterName;
-
-    /**
-     * An optional domain partition filter.
-     */
-    private Filter<String> m_domainPartitionFilter;
     }

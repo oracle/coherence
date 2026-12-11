@@ -2398,7 +2398,6 @@ public abstract class AbstractManagementResource
     public static final String DESCRIPTION        = "description";
 
     public static final String DOMAIN_NAME        = "domainName";
-    public static final String DOMAIN_FILTER      = "domainPartitionFilter";
     public static final String SUBSCRIBER_ID      = "id";
 
     /**
