@@ -1,8 +1,8 @@
 ///////////////////////////////////////////////////////////////////////////////
-    Copyright (c) 2022, Oracle and/or its affiliates.
+    Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 
     Licensed under the Universal Permissive License v 1.0 as shown at
-    http://oss.oracle.com/licenses/upl.
+    https://oss.oracle.com/licenses/upl.
 ///////////////////////////////////////////////////////////////////////////////
 = Streams
 :description: Coherence Guides Streams
@@ -58,12 +58,17 @@ and group data from a contacts `NamedMap`.
 
 [#what-you-will-need]
 ==== What You Need
-:java_version: 17
+:java_version: 21
 :duration: 15
 include::../../internal/includes/what-you-need.adoc[tag=text]
 
 ==== Building the Example Code
 include::../../internal/includes/simple-build.adoc[tag=text]
+
+This example uses the default DYNAMIC lambda serialization. The security
+configuration generated from `@Remote.Allowed` annotations authorizes the
+example's application classes. Dynamic remote execution must be allowed on
+participating members, as it is by default in this release.
 
 [#running]
 ==== Running the Examples

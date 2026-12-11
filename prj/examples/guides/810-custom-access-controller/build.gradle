@@ -13,7 +13,7 @@ plugins {
 }
 
 java {
-	sourceCompatibility = JavaVersion.VERSION_17
+	sourceCompatibility = JavaVersion.VERSION_21
 }
 
 group = 'com.oracle.coherence.guides'
@@ -74,6 +74,11 @@ task copyLibToBuild() {
 
 securityConfig {
     processTestClasses = true
+}
+
+// main classes use the manual security-config.xml resource; generate metadata only for test classes
+tasks.named('securityConfig') {
+    skip = true
 }
 
 apply from: '../../gradle/example-test-network.gradle'

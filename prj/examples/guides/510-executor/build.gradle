@@ -9,10 +9,11 @@ import groovy.xml.XmlSlurper
 
 plugins {
 	id 'java'
+    id 'com.oracle.coherence' version "${coherenceVersion}"
 }
 
 java {
-	sourceCompatibility = JavaVersion.VERSION_17
+	sourceCompatibility = JavaVersion.VERSION_21
 }
 
 group = 'com.oracle.coherence.guides'
@@ -54,6 +55,10 @@ dependencies {
 
 test {
 	useJUnitPlatform()
+}
+
+securityConfig {
+    processTestClasses = true
 }
 
 apply from: '../../gradle/example-test-network.gradle'

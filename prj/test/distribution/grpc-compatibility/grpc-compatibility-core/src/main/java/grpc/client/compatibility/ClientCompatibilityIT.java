@@ -147,6 +147,7 @@ public class ClientCompatibilityIT
                                 createClasspath(),
                                 Pof.config("test-pof-config.xml"),
                                 SystemProperty.of("coherence.serializer", "pof"),
+                                SystemProperty.of("coherence.grpc.serializer.allowlist", "java"),
                                 SystemProperty.of("coherence.extend.port", PORTS, Ports.capture()),
                                 WellKnownAddress.loopback(),
                                 ClusterName.of(CLUSTER_NAME),

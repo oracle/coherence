@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -50,6 +50,7 @@ import com.tangosol.net.grpc.GrpcDependencies;
 import com.tangosol.net.partition.KeyPartitioningStrategy;
 import com.tangosol.util.AbstractMapListener;
 import com.tangosol.util.Base;
+import com.tangosol.util.CompositeKey;
 import com.tangosol.util.Extractors;
 import com.tangosol.util.Filter;
 import com.tangosol.util.Filters;
@@ -68,6 +69,7 @@ import com.tangosol.util.extractor.UniversalExtractor;
 
 import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.EqualsFilter;
+import com.tangosol.util.filter.KeyAssociatedFilter;
 import com.tangosol.util.filter.MapEventFilter;
 
 import com.tangosol.util.processor.ExtractorProcessor;
@@ -104,6 +106,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
@@ -1069,7 +1072,7 @@ public abstract class AbstractGrpcClientIT
 
         NamedCache<String, String> grpcClient = createClient(cacheName, sSerializerName, serializer);
 
-        grpcClient.replaceAll(keys, (k, v) ->
+        grpcClient.replaceAll(keys, serializer instanceof JsonSerializer ? TestFunctions.AppendSuffix.INSTANCE : (k, v) ->
            {
            v = v + "1";
            return v;
@@ -1094,7 +1097,7 @@ public abstract class AbstractGrpcClientIT
 
         NamedCache<TestAssociatedKey, String> grpcClient = createClient(cacheName, sSerializerName, serializer);
 
-        grpcClient.replaceAll(keys, (k, v) ->
+        grpcClient.replaceAll(keys, serializer instanceof JsonSerializer ? TestFunctions.AppendSuffix.INSTANCE : (k, v) ->
            {
            v = v + "1";
            return v;
@@ -1123,7 +1126,7 @@ public abstract class AbstractGrpcClientIT
 
         NamedCache<String, Person> grpcClient = createClient(cacheName, sSerializerName, serializer);
 
-        grpcClient.replaceAll(filter, (k, v) ->
+        grpcClient.replaceAll(filter, serializer instanceof JsonSerializer ? TestFunctions.IncreaseAge.INSTANCE : (k, v) ->
             {
             v.setAge(v.getAge() + 10);
             return v;
@@ -1237,10 +1240,12 @@ public abstract class AbstractGrpcClientIT
         NamedCache<String, Integer> grpcClient = createClient(cacheName, sSerializerName, serializer);
 
         //noinspection ConstantConditions
-        int newValue = grpcClient.compute("k1", (k, v) -> v + v);
+        int newValue = grpcClient.compute("k1",
+                serializer instanceof JsonSerializer ? TestFunctions.DoubleValue.INSTANCE : (k, v) -> v + v);
         assertThat(newValue, is(2));
 
-        grpcClient.compute("k2", (k, v) -> null);
+        grpcClient.compute("k2",
+                serializer instanceof JsonSerializer ? TestFunctions.RemoveValue.INSTANCE : (k, v) -> null);
 
         assertThat(cache.get("k2"), is(nullValue()));
         }
@@ -1260,10 +1265,12 @@ public abstract class AbstractGrpcClientIT
         NamedCache<TestAssociatedKey, Integer> grpcClient = createClient(cacheName, sSerializerName, serializer);
 
         //noinspection ConstantConditions
-        int newValue = grpcClient.compute(key1, (k, v) -> v + v);
+        int newValue = grpcClient.compute(key1,
+                serializer instanceof JsonSerializer ? TestFunctions.DoubleValue.INSTANCE : (k, v) -> v + v);
         assertThat(newValue, is(2));
 
-        grpcClient.compute(key2, (k, v) -> null);
+        grpcClient.compute(key2,
+                serializer instanceof JsonSerializer ? TestFunctions.RemoveValue.INSTANCE : (k, v) -> null);
 
         assertThat(cache.get(key2), is(nullValue()));
         }
@@ -1693,7 +1700,7 @@ public abstract class AbstractGrpcClientIT
         cache.put(person2.getLastName(), person2);
         cache.put(person3.getLastName(), person3);
 
-        Filter<Person> filter = new EqualsFilter<>("getAge", 25);
+        Filter<Person> filter = new EqualsFilter<>(new UniversalExtractor<>("age"), 25);
 
         Collection<Person> expected = cache.values(filter);
 
@@ -1743,7 +1750,7 @@ public abstract class AbstractGrpcClientIT
         cache.put(person2.getLastName(), person2);
         cache.put(person3.getLastName(), person3);
 
-        Filter<Person> filter = new EqualsFilter<>("getAge", 100);
+        Filter<Person> filter = new EqualsFilter<>(new UniversalExtractor<>("age"), 100);
 
         Collection<Person> expected = cache.values(filter);
 
@@ -2346,7 +2353,7 @@ public abstract class AbstractGrpcClientIT
         Vector<float[]> vector = chunk.vector();
 
         NamedCache<Integer, DocumentChunk>             grpcClient = createClient(cacheName, sSerializerName, serializer);
-        ValueExtractor<DocumentChunk, Vector<float[]>> extractor  = ValueExtractor.of(DocumentChunk::vector);
+        ValueExtractor<DocumentChunk, Vector<float[]>> extractor  = new UniversalExtractor<>("vector()");
 
         List<QueryResult<Integer, DocumentChunk>> result = grpcClient.aggregate(new SimilaritySearch<>(extractor, vector, 2));
         assertThat(result.size(), is(2));

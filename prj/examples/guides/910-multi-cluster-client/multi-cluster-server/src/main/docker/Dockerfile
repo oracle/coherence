@@ -1,9 +1,9 @@
-# Copyright (c) 2022, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 #
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 #
-FROM gcr.io/distroless/java17-debian11
+FROM gcr.io/distroless/java21-debian12
 
 # Configure the image's health check command
 # Health checks will only work with Coherence 22.06 and later
@@ -30,6 +30,8 @@ ENTRYPOINT ["java", "-cp", "/app/classes:/app/libs/*", "com.tangosol.net.Coheren
 ENV COHERENCE_HEALTH_HTTP_PORT=6676
 # Fix the Extend Proxy to listen on port 20000
 ENV COHERENCE_EXTEND_PORT=20000
+# Approve the Java serializer selected by this guide's gRPC tenant
+ENV COHERENCE_GRPC_SERIALIZER_ALLOWLIST=java
 # Enable Coherence metics
 ENV COHERENCE_METRICS_HTTP_ENABLED=true
 # Set the Coherence log level to debug logging

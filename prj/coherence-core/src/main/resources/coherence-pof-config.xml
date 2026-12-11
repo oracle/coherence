@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -1236,6 +1236,27 @@ descriptor: pof-config.xsd.
     <user-type>
       <type-id>494</type-id>
       <class-name>com.tangosol.internal.util.processor.BinaryProcessors$BinaryPutAllWithExpiryProcessor</class-name>
+    </user-type>
+
+    <user-type>
+      <type-id>495</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$ReplaceFunction</class-name>
+    </user-type>
+    <user-type>
+      <type-id>496</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$ComputeIfAbsent</class-name>
+    </user-type>
+    <user-type>
+      <type-id>497</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$ComputeIfPresent</class-name>
+    </user-type>
+    <user-type>
+      <type-id>498</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$Compute</class-name>
+    </user-type>
+    <user-type>
+      <type-id>499</type-id>
+      <class-name>com.tangosol.internal.util.processor.CacheProcessors$Merge</class-name>
     </user-type>
 
     <!-- com.tangosol.internal.util.aggregator package (990-999) -->
