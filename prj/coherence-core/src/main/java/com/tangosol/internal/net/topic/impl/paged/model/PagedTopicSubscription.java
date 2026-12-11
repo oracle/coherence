@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -7,7 +7,9 @@
 package com.tangosol.internal.net.topic.impl.paged.model;
 
 import com.oracle.coherence.common.base.Logger;
+import com.oracle.coherence.common.util.AutoLock;
 import com.oracle.coherence.common.util.SafeClock;
+import com.oracle.coherence.common.util.Sentry;
 
 import com.tangosol.internal.net.topic.ChannelAllocationStrategy;
 
@@ -174,21 +176,37 @@ public class PagedTopicSubscription
      */
     public void update(PagedTopicSubscription subscription)
         {
-        f_lock.lock();
-        try
+        if (subscription == this)
             {
-            m_aChannelAllocation = Arrays.copyOf(subscription.m_aChannelAllocation, subscription.m_aChannelAllocation.length);
-            m_mapSubscriber.keySet().retainAll(subscription.m_mapSubscriber.keySet());
-            m_mapSubscriber.putAll(subscription.m_mapSubscriber);
-            m_mapSubscriberChannels.keySet().retainAll(subscription.m_mapSubscriberChannels.keySet());
-            m_mapSubscriberChannels.putAll(subscription.m_mapSubscriberChannels);
-            m_mapSubscriberTimestamp.keySet().retainAll(subscription.m_mapSubscriberTimestamp.keySet());
-            m_mapSubscriberTimestamp.putAll(subscription.m_mapSubscriberTimestamp);
-            m_mapManualChannels.putAll(subscription.m_mapManualChannels);
+            return;
             }
-        finally
+
+        long[]                    aChannelAllocation;
+        Map<Long, SubscriberId>   mapSubscriber;
+        Map<SubscriberId, Object> mapSubscriberChannels;
+        Map<Long, Long>           mapSubscriberTimestamp;
+        Map<SubscriberId, int[]>  mapManualChannels;
+
+        // capture the source before locking the destination, avoiding reciprocal update deadlocks
+        try (Sentry<?> ignored = new AutoLock<>(subscription.f_lock).acquire())
             {
-            f_lock.unlock();
+            aChannelAllocation     = Arrays.copyOf(subscription.m_aChannelAllocation, subscription.m_aChannelAllocation.length);
+            mapSubscriber          = new TreeMap<>(subscription.m_mapSubscriber);
+            mapSubscriberChannels  = new HashMap<>(subscription.m_mapSubscriberChannels);
+            mapSubscriberTimestamp = new HashMap<>(subscription.m_mapSubscriberTimestamp);
+            mapManualChannels      = new HashMap<>(subscription.m_mapManualChannels);
+            }
+
+        try (Sentry<?> ignored = new AutoLock<>(f_lock).acquire())
+            {
+            m_aChannelAllocation = aChannelAllocation;
+            m_mapSubscriber.keySet().retainAll(mapSubscriber.keySet());
+            m_mapSubscriber.putAll(mapSubscriber);
+            m_mapSubscriberChannels.keySet().retainAll(mapSubscriberChannels.keySet());
+            m_mapSubscriberChannels.putAll(mapSubscriberChannels);
+            m_mapSubscriberTimestamp.keySet().retainAll(mapSubscriberTimestamp.keySet());
+            m_mapSubscriberTimestamp.putAll(mapSubscriberTimestamp);
+            m_mapManualChannels.putAll(mapManualChannels);
             }
         }
 
