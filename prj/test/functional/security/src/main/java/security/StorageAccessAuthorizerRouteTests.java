@@ -1967,8 +1967,8 @@ public class StorageAccessAuthorizerRouteTests
         @Override
         public String call()
             {
-            Subject subject = new Subject();
-            subject.getPrincipals().add((Principal) () -> "peer-proof-isolated-user");
+            Subject subject = new Subject(false,
+                    Set.of((Principal) () -> "peer-proof-isolated-user"), Set.of(), Set.of());
             return Subject.doAs(subject, (PrivilegedAction<String>) () ->
                 {
                 NamedCache<String, String> cache = CacheFactory.getCache(f_cacheName);
