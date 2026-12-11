@@ -59,7 +59,7 @@ public class SecurityManagerWrapperImpl
                 return AccessController.doPrivileged(action);
                 }
 
-            Subject subject = getCurrentSubject();
+            Subject subject = getPrivilegedSubject();
             return AccessController.doPrivileged((PrivilegedAction<T>) () ->
                     callAs(subject, action));
             }
@@ -76,7 +76,7 @@ public class SecurityManagerWrapperImpl
                 return AccessController.doPrivileged(action);
                 }
 
-            Subject subject = getCurrentSubject();
+            Subject subject = getPrivilegedSubject();
             return AccessController.doPrivileged((PrivilegedExceptionAction<T>) () ->
                     callAs(subject, action));
             }
@@ -94,7 +94,7 @@ public class SecurityManagerWrapperImpl
                 }
             else
                 {
-                Subject subject = getCurrentSubject();
+                Subject subject = getPrivilegedSubject();
                 AccessController.doPrivileged((PrivilegedAction<?>) () ->
                         callAs(subject, action));
                 }
@@ -117,7 +117,7 @@ public class SecurityManagerWrapperImpl
                 }
             else
                 {
-                Subject subject = getCurrentSubject();
+                Subject subject = getPrivilegedSubject();
                 AccessController.doPrivileged((PrivilegedAction<?>) () ->
                         callAs(subject, action));
                 }
@@ -137,7 +137,7 @@ public class SecurityManagerWrapperImpl
                 {
                 return AccessController.doPrivileged(action);
                 }
-            Subject subject = getCurrentSubject();
+            Subject subject = getPrivilegedSubject();
             return AccessController.doPrivileged((PrivilegedAction<T>) () ->
                     callAs(subject, action));
             }
@@ -149,7 +149,8 @@ public class SecurityManagerWrapperImpl
         {
         if (hasSecurityManager())
             {
-            return AccessController.doPrivileged(new DoAsAction<>(action));
+            return AccessController.doPrivilegedWithCombiner(
+                    (PrivilegedAction<T>) () -> new DoAsAction<>(action).run());
             }
         return fallback.get();
         }
@@ -159,7 +160,9 @@ public class SecurityManagerWrapperImpl
         {
         if (hasSecurityManager())
             {
-            return AccessController.doPrivileged(new DoAsAction<>(supplier.get()));
+            PrivilegedAction<T> action = supplier.get();
+            return AccessController.doPrivilegedWithCombiner(
+                    (PrivilegedAction<T>) () -> new DoAsAction<>(action).run());
             }
         return fallback.get();
         }
@@ -174,7 +177,7 @@ public class SecurityManagerWrapperImpl
                 {
                 return AccessController.doPrivileged(action);
                 }
-            Subject subject = getCurrentSubject();
+            Subject subject = getPrivilegedSubject();
             return AccessController.doPrivileged((PrivilegedAction<T>) () ->
                     callAs(subject, action));
             }
@@ -189,7 +192,7 @@ public class SecurityManagerWrapperImpl
             return AccessController.doPrivileged(action);
             }
 
-        Subject subject = getCurrentSubject();
+        Subject subject = getPrivilegedSubject();
         return AccessController.doPrivileged((PrivilegedAction<T>) () ->
                 callAs(subject, action));
         }
@@ -202,7 +205,7 @@ public class SecurityManagerWrapperImpl
             return AccessController.doPrivileged(action);
             }
 
-        Subject subject = getCurrentSubject();
+        Subject subject = getPrivilegedSubject();
         return AccessController.doPrivileged((PrivilegedExceptionAction<T>) () ->
                 callAs(subject, action));
         }
@@ -227,6 +230,18 @@ public class SecurityManagerWrapperImpl
         }
 
     // ----- helper methods -------------------------------------------------
+
+    /**
+     * Capture the calling Subject at the library permission boundary while
+     * retaining its JAAS domain combiner.
+     *
+     * @return the calling Subject
+     */
+    private Subject getPrivilegedSubject()
+        {
+        return AccessController.doPrivilegedWithCombiner((PrivilegedAction<Subject>) this::getCurrentSubject);
+        }
+
 
     /**
      * Invoke the specified action using the current subject while preserving
