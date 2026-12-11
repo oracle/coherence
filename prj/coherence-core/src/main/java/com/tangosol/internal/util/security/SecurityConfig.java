@@ -10,6 +10,9 @@ import com.oracle.coherence.common.base.Logger;
 
 import com.tangosol.util.Base;
 
+import java.security.AccessController;
+import java.security.PrivilegedAction;
+
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
@@ -57,7 +60,7 @@ public final class SecurityConfig
         SecurityConfig config = S_CONFIG.get();
         if (config == null)
             {
-            config = load();
+            config = AccessController.doPrivilegedWithCombiner((PrivilegedAction<SecurityConfig>) SecurityConfig::load);
             if (!S_CONFIG.compareAndSet(null, config))
                 {
                 config = S_CONFIG.get();
