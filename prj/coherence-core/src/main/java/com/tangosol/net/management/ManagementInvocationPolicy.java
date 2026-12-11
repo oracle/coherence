@@ -18,6 +18,7 @@ import com.tangosol.io.SerializationRole;
 
 import com.tangosol.net.Invocable;
 import com.tangosol.net.events.EventInterceptor;
+import com.tangosol.net.security.SecurityHelper;
 
 import com.tangosol.util.Filter;
 import com.tangosol.util.InvocableMap;
@@ -37,6 +38,8 @@ import java.math.BigInteger;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+
+import java.security.PrivilegedExceptionAction;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -661,9 +664,8 @@ public final class ManagementInvocationPolicy
         {
         try
             {
-            return server != null && server.isRegistered(name)
-                    ? server.getMBeanInfo(name)
-                    : null;
+            return SecurityHelper.doPrivileged((PrivilegedExceptionAction<MBeanInfo>) () ->
+                    server != null && server.isRegistered(name) ? server.getMBeanInfo(name) : null);
             }
         catch (SecurityException e)
             {
