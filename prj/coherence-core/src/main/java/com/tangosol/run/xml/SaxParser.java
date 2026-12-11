@@ -15,6 +15,7 @@ import com.tangosol.internal.util.security.CompatibilityWarnings;
 import com.tangosol.util.Base;
 import com.tangosol.util.Resources;
 
+import java.io.Closeable;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,8 +27,10 @@ import java.net.URLConnection;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 import javax.xml.XMLConstants;
 
@@ -35,6 +38,7 @@ import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.parsers.SAXParserFactory;
 
 import javax.xml.transform.Source;
+import javax.xml.transform.sax.SAXSource;
 import javax.xml.transform.stream.StreamSource;
 
 import javax.xml.validation.Schema;
@@ -51,6 +55,8 @@ import org.xml.sax.InputSource;
 import org.xml.sax.Locator;
 import org.xml.sax.Parser;
 import org.xml.sax.SAXException;
+import org.xml.sax.SAXNotRecognizedException;
+import org.xml.sax.SAXNotSupportedException;
 import org.xml.sax.SAXParseException;
 import org.xml.sax.XMLReader;
 import org.xml.sax.helpers.ParserFactory;
@@ -277,35 +283,79 @@ public class SaxParser
                 return;
                 }
 
-            ResourceResolver resolver      = new ResourceResolver(this.getClass());
-            SchemaFactory    schemaFactory = SchemaFactory
+            SchemaFactory schemaFactory = SchemaFactory
                     .newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
-            configureRequiredSchemaFactoryProtections(schemaFactory);
+            validateXsd(sXml, listSchemaURIs, schemaFactory, SchemaFactory::newDefaultInstance);
+            }
+        }
 
-            schemaFactory.setResourceResolver(resolver);
+    /**
+     * Validate using the selected factory, with one retry using the JDK provider
+     * if a required external-access property is unsupported.
+     *
+     * @param sXml              the XML document
+     * @param listSchemaURIs    the schema locations
+     * @param schemaFactory     the selected factory
+     * @param supplierDefault   the supplier of the JDK schema factory
+     *
+     * @throws SAXException  if the properties cannot be enforced or validation fails
+     * @throws IOException   if a schema cannot be loaded
+     */
+    void validateXsd(String sXml, List<String> listSchemaURIs, SchemaFactory schemaFactory,
+                     Supplier<SchemaFactory> supplierDefault)
+            throws SAXException, IOException
+        {
+        try
+            {
+            validateXsd(sXml, listSchemaURIs, schemaFactory);
+            }
+        catch (UnsupportedXmlAccessPropertyException e)
+            {
+            String sProvider = schemaFactory.getClass().getName();
+            if (s_setLoggedSchemaProviders.add(sProvider))
+                {
+                Logger.err("Security-hardened Coherence cannot use provider " + sProvider
+                        + ". Switching to the JDK provider for XML schema validation.");
+                }
             try
                 {
-                Schema            schema    = schemaFactory.newSchema(resolveSchemaSources(listSchemaURIs));
-                Source            source    = new StreamSource(new StringReader(sXml));
-                Validator         validator = schema.newValidator();
-                ValidationHandler handler   = new ValidationHandler();
-
-                configureRequiredValidatorProtections(validator);
-                validator.setErrorHandler(handler);
-                validator.validate(source);
-
-                // optimize error handling to report all errors
-                // prior to failing; this is easier for user that
-                // has multiple problems to config files.
-                if (handler.isError())
-                    {
-                    throw (handler.getException());
-                    }
+                validateXsd(sXml, listSchemaURIs, supplierDefault.get());
                 }
-            finally
+            catch (SAXException | IOException eFallback)
                 {
-                resolver.closeStreams();
+                eFallback.addSuppressed(e);
+                throw eFallback;
                 }
+            }
+        }
+
+    private void validateXsd(String sXml, List<String> listSchemaURIs, SchemaFactory schemaFactory)
+            throws SAXException, IOException
+        {
+        configureRequiredSchemaFactoryProtections(schemaFactory);
+        ResourceResolver resolver = new ResourceResolver(getClass());
+        schemaFactory.setResourceResolver(resolver);
+        try
+            {
+            Source[] aSchemas = resolveSchemaSources(listSchemaURIs);
+            resolver.trackSourceStreams(aSchemas);
+            Schema            schema    = schemaFactory.newSchema(aSchemas);
+            Validator         validator = schema.newValidator();
+            ValidationHandler handler   = new ValidationHandler();
+
+            configureRequiredValidatorProtections(validator);
+            validator.setErrorHandler(handler);
+            validator.validate(new StreamSource(new StringReader(sXml)));
+
+            // report all validation errors before failing
+            if (handler.isError())
+                {
+                throw handler.getException();
+                }
+            }
+        finally
+            {
+            resolver.closeStreams();
             }
         }
 
@@ -750,6 +800,11 @@ public class SaxParser
 
         if (CoherenceMode.isXmlExternalEntityProtectionRequired())
             {
+            if (protection.isValidationProperty()
+                    && (e instanceof SAXNotRecognizedException || e instanceof SAXNotSupportedException))
+                {
+                throw new UnsupportedXmlAccessPropertyException(sMessage, e);
+                }
             throw new SAXException(sMessage, e);
             }
 
@@ -760,8 +815,25 @@ public class SaxParser
             }
         }
 
+    /**
+     * Indicates that a schema factory or validator cannot apply a required
+     * external-access property.
+     */
+    private static class UnsupportedXmlAccessPropertyException
+            extends SAXException
+        {
+        UnsupportedXmlAccessPropertyException(String sMessage, Exception cause)
+            {
+            super(sMessage, cause);
+            }
+        }
 
     // ----- data members ---------------------------------------------------
+
+    /**
+     * Provider class names for which a schema factory fallback was logged.
+     */
+    private static final Set<String> s_setLoggedSchemaProviders = ConcurrentHashMap.newKeySet();
 
     /*
     * Non-validating SAX parser
@@ -1261,20 +1333,35 @@ public class SaxParser
             }
 
         /**
-         * Close all streams created by this resolver.
+         * Track the open streams in the top-level schema sources.
+         *
+         * @param aSources  the sources returned by schema resolution
+         */
+        private void trackSourceStreams(Source[] aSources)
+            {
+            for (Source source : aSources)
+                {
+                InputSource input = SAXSource.sourceToInputSource(source);
+                if (input != null)
+                    {
+                    streamsToClose.add(input.getByteStream());
+                    streamsToClose.add(input.getCharacterStream());
+                    }
+                }
+            }
+
+        /**
+         * Close streams for this validation attempt.
          */
         void closeStreams()
             {
-            Iterator iter = this.streamsToClose.iterator();
-
-            while (iter.hasNext())
+            for (Closeable stream : streamsToClose)
                 {
-                InputStream is = (InputStream) iter.next();
-                if (is != null)
+                if (stream != null)
                     {
                     try
                         {
-                        is.close();
+                        stream.close();
                         }
                     catch (IOException e)
                         {
@@ -1285,7 +1372,7 @@ public class SaxParser
 
         // ----- data members -----------------------------------------------
 
-        private List<InputStream> streamsToClose = Collections.synchronizedList(new ArrayList());
+        private final List<Closeable> streamsToClose = Collections.synchronizedList(new ArrayList<>());
 
         private Class<?> clazz;
         }
