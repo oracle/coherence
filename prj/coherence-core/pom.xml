@@ -55,6 +55,13 @@
       <optional>true</optional>
     </dependency>
 
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm-analysis</artifactId>
+      <scope>provided</scope>
+      <optional>true</optional>
+    </dependency>
+
     <!-- bdb -->
     <dependency>
       <groupId>com.sleepycat</groupId>
@@ -266,6 +273,8 @@
                   <name>${module.name}</name>
                   <open>true</open>
                   <requires>
+                    static java.compiler;
+                    static jdk.compiler;
                     jdk.jfr;
                   </requires>
                   <exports>

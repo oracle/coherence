@@ -269,6 +269,7 @@ public abstract class AbstractNamedTopicTests
     @Test
     public void shouldGetLifecycleEvents() throws Exception
         {
+        String                    sTopicName  = ensureTopicName();
         Session                   session     = getSession();
         InterceptorRegistry       registry    = session.getInterceptorRegistry();
         AtomicBoolean             fRegistered = new AtomicBoolean(false);
@@ -279,7 +280,8 @@ public abstract class AbstractNamedTopicTests
             @Override
             public void introduceEventDispatcher(String sIdentifier, EventDispatcher dispatcher)
                 {
-                if (dispatcher instanceof TopicLifecycleEventDispatcher)
+                if (dispatcher instanceof TopicLifecycleEventDispatcher dispatcherTopic
+                        && sTopicName.equals(dispatcherTopic.getTopicName()))
                     {
                     dispatcher.addEventInterceptor(sIdentifier, this);
                     fRegistered.set(true);
@@ -293,25 +295,30 @@ public abstract class AbstractNamedTopicTests
                 }
             };
 
-        registry.registerEventInterceptor(interceptor);
+        String sIdentifier = registry.registerEventInterceptor(interceptor);
+        try
+            {
+            NamedTopic<Object> topic = session.getTopic(sTopicName);
 
-        String             sTopicName = ensureTopicName();
-        NamedTopic<Object> topic      = session.getTopic(sTopicName);
+            Eventually.assertDeferred(fRegistered::get, is(true));
+            Eventually.assertDeferred(listEvent::isEmpty, is(false));
+            assertThat(listEvent.size(), is(1));
 
-        Eventually.assertDeferred(fRegistered::get, is(true));
-        Eventually.assertDeferred(listEvent::isEmpty, is(false));
-        assertThat(listEvent.size(), is(1));
+            TopicLifecycleEvent event = listEvent.get(0);
+            assertThat(event.getTopicName(), is(sTopicName));
+            assertThat(event.getType(), is(TopicLifecycleEvent.Type.CREATED));
 
-        TopicLifecycleEvent event = listEvent.get(0);
-        assertThat(event.getTopicName(), is(sTopicName));
-        assertThat(event.getType(), is(TopicLifecycleEvent.Type.CREATED));
+            topic.destroy();
 
-        topic.destroy();
-
-        Eventually.assertDeferred(listEvent::size, is(2));
-        event = listEvent.get(1);
-        assertThat(event.getTopicName(), is(sTopicName));
-        assertThat(event.getType(), is(TopicLifecycleEvent.Type.DESTROYED));
+            Eventually.assertDeferred(listEvent::size, is(2));
+            event = listEvent.get(1);
+            assertThat(event.getTopicName(), is(sTopicName));
+            assertThat(event.getType(), is(TopicLifecycleEvent.Type.DESTROYED));
+            }
+        finally
+            {
+            registry.unregisterEventInterceptor(sIdentifier);
+            }
         }
 
     @Test
