@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -246,18 +246,30 @@ public abstract class GrpcRemoteService<D extends RemoteGrpcServiceDependencies>
     @Override
     public void start()
         {
+        Channel                  channel  = null;
+        SimpleDaemonPoolExecutor executor = null;
+
         f_lock.lock();
         try
             {
-            setChannel(instantiateChannel());
+            channel = instantiateChannel();
+            setChannel(channel);
             setSerializer(instantiateSerializer(m_classLoader));
             setTracingInterceptor(instantiateTracingInterceptor());
 
-            SimpleDaemonPoolExecutor executor = instantiateExecutor();
+            executor = instantiateExecutor();
             setExecutor(executor);
             executor.start();
 
             m_fRunning = true;
+            }
+        catch (Throwable e)
+            {
+            m_fRunning = false;
+            releaseFailedStart(channel, executor, e);
+            m_channel = null;
+            m_executor = null;
+            throw e;
             }
         finally
             {
@@ -288,18 +300,13 @@ public abstract class GrpcRemoteService<D extends RemoteGrpcServiceDependencies>
                 if (m_fRunning)
                     {
                     stopInternal();
-                    if (m_channel instanceof ManagedChannel)
+                    try
                         {
-                        try
-                            {
-                            ManagedChannel managedChannel = (ManagedChannel) m_channel;
-                            managedChannel.shutdownNow();
-                            managedChannel.awaitTermination(1, TimeUnit.MINUTES);
-                            }
-                        catch (InterruptedException e)
-                            {
-                            Logger.err(e);
-                            }
+                        shutdownChannel(m_channel);
+                        }
+                    catch (InterruptedException e)
+                        {
+                        Logger.err(e);
                         }
                     SimpleDaemonPoolExecutor executor = getExecutor();
                     executor.stop();
@@ -310,6 +317,74 @@ public abstract class GrpcRemoteService<D extends RemoteGrpcServiceDependencies>
                 {
                 f_lock.unlock();
                 }
+            }
+        }
+
+    /**
+     * Release a channel and executor acquired by a start that did not finish.
+     *
+     * @param channel   the channel acquired during startup, if any
+     * @param executor  the executor acquired during startup, if any
+     * @param e         the startup failure
+     */
+    private static void releaseFailedStart(Channel channel, SimpleDaemonPoolExecutor executor, Throwable e)
+        {
+        boolean fInterrupted = Thread.currentThread().isInterrupted() || e instanceof InterruptedException;
+        try
+            {
+            try
+                {
+                shutdownChannel(channel);
+                }
+            catch (Throwable cleanup)
+                {
+                fInterrupted |= cleanup instanceof InterruptedException;
+                if (cleanup != e)
+                    {
+                    e.addSuppressed(cleanup);
+                    }
+                }
+
+            if (executor != null)
+                {
+                try
+                    {
+                    executor.stop();
+                    }
+                catch (Throwable cleanup)
+                    {
+                    fInterrupted |= cleanup instanceof InterruptedException;
+                    if (cleanup != e)
+                        {
+                        e.addSuppressed(cleanup);
+                        }
+                    }
+                }
+            }
+        finally
+            {
+            if (fInterrupted)
+                {
+                Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+    /**
+     * Shut down the specified channel when it is a {@link ManagedChannel}.
+     *
+     * @param channel  the channel to shut down
+     *
+     * @throws InterruptedException if interrupted while waiting for termination
+     */
+    private static void shutdownChannel(Channel channel)
+            throws InterruptedException
+        {
+        if (channel instanceof ManagedChannel)
+            {
+            ManagedChannel managedChannel = (ManagedChannel) channel;
+            managedChannel.shutdownNow();
+            managedChannel.awaitTermination(1, TimeUnit.MINUTES);
             }
         }
 
