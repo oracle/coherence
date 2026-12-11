@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -482,7 +482,8 @@ public interface PofReader
     public default ZonedDateTime readZonedDateTime(int iProp)
             throws IOException
         {
-        return readOffsetDateTime(iProp).toZonedDateTime();
+        OffsetDateTime value = readOffsetDateTime(iProp);
+        return value == null ? null : value.toZonedDateTime();
         }
 
     /**
@@ -695,6 +696,807 @@ public interface PofReader
     */
     public <K, V, M extends Map<K, V>> M readMap(int iProp, M map)
             throws IOException;
+
+    // ----- application defaults -------------------------------------------
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default boolean readBoolean(int iProp, boolean defaultValue) throws IOException
+        {
+        return readBoolean(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default byte readByte(int iProp, byte defaultValue) throws IOException
+        {
+        return readByte(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default char readChar(int iProp, char defaultValue) throws IOException
+        {
+        return readChar(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default short readShort(int iProp, short defaultValue) throws IOException
+        {
+        return readShort(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default int readInt(int iProp, int defaultValue) throws IOException
+        {
+        return readInt(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default long readLong(int iProp, long defaultValue) throws IOException
+        {
+        return readLong(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default float readFloat(int iProp, float defaultValue) throws IOException
+        {
+        return readFloat(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned by a versioned reader when the property was
+     * introduced after the data version. An ordinary reader retains its
+     * normal primitive decoding, including zero and false values.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default double readDouble(int iProp, double defaultValue) throws IOException
+        {
+        return readDouble(iProp);
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default boolean[] readBooleanArray(int iProp, boolean[] defaultValue) throws IOException
+        {
+        boolean[] value = readBooleanArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default byte[] readByteArray(int iProp, byte[] defaultValue) throws IOException
+        {
+        byte[] value = readByteArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default char[] readCharArray(int iProp, char[] defaultValue) throws IOException
+        {
+        char[] value = readCharArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default short[] readShortArray(int iProp, short[] defaultValue) throws IOException
+        {
+        short[] value = readShortArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default int[] readIntArray(int iProp, int[] defaultValue) throws IOException
+        {
+        int[] value = readIntArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default long[] readLongArrayOrDefault(int iProp, long[] defaultValue) throws IOException
+        {
+        long[] value = readLongArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default float[] readFloatArray(int iProp, float[] defaultValue) throws IOException
+        {
+        float[] value = readFloatArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default double[] readDoubleArray(int iProp, double[] defaultValue) throws IOException
+        {
+        double[] value = readDoubleArray(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default BigInteger readBigInteger(int iProp, BigInteger defaultValue) throws IOException
+        {
+        BigInteger value = readBigInteger(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawQuad readRawQuad(int iProp, RawQuad defaultValue) throws IOException
+        {
+        RawQuad value = readRawQuad(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default BigDecimal readBigDecimal(int iProp, BigDecimal defaultValue) throws IOException
+        {
+        BigDecimal value = readBigDecimal(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default Binary readBinary(int iProp, Binary defaultValue) throws IOException
+        {
+        Binary value = readBinary(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default String readString(int iProp, String defaultValue) throws IOException
+        {
+        String value = readString(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default Date readDate(int iProp, Date defaultValue) throws IOException
+        {
+        Date value = readDate(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default LocalDate readLocalDate(int iProp, LocalDate defaultValue) throws IOException
+        {
+        LocalDate value = readLocalDate(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default LocalDateTime readLocalDateTime(int iProp, LocalDateTime defaultValue) throws IOException
+        {
+        LocalDateTime value = readLocalDateTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default LocalTime readLocalTime(int iProp, LocalTime defaultValue) throws IOException
+        {
+        LocalTime value = readLocalTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default OffsetDateTime readOffsetDateTime(int iProp, OffsetDateTime defaultValue) throws IOException
+        {
+        OffsetDateTime value = readOffsetDateTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default OffsetTime readOffsetTime(int iProp, OffsetTime defaultValue) throws IOException
+        {
+        OffsetTime value = readOffsetTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawDate readRawDate(int iProp, RawDate defaultValue) throws IOException
+        {
+        RawDate value = readRawDate(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawTime readRawTime(int iProp, RawTime defaultValue) throws IOException
+        {
+        RawTime value = readRawTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawDateTime readRawDateTime(int iProp, RawDateTime defaultValue) throws IOException
+        {
+        RawDateTime value = readRawDateTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawYearMonthInterval readRawYearMonthInterval(int iProp, RawYearMonthInterval defaultValue) throws IOException
+        {
+        RawYearMonthInterval value = readRawYearMonthInterval(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawTimeInterval readRawTimeInterval(int iProp, RawTimeInterval defaultValue) throws IOException
+        {
+        RawTimeInterval value = readRawTimeInterval(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a property with an application-supplied fallback.
+     * <p>
+     * The fallback is returned when the decoded value is null, including
+     * when the property is absent or excluded by a versioned reader.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     *
+     * @return the decoded value or the fallback as described above
+     *
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default RawDayTimeInterval readRawDayTimeInterval(int iProp, RawDayTimeInterval defaultValue) throws IOException
+        {
+        RawDayTimeInterval value = readRawDayTimeInterval(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read an object, returning the fallback when the result is null.
+     *
+     * @param <T>           the value type
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     * @return the decoded value, or the fallback for an absent or null value
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default <T> T readObject(int iProp, T defaultValue) throws IOException
+        {
+        T value = readObject(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read a zoned date-time with a fallback for an absent or null value.
+     *
+     * @param iProp         the property index
+     * @param defaultValue  the fallback value
+     * @return the decoded value or the fallback
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default ZonedDateTime readZonedDateTime(int iProp, ZonedDateTime defaultValue) throws IOException
+        {
+        ZonedDateTime value = readZonedDateTime(iProp);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read values into the supplied template with a separate fallback.
+     * A versioned reader returns the fallback without modifying the template
+     * when the property was introduced after the data version. Otherwise the
+     * existing template read is used, with a fallback for a null result.
+     *
+     * @param iProp         the property index
+     * @param ao            the existing read method's template or factory
+     * @param defaultValue  the fallback value
+     * @return the decoded values or the fallback
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    @Deprecated
+    default Object[] readObjectArray(int iProp, Object[] ao, Object[] defaultValue) throws IOException
+        {
+        Object[] value = readObjectArray(iProp, ao);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read values into the supplied template with a separate fallback.
+     * A versioned reader returns the fallback without modifying the template
+     * when the property was introduced after the data version. Otherwise the
+     * existing template read is used, with a fallback for a null result.
+     *
+     * @param iProp         the property index
+     * @param supplier      the existing read method's template or factory
+     * @param defaultValue  the fallback value
+     * @return the decoded values or the fallback
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default <T> T[] readArray(int iProp, IntFunction<T[]> supplier, T[] defaultValue) throws IOException
+        {
+        T[] value = readArray(iProp, supplier);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read values into the supplied template. Return the fallback for an
+     * absent or null property, including a property excluded by version.
+     * An encoded empty container uses the supplied template, or returns an
+     * empty container when the template is null.
+     *
+     * @implSpec Readers whose two-argument read returns the template for a
+     *           null or absent property must override this method to distinguish
+     *           those cases from an encoded empty container.
+     *
+     * @param iProp         the property index
+     * @param array         the existing read method's template or factory
+     * @param defaultValue  the fallback value
+     * @return the decoded values or the fallback
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default <T> LongArray<T> readLongArray(int iProp, LongArray<T> array, LongArray<T> defaultValue) throws IOException
+        {
+        LongArray<T> value = readLongArray(iProp, array);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read values into the supplied template. Return the fallback for an
+     * absent or null property, including a property excluded by version.
+     * An encoded empty collection uses the supplied template. When the template
+     * is null, the reader chooses the collection implementation.
+     *
+     * @implSpec Readers whose two-argument read returns the template for a
+     *           null or absent property must override this method to distinguish
+     *           those cases from an encoded empty container.
+     *
+     * @param iProp         the property index
+     * @param coll          the existing read method's template or factory
+     * @param defaultValue  the fallback value
+     * @return the decoded values or the fallback
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default <T> Collection<T> readCollection(int iProp, Collection<T> coll, Collection<T> defaultValue) throws IOException
+        {
+        Collection<T> value = readCollection(iProp, coll);
+        return value == null ? defaultValue : value;
+        }
+
+    /**
+     * Read values into the supplied template. Return the fallback for an
+     * absent or null property, including a property excluded by version.
+     * An encoded empty map uses the supplied template. When the template
+     * is null, the reader chooses the map implementation.
+     *
+     * @implSpec Readers whose two-argument read returns the template for a
+     *           null or absent property must override this method to distinguish
+     *           those cases from an encoded empty container.
+     *
+     * @param iProp         the property index
+     * @param map           the existing read method's template or factory
+     * @param defaultValue  the fallback value
+     * @return the decoded values or the fallback
+     * @throws IOException if an I/O error occurs
+     * @since 26.10
+     */
+    default <K, V> Map<K, V> readMap(int iProp, Map<K, V> map, Map<K, V> defaultValue) throws IOException
+        {
+        Map<K, V> value = readMap(iProp, map);
+        return value == null ? defaultValue : value;
+        }
 
     // ----- POF user type support ------------------------------------------
 

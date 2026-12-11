@@ -22,12 +22,13 @@ import com.tangosol.io.pof.schema.annotation.PortableType;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.Project;
 
+import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.FileCollection;
 
 import org.gradle.api.logging.Logger;
 
-import org.gradle.api.plugins.JavaPlugin;
+import org.gradle.api.tasks.Classpath;
 
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.SetProperty;
@@ -38,7 +39,6 @@ import org.gradle.api.tasks.Optional;
 import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.TaskAction;
 
-import org.gradle.api.tasks.compile.JavaCompile;
 
 import javax.inject.Inject;
 
@@ -140,6 +140,18 @@ abstract class PortableTypesTask
      **/
     @InputFiles
     public abstract DirectoryProperty getClassesDirectory();
+
+    /**
+     * Java compilation units available for ambiguous constructor line tables.
+     */
+    @InputFiles
+    public abstract ConfigurableFileCollection getJavaSources();
+
+    /**
+     * Classpath of the compilation that produced the input classes.
+     */
+    @Classpath
+    public abstract ConfigurableFileCollection getCompileClasspath();
 
     /**
      * Sets the task's output directory.
@@ -333,7 +345,8 @@ abstract class PortableTypesTask
             try
                 {
                 logger.warn("Running PortableTypeGenerator for classes in " + outputDirectory.getCanonicalPath());
-                PortableTypeGenerator.instrumentClasses(outputDirectory, schema, fDebug, new GradleLogger(logger));
+                PortableTypeGenerator.instrumentClasses(outputDirectory, schema, fDebug, new GradleLogger(logger),
+                        listDeps, new ArrayList<>(getJavaSources().getFiles()));
                 }
             catch (IOException e)
                 {
@@ -393,8 +406,7 @@ abstract class PortableTypesTask
         {
         final List<File>    listArtifacts = new ArrayList<>();
 
-        final JavaCompile javaCompileTask = (JavaCompile) getProject().getTasks().findByName(JavaPlugin.COMPILE_JAVA_TASK_NAME);
-        final Set<File> dependencies = javaCompileTask.getClasspath().getFiles();
+        final Set<File> dependencies = getCompileClasspath().getFiles();
 
         for (File file : dependencies)
             {
