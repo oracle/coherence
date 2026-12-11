@@ -478,6 +478,10 @@
                 <moduleInfo>
                   <name>${module.name}</name>
                   <open>true</open>
+                  <requires>
+                    static java.compiler;
+                    static jdk.compiler;
+                  </requires>
                   <exports>
                     !*.internal;
                     !com.oracle.coherence.common.internal*;

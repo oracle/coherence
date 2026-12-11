@@ -48,6 +48,13 @@
       <optional>true</optional>
     </dependency>
 
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm-analysis</artifactId>
+      <scope>provided</scope>
+      <optional>true</optional>
+    </dependency>
+
     <!-- bdb -->
     <dependency>
       <groupId>com.sleepycat</groupId>
@@ -254,6 +261,10 @@
                 <moduleInfo>
                   <name>${module.name}</name>
                   <open>true</open>
+                  <requires>
+                    static java.compiler;
+                    static jdk.compiler;
+                  </requires>
                   <exports>
                     com.tangosol.coherence.transaction.internal to com.oracle.coherence.transaction.core;
                     com.tangosol.coherence.transaction.internal.* to com.oracle.coherence.transaction.core;

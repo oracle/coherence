@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -66,9 +66,7 @@ public class PortableTypeLoader
             }
         try
             {
-            if (className.startsWith("data.evolvable.")
-                    && !className.equals("data.evolvable.Color")
-                    && schema.findTypeByJavaName(className) != null)
+            if (willInstrument(className))
                 {
                 String sClassPathName = className.replace('.', '/') + ".class";
 
@@ -76,7 +74,7 @@ public class PortableTypeLoader
 
                 PortableTypeGenerator gen = new PortableTypeGenerator(schema, in, true, new PortableTypeGenerator.ConsoleLogger());
 
-                gen.instrumentClass();
+                gen.instrumentClass(this::willInstrument);
 
                 byte[]   clsBytes = gen.getClassBytes();
                 Class<?> clazz    = defineClass(className, clsBytes, 0, clsBytes.length);
@@ -92,5 +90,12 @@ public class PortableTypeLoader
             }
 
         return super.loadClass(className);
+        }
+
+    private boolean willInstrument(String className)
+        {
+        return className.startsWith("data.evolvable.")
+               && !className.equals("data.evolvable.Color")
+               && schema.findTypeByJavaName(className) != null;
         }
     }

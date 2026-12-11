@@ -46,6 +46,8 @@ public abstract class AbstractPortableTypesTaskRegistrationAction implements Act
     @Override
     public void execute(PortableTypesTask portableTypesTask)
         {
+        portableTypesTask.getCompileClasspath().from(javaCompileTask.getClasspath());
+        portableTypesTask.getJavaSources().from(javaCompileTask.getSource());
         portableTypesTask.getClassesDirectory().set(javaCompileTask.getDestinationDirectory());
         portableTypesTask.getOutputDirectory().set(javaCompileTask.getDestinationDirectory());
         applyInitialConfig(project, portableTypesTask);

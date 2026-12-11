@@ -2634,9 +2634,19 @@ public class PofBufferReader
     public LongArray readLongArray(int iProp, LongArray array)
             throws IOException
         {
-        // do not default to null, since the caller is passing in a mutable
-        // LongArray
+        return readLongArray(iProp, array, array, false);
+        }
 
+    @Override
+    public <T> LongArray<T> readLongArray(int iProp, LongArray<T> array, LongArray<T> defaultValue)
+            throws IOException
+        {
+        return readLongArray(iProp, array, defaultValue, true);
+        }
+
+    private <T> LongArray<T> readLongArray(int iProp, LongArray<T> array, LongArray<T> defaultValue, boolean fCreateEmpty)
+            throws IOException
+        {
         if (advanceTo(iProp))
             {
             ReadBuffer.BufferInput in = m_in;
@@ -2646,7 +2656,7 @@ public class PofBufferReader
                 case T_IDENTITY:
                     {
                     int nId = in.readPackedInt();
-                    array = readLongArray(iProp, array);
+                    array = readLongArray(iProp, array, defaultValue, fCreateEmpty);
                     registerIdentity(nId, array);
                     }
                     break;
@@ -2663,19 +2673,26 @@ public class PofBufferReader
                         int i = 0;
                         for (Iterator iter = ((Collection) o).iterator(); iter.hasNext(); )
                             {
-                            array.set(++i, iter.next());
+                            array.set(++i, (T) iter.next());
                             }
                         }
                     else
                         {
-                        array = (LongArray) o;
+                        array = (LongArray<T>) o;
                         }
                     }
                     break;
 
                 case V_REFERENCE_NULL:
+                    array = defaultValue;
+                    break;
+
                 case V_STRING_ZERO_LENGTH:
                 case V_COLLECTION_EMPTY:
+                    if (array == null && fCreateEmpty)
+                        {
+                        array = new SparseArray<>();
+                        }
                     break;
 
                 case T_COLLECTION:
@@ -2689,7 +2706,7 @@ public class PofBufferReader
                     int co = validateElementCount("collection", Object[].class, in.readPackedInt());
                     for (int i = 0; i < co; ++i)
                         {
-                        array.set(i, readAsObject(in.readPackedInt()));
+                        array.set(i, (T) readAsObject(in.readPackedInt()));
                         }
                     }
                     break;
@@ -2706,7 +2723,7 @@ public class PofBufferReader
                     int co           = validateElementCount("collection", Object[].class, in.readPackedInt());
                     for (int i = 0; i < co; ++i)
                         {
-                        array.set(i, readAsUniformObject(nElementType));
+                        array.set(i, (T) readAsUniformObject(nElementType));
                         }
                     }
                     break;
@@ -2728,7 +2745,7 @@ public class PofBufferReader
                             break;
                             }
                         validateSparseEntryCount("sparse", cRemaining);
-                        array.set(iElement, readAsObject(in.readPackedInt()));
+                        array.set(iElement, (T) readAsObject(in.readPackedInt()));
                         }
                     while (--cRemaining >= 0);
                     }
@@ -2752,7 +2769,7 @@ public class PofBufferReader
                             break;
                             }
                         validateSparseEntryCount("sparse", cRemaining);
-                        array.set(iElement, readAsUniformObject(nElementType));
+                        array.set(iElement, (T) readAsUniformObject(nElementType));
                         }
                     while (--cRemaining >= 0);
                     }
@@ -2763,6 +2780,10 @@ public class PofBufferReader
                             + PofConstants.getTypeName(nType)
                                           + " to an array type");
                 }
+            }
+        else
+            {
+            array = defaultValue;
             }
         complete(iProp);
 
@@ -2775,9 +2796,19 @@ public class PofBufferReader
     public <T, C extends Collection<T>> C readCollection(int iProp, C coll)
             throws IOException
         {
-        // do not default to null, since the caller is passing in a mutable
-        // Collection
+        return readCollection(iProp, coll, coll, false);
+        }
 
+    @Override
+    public <T> Collection<T> readCollection(int iProp, Collection<T> coll, Collection<T> defaultValue)
+            throws IOException
+        {
+        return readCollection(iProp, coll, defaultValue, true);
+        }
+
+    private <T, C extends Collection<T>> C readCollection(int iProp, C coll, C defaultValue, boolean fCreateEmpty)
+            throws IOException
+        {
         if (advanceTo(iProp))
             {
             ReadBuffer.BufferInput in = m_in;
@@ -2787,7 +2818,7 @@ public class PofBufferReader
                 case T_IDENTITY:
                     {
                     int nId = in.readPackedInt();
-                    coll = readCollection(iProp, coll);
+                    coll = readCollection(iProp, coll, defaultValue, fCreateEmpty);
                     registerIdentity(nId, coll);
                     }
                     break;
@@ -2816,8 +2847,15 @@ public class PofBufferReader
                     break;
 
                 case V_REFERENCE_NULL:
+                    coll = defaultValue;
+                    break;
+
                 case V_STRING_ZERO_LENGTH:
                 case V_COLLECTION_EMPTY:
+                    if (coll == null && fCreateEmpty)
+                        {
+                        coll = (C) new ImmutableArrayList(OBJECT_ARRAY_EMPTY).getList();
+                        }
                     break;
 
                 case T_COLLECTION:
@@ -2912,6 +2950,10 @@ public class PofBufferReader
                                           + " to a Collection type");
                 }
             }
+        else
+            {
+            coll = defaultValue;
+            }
         complete(iProp);
 
         return coll;
@@ -2923,9 +2965,19 @@ public class PofBufferReader
     public <K, V, M extends Map<K, V>> M readMap(int iProp, M map)
             throws IOException
         {
-        // do not default to null, since the caller is passing in a mutable
-        // Map
+        return readMap(iProp, map, map, false);
+        }
 
+    @Override
+    public <K, V> Map<K, V> readMap(int iProp, Map<K, V> map, Map<K, V> defaultValue)
+            throws IOException
+        {
+        return readMap(iProp, map, defaultValue, true);
+        }
+
+    private <K, V, M extends Map<K, V>> M readMap(int iProp, M map, M defaultValue, boolean fCreateEmpty)
+            throws IOException
+        {
         if (advanceTo(iProp))
             {
             ReadBuffer.BufferInput in = m_in;
@@ -2935,7 +2987,7 @@ public class PofBufferReader
                 case T_IDENTITY:
                     {
                     int nId = in.readPackedInt();
-                    map = readMap(iProp, map);
+                    map = readMap(iProp, map, defaultValue, fCreateEmpty);
                     registerIdentity(nId, map);
                     }
                     break;
@@ -2945,8 +2997,15 @@ public class PofBufferReader
                     break;
 
                 case V_REFERENCE_NULL:
+                    map = defaultValue;
+                    break;
+
                 case V_STRING_ZERO_LENGTH:
                 case V_COLLECTION_EMPTY:
+                    if (map == null && fCreateEmpty)
+                        {
+                        map = (M) new HashMap<>();
+                        }
                     break;
 
                 case T_MAP:
@@ -3008,6 +3067,10 @@ public class PofBufferReader
                             + PofConstants.getTypeName(nType)
                                           + " to a Map type");
                 }
+            }
+        else
+            {
+            map = defaultValue;
             }
         complete(iProp);
 

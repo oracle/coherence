@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -141,7 +141,12 @@ public abstract class PortableTypeMojo
                     for (File dir : listInstrument)
                         {
                         log.info("Running PortableTypeGenerator for classes in " + dir.getCanonicalPath());
-                        PortableTypeGenerator.instrumentClasses(dir, schema, m_fDebug, log);
+                        List<File> classPath = new ArrayList<>(listInstrument);
+                        classPath.addAll(listDeps);
+                        List<String> sources = f_fTests && !dir.equals(aDirs[0])
+                                ? m_project.getTestCompileSourceRoots() : m_project.getCompileSourceRoots();
+                        PortableTypeGenerator.instrumentClasses(dir, schema, m_fDebug, log, classPath,
+                                sources.stream().map(File::new).toList());
                         }
                     }
                 }
