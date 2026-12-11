@@ -3391,13 +3391,35 @@ public abstract class AbstractSocketBus
             }
 
         /**
-         * Schedule an invocation against this channel on the SelectionService.
+         * Schedule a logical connection command on its current transport owner.
+         * A command queued behind an inbound handoff must follow the replacement
+         * before accessing connection state. Capture the epoch while locked so
+         * publication cannot leave a newly queued command on a retired owner.
          *
          * @param runnable  the runnable to invoke
          */
         protected void invoke(Runnable runnable)
             {
-            invoke(m_transportEpoch, runnable);
+            lock();
+            try
+                {
+                TransportEpoch epoch = m_transportEpoch;
+                invoke(epoch, () ->
+                    {
+                    if (m_transportEpoch == epoch)
+                        {
+                        runnable.run();
+                        }
+                    else
+                        {
+                        invoke(runnable);
+                        }
+                    });
+                }
+            finally
+                {
+                unlock();
+                }
             }
 
         /**
@@ -4912,6 +4934,14 @@ public abstract class AbstractSocketBus
                                     connOld.lock();
                                     try
                                         {
+                                        // a previous handoff may have moved this task's owner
+                                        if (connOld.m_channel != m_channelOwner)
+                                            {
+                                            m_channelOwner = connOld.m_channel;
+                                            connOld.invoke(this);
+                                            return;
+                                            }
+
                                         ConnectionState          stateCurrent = connOld.m_state;
                                         Connection.TransportEpoch epochCurrent = connOld.m_transportEpoch;
                                         boolean fOutboundEpoch = epochCurrent != null &&
@@ -5041,6 +5071,8 @@ public abstract class AbstractSocketBus
                                         connOld.unlock();
                                         }
                                     }
+
+                                private SocketChannel m_channelOwner = chanOld;
                                 };
                             if (!captureMigrationCollisionTaskForTesting(connOld, chanOld, taskMigration))
                                 {
@@ -5177,7 +5209,7 @@ public abstract class AbstractSocketBus
                                         final SocketChannel channelNew = getChannel();
                                         final SelectionService.Handler handlerNew = this;
 
-                                        connOld.invoke(
+                                        connOld.invoke(connOld.m_transportEpoch,
                                                 new Runnable()
                                                 {
                                                 @Override
