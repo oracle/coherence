@@ -222,6 +222,50 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
         }
 
     /**
+     * Exclude a copy retained after an unsuccessful safe delete during recovery.
+     *
+     * @param mgr    the manager of the retained copy
+     * @param sGUID  the persistent store identifier
+     *
+     * @return a diagnostic describing where to look for the retained copy
+     */
+    public static String recordFailedRecoveryDelete(com.oracle.coherence.persistence.PersistenceManager<?> mgr, String sGUID)
+        {
+        com.oracle.coherence.persistence.PersistenceManager<?> delegate = SafePersistenceWrappers.unwrap(mgr);
+        String sFailure = "Safe delete failed for persistent store " + sGUID;
+        if (delegate instanceof AbstractPersistenceManager)
+            {
+            AbstractPersistenceManager<?> manager = (AbstractPersistenceManager<?>) delegate;
+            manager.f_setRecoveryExcluded.add(sGUID);
+            File fileStore = new File(manager.getDataDirectory(), sGUID);
+            return fileStore.isDirectory()
+                    ? sFailure + "; store retained at " + fileStore.getAbsolutePath()
+                    : sFailure + "; check " + fileStore.getAbsolutePath() + " and the configured trash directory";
+            }
+        return sFailure + "; check the original location in " + mgr.getName() + " and the configured trash directory";
+        }
+
+    /**
+     * Check whether recovery excluded the specified copy after a failed safe delete.
+     *
+     * @param mgr    the manager of the copy
+     * @param sGUID  the persistent store identifier
+     *
+     * @return true if this copy should be skipped by recovery
+     */
+    public static boolean isRecoveryStoreExcluded(com.oracle.coherence.persistence.PersistenceManager<?> mgr, String sGUID)
+        {
+        com.oracle.coherence.persistence.PersistenceManager<?> delegate = SafePersistenceWrappers.unwrap(mgr);
+        return delegate instanceof AbstractPersistenceManager
+                && ((AbstractPersistenceManager<?>) delegate).f_setRecoveryExcluded.contains(sGUID);
+        }
+
+    /**
+     * Retained failed stores excluded from this manager's recovery and recovery cleanup.
+     */
+    private final Set<String> f_setRecoveryExcluded = new CopyOnWriteArraySet<>();
+
+    /**
      * {@inheritDoc}
      */
     @Override
@@ -1696,7 +1740,8 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
          */
         protected boolean delete(boolean fSafe)
             {
-            boolean fDeleted = false;
+            boolean fDeleted           = false;
+            boolean fPreserveLiveStore = false;
 
             lockWrite();
             try
@@ -1709,15 +1754,24 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                         File fileTrash = AbstractPersistenceManager.this.f_dirTrash;
                         if (fSafe && fileTrash != null)
                             {
-                            // create the trash directory
-                            fileTrash = ensureTrashDir();
-
-                            // move the data directory to the trash iff the meta.properties
-                            // file exists - a sign of birth
-                            File fileMeta = new File(f_dirStore, CachePersistenceHelper.META_FILENAME);
-                            if (fileMeta.exists())
+                            try
                                 {
-                                FileHelper.moveDir(f_dirStore, new File(fileTrash, f_sId));
+                                // create the trash directory
+                                fileTrash = ensureTrashDir();
+
+                                // move the data directory to the trash iff the meta.properties
+                                // file exists - a sign of birth
+                                File fileMeta = new File(f_dirStore, CachePersistenceHelper.META_FILENAME);
+                                if (fileMeta.exists())
+                                    {
+                                    FileHelper.moveDir(f_dirStore, new File(fileTrash, f_sId));
+                                    }
+                                }
+                            catch (Throwable e)
+                                {
+                                // the live directory is the only copy until the move completes
+                                fPreserveLiveStore = true;
+                                throw e;
                                 }
                             }
                         deleteInternal();
@@ -1731,13 +1785,23 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                         {
                         unlockStorage();
 
-                        // delete the lock file followed by the store
-                        fDeleted = fDeleted && f_fileLock.delete();
-                        try
+                        if (!fPreserveLiveStore)
                             {
-                            FileHelper.deleteDir(f_dirStore);
+                            // delete the lock file followed by the store
+                            fDeleted = fDeleted && f_fileLock.delete();
+                            try
+                                {
+                                FileHelper.deleteDir(f_dirStore);
+                                }
+                            catch (IOException e)
+                                {
+                                fDeleted = false;
+                                }
+                            if (f_dirStore.exists())
+                                {
+                                fDeleted = false;
+                                }
                             }
-                        catch (IOException ignore) {}
                         }
                     }
                 }
