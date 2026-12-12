@@ -22,7 +22,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
+import java.security.AlgorithmParameters;
 import java.security.KeyFactory;
+import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 
 import java.security.cert.Certificate;
@@ -177,13 +179,31 @@ public class PemReader
             try
                 {
                 EncryptedPrivateKeyInfo encryptedPrivateKeyInfo = new EncryptedPrivateKeyInfo(keyBytes);
-                SecretKeyFactory keyFactory = SecretKeyFactory.getInstance(encryptedPrivateKeyInfo.getAlgName());
+                AlgorithmParameters params = encryptedPrivateKeyInfo.getAlgParameters();
+                String              algorithm = encryptedPrivateKeyInfo.getAlgName();
+                Cipher              cipher;
+                SecretKeyFactory    keyFactory;
+
+                try
+                    {
+                    cipher     = Cipher.getInstance(algorithm);
+                    keyFactory = SecretKeyFactory.getInstance(algorithm);
+                    }
+                catch (NoSuchAlgorithmException e)
+                    {
+                    // JDK 17 SunJCE reports PBES2 and exposes the concrete PBE name in its parameters
+                    String pbe = "PBES2".equalsIgnoreCase(algorithm) && params != null ? params.toString() : null;
+                    if (pbe == null || !pbe.startsWith("PBEWith"))
+                        {
+                        throw e;
+                        }
+                    cipher     = Cipher.getInstance(pbe);
+                    keyFactory = SecretKeyFactory.getInstance(pbe);
+                    }
+
                 PBEKeySpec pbeKeySpec = new PBEKeySpec(acPassword);
-                SecretKey pbeKey = keyFactory.generateSecret(pbeKeySpec);
-
-                Cipher cipher = Cipher.getInstance(encryptedPrivateKeyInfo.getAlgName());
-                cipher.init(Cipher.DECRYPT_MODE, pbeKey, encryptedPrivateKeyInfo.getAlgParameters());
-
+                SecretKey  pbeKey     = keyFactory.generateSecret(pbeKeySpec);
+                cipher.init(Cipher.DECRYPT_MODE, pbeKey, params);
                 return encryptedPrivateKeyInfo.getKeySpec(cipher);
                 }
             catch (Exception e)

@@ -9,6 +9,7 @@ package com.tangosol.internal.net.ssl;
 import com.tangosol.net.PasswordProvider;
 import com.tangosol.net.ssl.URLPrivateKeyLoader;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -19,9 +20,10 @@ import java.security.Signature;
 import java.util.Base64;
 
 import javax.crypto.Cipher;
-import javax.crypto.EncryptedPrivateKeyInfo;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
+
+import org.ietf.jgss.Oid;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -82,17 +84,53 @@ public class MlDsaPrivateKeyLoaderTest
     public void shouldLoadEncryptedKey() throws Exception
         {
         // use the same PKCS#8 wrapping algorithm as the existing OpenSSL test fixtures
-        String           pbe      = "PBEWithSHA1AndDESede";
+        assertLoadsEncryptedKey("PBEWithSHA1AndDESede", "1.2.840.113549.1.12.1.3");
+        }
+
+    @Test
+    public void shouldLoadPbes2EncryptedKey() throws Exception
+        {
+        assertLoadsEncryptedKey("PBEWithHmacSHA256AndAES_256", "1.2.840.113549.1.5.13");
+        }
+
+    private void assertLoadsEncryptedKey(String pbe, String algorithmOid) throws Exception
+        {
         PasswordProvider password = () -> "test-password".toCharArray();
         Cipher           cipher   = Cipher.getInstance(pbe);
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeyFactory.getInstance(pbe)
                 .generateSecret(new PBEKeySpec(password.get())));
 
-        EncryptedPrivateKeyInfo info = new EncryptedPrivateKeyInfo(cipher.getParameters(),
-                cipher.doFinal(keyPair.getPrivate().getEncoded()));
-        URLPrivateKeyLoader loader = writePem("ENCRYPTED PRIVATE KEY", info.getEncoded());
+        // preserve the cipher's encoded parameters; re-encoding generic PBES2 can change its PRF on JDK 25
+        byte[] algorithmId = der(0x30, new Oid(algorithmOid).getDER(), cipher.getParameters().getEncoded());
+        byte[] ciphertext  = der(0x04, cipher.doFinal(keyPair.getPrivate().getEncoded()));
+        URLPrivateKeyLoader loader = writePem("ENCRYPTED PRIVATE KEY", der(0x30, algorithmId, ciphertext));
         assertCanSign(loader.load(password));
         assertThrows(SecurityException.class, () -> loader.load(() -> "incorrect".toCharArray()));
+        }
+
+    private static byte[] der(int tag, byte[]... fields)
+        {
+        ByteArrayOutputStream contents = new ByteArrayOutputStream();
+        for (byte[] field : fields)
+            {
+            contents.writeBytes(field);
+            }
+
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        encoded.write(tag);
+        int length = contents.size();
+        if (length >= 128)
+            {
+            int octets = (Integer.SIZE - Integer.numberOfLeadingZeros(length) + 7) / 8;
+            encoded.write(0x80 | octets);
+            for (int i = octets - 1; i > 0; i--)
+                {
+                encoded.write(length >>> (8 * i));
+                }
+            }
+        encoded.write(length);
+        encoded.writeBytes(contents.toByteArray());
+        return encoded.toByteArray();
         }
 
     private URLPrivateKeyLoader writePem(String label, byte[] der) throws Exception
