@@ -1,0 +1,218 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid;
+
+import com.oracle.coherence.persistence.FatalAccessException;
+import com.oracle.coherence.persistence.PersistentStore;
+import com.oracle.coherence.persistence.PersistentStoreInfo;
+
+import com.tangosol.coherence.component.net.Member;
+
+import com.tangosol.io.ReadBuffer;
+import com.tangosol.net.internal.PartitionRecoverInfo;
+import com.tangosol.net.partition.PartitionSet;
+
+import com.tangosol.persistence.bdb.BerkeleyDBManager;
+
+import com.tangosol.util.Binary;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.ArgumentCaptor;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+public class PartitionedServiceRecoveryTest
+    {
+    @Rule
+    public final TemporaryFolder m_folder = new TemporaryFolder();
+
+    @Before
+    public void setup() throws IOException
+        {
+        m_dirTrash = m_folder.newFolder("trash");
+        m_active = new BerkeleyDBManager(m_folder.newFolder("active"), m_dirTrash, "active");
+        m_backup = new BerkeleyDBManager(m_folder.newFolder("backup"), m_dirTrash, "backup");
+
+        m_control = spy(new PartitionedService.PersistenceControl()
+            {
+            @Override
+            public void onInit()
+                {
+                // The recovery handlers do not need a running service.
+                }
+            });
+        m_control.setActiveManager(m_active);
+        m_control.setBackupManager(m_backup);
+
+        m_service = mock(PartitionedService.class);
+        when(m_service.getPersistenceManager()).thenReturn(m_active);
+        when(m_service.getPersistenceControl()).thenReturn(m_control);
+        when(m_service.getPartitionCount()).thenReturn(PARTITION_COUNT);
+        when(m_service.collectOwnedPartitions(true)).thenReturn(new PartitionSet(PARTITION_COUNT));
+        when(m_service.instantiatePartitionSet(false)).thenAnswer(invocation -> new PartitionSet(PARTITION_COUNT));
+        when(m_service.isSnapshotManager(m_active)).thenCallRealMethod();
+        when(m_service.isSnapshotManager(m_backup)).thenCallRealMethod();
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn(1);
+        when(m_service.getThisMember()).thenReturn(member);
+        }
+
+    @After
+    public void teardown()
+        {
+        if (m_active != null)
+            {
+            m_active.release();
+            }
+        if (m_backup != null)
+            {
+            m_backup.release();
+            }
+        }
+
+    @Test
+    public void shouldOfferBackupWhenFatalOpenCannotMoveActiveStore() throws IOException
+        {
+        createStore(m_active, FAILED_STORE);
+        createStore(m_backup, ALTERNATE_STORE);
+        occupyTrash();
+
+        FatalAccessException failure = new FatalAccessException("failed to validate active store");
+        doCallRealMethod().when(m_service).onStoreOpenFailed(m_active, PARTITION, FAILED_STORE, failure);
+        m_service.onStoreOpenFailed(m_active, PARTITION, FAILED_STORE, failure);
+
+        assertStoreRetained(m_active);
+        assertEquals(ALTERNATE_STORE, advertisedStore());
+        }
+
+    @Test
+    public void shouldOfferAnotherBackupWhenFailedRecoveryCannotMoveBackupStore() throws IOException
+        {
+        createStore(m_backup, FAILED_STORE);
+        createStore(m_backup, ALTERNATE_STORE);
+        occupyTrash();
+
+        doCallRealMethod().when(m_service).onRecoverFailed(m_backup, FAILED_STORE, true);
+        m_service.onRecoverFailed(m_backup, FAILED_STORE, true);
+
+        assertStoreRetained(m_backup);
+        assertEquals(ALTERNATE_STORE, advertisedStore());
+        }
+
+    @Test
+    public void shouldOpenViableBackupWithSameGuidAsRetainedActiveStore() throws IOException
+        {
+        createStore(m_active, FAILED_STORE);
+        createStore(m_backup, FAILED_STORE);
+        occupyTrash();
+
+        doCallRealMethod().when(m_service).onRecoverFailed(m_active, FAILED_STORE, true);
+        m_service.onRecoverFailed(m_active, FAILED_STORE, true);
+
+        assertStoreRetained(m_active);
+        assertEquals(FAILED_STORE, advertisedStore());
+
+        PartitionedService.PartitionRecoverRequest request = mock(PartitionedService.PartitionRecoverRequest.class);
+        PartitionRecoverInfo info = mock(PartitionRecoverInfo.class);
+        when(info.getManager()).thenReturn(m_active);
+        when(info.getRequest()).thenReturn(request);
+
+        PartitionedService.PartitionRecoverRequest.RecoverJob job =
+                mock(PartitionedService.PartitionRecoverRequest.RecoverJob.class);
+        when(job.getListGUID()).thenReturn(java.util.Collections.singletonList(FAILED_STORE));
+        when(job.getRecoverInfo()).thenReturn(info);
+
+        PersistentStore<ReadBuffer> backup = m_backup.open(FAILED_STORE, null);
+        doReturn(backup).when(m_control).openStoreForRead(m_backup, FAILED_STORE);
+        doReturn(mock(PersistentStore.class)).when(m_control).openStoreForRead(m_active, FAILED_STORE);
+        doCallRealMethod().when(m_service).onPartitionRecoverJob(job);
+        m_service.onPartitionRecoverJob(job);
+
+        verify(m_control).openStoreForRead(m_backup, FAILED_STORE);
+        verify(m_control, never()).openStoreForRead(m_active, FAILED_STORE);
+        }
+
+    private static void createStore(BerkeleyDBManager manager, String sGUID)
+        {
+        PersistentStore<ReadBuffer> store = manager.open(sGUID, null);
+        store.ensureExtent(1);
+        store.store(1, KEY, VALUE, null);
+        manager.close(sGUID);
+        }
+
+    private void occupyTrash() throws IOException
+        {
+        File dirOccupied = new File(m_dirTrash, FAILED_STORE);
+        assertTrue(dirOccupied.mkdir());
+        Files.createFile(new File(dirOccupied, "occupied").toPath());
+        }
+
+    private void assertStoreRetained(BerkeleyDBManager manager)
+        {
+        File dirStore = new File(manager.getDataDirectory(), FAILED_STORE);
+        assertTrue(dirStore.isDirectory());
+        PersistentStore<ReadBuffer> store = manager.open(FAILED_STORE, null);
+        try
+            {
+            assertEquals(VALUE, store.load(1, KEY));
+            }
+        finally
+            {
+            manager.close(FAILED_STORE);
+            }
+        }
+
+    private String advertisedStore()
+        {
+        PartitionedService.OwnershipRequest request = mock(PartitionedService.OwnershipRequest.class);
+        PartitionedService.OwnershipResponse response = mock(PartitionedService.OwnershipResponse.class);
+        PartitionSet parts = new PartitionSet(PARTITION_COUNT);
+        parts.add(PARTITION);
+        when(request.getRecoveryPartitions()).thenReturn(parts);
+        when(m_service.instantiateMessage("OwnershipResponse")).thenReturn(response);
+        doCallRealMethod().when(m_service).onFinalizeRestorePrimary(request, null);
+
+        m_service.onFinalizeRestorePrimary(request, null);
+
+        ArgumentCaptor<PersistentStoreInfo[]> stores = ArgumentCaptor.forClass(PersistentStoreInfo[].class);
+        verify(response).setStoreInfos(stores.capture());
+        assertEquals(1, stores.getValue().length);
+        return stores.getValue()[0].getId();
+        }
+
+    private static final int PARTITION_COUNT = 17;
+    private static final int PARTITION = 3;
+
+    // These stores share a partition and version but have distinct GUIDs.
+    private static final String FAILED_STORE = "3-2-1-1";
+    private static final String ALTERNATE_STORE = "3-2-1-2";
+
+    private static final Binary KEY = new Binary(new byte[] {1});
+    private static final Binary VALUE = new Binary(new byte[] {2});
+
+    private File m_dirTrash;
+    private BerkeleyDBManager m_active;
+    private BerkeleyDBManager m_backup;
+    private PartitionedService.PersistenceControl m_control;
+    private PartitionedService m_service;
+    }

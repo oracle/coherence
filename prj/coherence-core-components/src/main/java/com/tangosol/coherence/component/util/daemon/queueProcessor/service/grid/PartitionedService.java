@@ -74,6 +74,7 @@ import com.tangosol.net.partition.PartitionStatistics;
 import com.tangosol.net.partition.SimpleAssignmentStrategy;
 import com.tangosol.net.partition.VersionedOwnership;
 import com.tangosol.persistence.AbstractPersistenceEnvironment;
+import com.tangosol.persistence.AbstractPersistenceManager;
 import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.persistence.GUIDHelper;
 import com.tangosol.persistence.PersistenceManagerMBean;
@@ -98,6 +99,7 @@ import com.tangosol.util.NullImplementation;
 import com.tangosol.util.PrimitiveSparseArray;
 import com.tangosol.util.SparseArray;
 import com.tangosol.util.ThreadGateLite;
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -107,6 +109,7 @@ import java.util.ConcurrentModificationException;
 import java.util.EventListener;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
@@ -4426,7 +4429,8 @@ public abstract class PartitionedService
      */
     public boolean isSnapshotManager(com.oracle.coherence.persistence.PersistenceManager mgrRecover)
         {
-        return mgrRecover != getPersistenceManager();
+        return mgrRecover != getPersistenceManager()
+                && mgrRecover != getPersistenceControl().getBackupManager();
         }
     
     // Accessor for the property "StorePartitionTraceEvents"
@@ -5660,10 +5664,10 @@ public abstract class PartitionedService
             if (mgr != null)
                 {
                 PartitionSet          partsGlobal  = com.tangosol.persistence.CachePersistenceHelper.getGlobalPartitions(this);
-                PersistentStoreInfo[] aStoreInfo   = mgr.listStoreInfo();
+                PersistentStoreInfo[] aStoreInfo   = ctrl.listRecoveryStores(mgr);
                 
                 // if backups are persisted, add those, but only if there is no primary persisted
-                PersistentStoreInfo[] aBackupStoreInfoAll = backupMgr != null ? backupMgr.listStoreInfo() : null;
+                PersistentStoreInfo[] aBackupStoreInfoAll = backupMgr != null ? ctrl.listRecoveryStores(backupMgr) : null;
                 PersistentStoreInfo[] aBackupStoreInfo    = null;
                 
                 if (aBackupStoreInfoAll != null)
@@ -6738,8 +6742,9 @@ public abstract class PartitionedService
         // import com.tangosol.net.partition.VersionedOwnership;
         // import com.tangosol.persistence.GUIDHelper;
         
+        PersistenceControl ctrl      = getPersistenceControl();
         PersistenceManager mgrActive = getPersistenceManager();
-        PersistenceManager mgrBackup = getPersistenceControl().getBackupManager();
+        PersistenceManager mgrBackup = ctrl.getBackupManager();
         PersistenceManager mgrEvents = getPersistenceEventsManager();
         boolean            fPrimary  = msg.isPrimary();
         
@@ -6750,7 +6755,7 @@ public abstract class PartitionedService
             {
             // attempt to remove old versions of the specified partitions
             ServiceMemberSet      setMembers = getServiceMemberSet();
-            PersistentStoreInfo[] aInfos     = mgrActive.listStoreInfo();
+            PersistentStoreInfo[] aInfos     = ctrl.listRecoveryStores(mgrActive);
             for (int i = 0, c = aInfos == null ? 0 : aInfos.length; i < c; ++i)
                 {
                 String sGUID = aInfos[i].getId();
@@ -6804,7 +6809,7 @@ public abstract class PartitionedService
         
             if (!msg.isPrimary() && mgrBackup != null)
                 {
-                PersistentStoreInfo[] aBackupInfos = mgrBackup.listStoreInfo();
+                PersistentStoreInfo[] aBackupInfos = ctrl.listRecoveryStores(mgrBackup);
                 for (int i = 0, c = aBackupInfos == null ? 0 : aBackupInfos.length; i < c; ++i)
                     {
                     String sGUID = aBackupInfos[i].getId();
@@ -6903,7 +6908,7 @@ public abstract class PartitionedService
                 ? null
                 : ctrl.getBackupManager();  // the backup manager
             PersistentStoreInfo[] aBackupStores
-                    = backupMgr == null ? null : backupMgr.listStoreInfo();
+                    = backupMgr == null ? null : ctrl.listRecoveryStores(backupMgr);
             PersistentStoreInfo[] aPrimaryStores   = null;
             MemberSet             ownershipMembers = getOwnershipMemberSet();
 
@@ -6917,7 +6922,7 @@ public abstract class PartitionedService
                         {
                         mgrRecover.close(sGUID);
                         }
-                    else
+                    else if (!ctrl.isRecoveryStoreExcluded(mgrRecover, sGUID))
                         {
                         mgrRecover.delete(sGUID, false);
                         }
@@ -6928,7 +6933,7 @@ public abstract class PartitionedService
             if (aBackupStores != null)
                 {
                 Arrays.sort(aBackupStores, PersistentStoreInfo::compareTo);
-                aPrimaryStores = mgrRecover.listStoreInfo();
+                aPrimaryStores = ctrl.listRecoveryStores(mgrRecover);
                 Arrays.sort(aPrimaryStores, PersistentStoreInfo::compareTo);
                 }
             
@@ -6956,11 +6961,18 @@ public abstract class PartitionedService
                                   Arrays.stream(aBackupStores).anyMatch(s -> sGUID.equals(s.getId())) &&
                                   !Arrays.stream(aPrimaryStores).anyMatch(s -> sGUID.equals(s.getId()));
 
+                PersistenceManager mgrSource = fBackup ? backupMgr : mgrRecover;
+                if (!fSnapshot && ctrl.isRecoveryStoreExcluded(mgrSource, sGUID))
+                    {
+                    partsFail.add(iPart);
+                    continue;
+                    }
+
                 try
                     {
                     mapStoresFrom.put(Integer.valueOf(iPart),
                                        new Object[] {
-                                          ctrl.openStoreForRead(fBackup ? backupMgr : mgrRecover, sGUID),
+                                          ctrl.openStoreForRead(mgrSource, sGUID),
                                           Boolean.valueOf(fBackup)});
 
                     if ((i & 0xF) == 0xF)
@@ -6972,7 +6984,7 @@ public abstract class PartitionedService
                 catch (PersistenceException e)
                     {
                     partsFail.add(iPart);
-                    onStoreOpenFailed(mgrRecover, iPart, sGUID, e);
+                    onStoreOpenFailed(mgrSource, iPart, sGUID, e);
                     }
                 }
             }
@@ -7073,10 +7085,41 @@ public abstract class PartitionedService
                 }
             else if (fDelete)
                 {
-                mgrRecover.delete(sGUID, true);
+                String sFailure = moveFailedStoreToTrash(mgrRecover, sGUID);
+                if (sFailure != null)
+                    {
+                    _trace(sFailure, 2);
+                    }
                 }
             }
         // else some other member should attempt recovery using storeFrom
+        }
+
+    /**
+     * Move a failed recovery store to trash, or exclude the retained copy from recovery.
+     *
+     * @param mgr    the manager that owns the failed store
+     * @param sGUID  the failed store identifier
+     *
+     * @return a diagnostic if safe deletion failed, or null on success
+     */
+    private String moveFailedStoreToTrash(PersistenceManager mgr, String sGUID)
+        {
+        if (mgr.delete(sGUID, true))
+            {
+            return null;
+            }
+
+        getPersistenceControl().excludeRecoveryStore(mgr, sGUID);
+        String sMessage = "Safe delete failed for persistent store " + sGUID;
+        if (SafePersistenceWrappers.unwrap(mgr) instanceof AbstractPersistenceManager manager)
+            {
+            File fileStore = new File(manager.getDataDirectory(), sGUID);
+            return fileStore.isDirectory()
+                    ? sMessage + "; store retained at \"" + fileStore.getAbsolutePath() + '"'
+                    : sMessage + "; check \"" + fileStore.getAbsolutePath() + "\" and the configured trash directory";
+            }
+        return sMessage + "; check the original location in " + mgr.getName() + " and the configured trash directory";
         }
     
     // Declared at the super level
@@ -7256,9 +7299,10 @@ public abstract class PartitionedService
                 else
                     {
                     // COH-9914: move to trash instead of deleting
-                    mgrRecover.delete(sGUID, true);
-        
-                    sMsg += "; reinstate persistent store from trash once validation errors have been resolved";
+                    String sFailure = moveFailedStoreToTrash(mgrRecover, sGUID);
+                    sMsg += sFailure == null
+                            ? "; reinstate persistent store from trash once validation errors have been resolved"
+                            : "; " + sFailure;
                     }
                 }
             }
@@ -7971,7 +8015,8 @@ public abstract class PartitionedService
                 java.util.Map.Entry             entry      = (java.util.Map.Entry) iter.next();
                 Integer           IPartition = ((Integer) entry.getKey());
                 int               nPartition = IPartition.intValue();
-                PersistentStore   storeFrom  = (PersistentStore) ((Object[]) entry.getValue())[0];
+                Object[]          aoStores   = (Object[]) entry.getValue();
+                PersistentStore   storeFrom  = (PersistentStore) aoStores[0];
                 String            sGUID      = storeFrom.getId();
                 PartitionedService.PartitionControl ctrlPart   = getPartitionControl(nPartition);
         
@@ -8000,7 +8045,9 @@ public abstract class PartitionedService
                         {
                         // the exception must be from validation of storeFrom
                         partsFail.add(nPartition);
-                        onStoreOpenFailed(mgrRecover, nPartition, sGUID, e);
+                        PersistenceManager mgrSource = Boolean.TRUE.equals(aoStores[1])
+                                ? ctrlPersistence.getBackupManager() : mgrRecover;
+                        onStoreOpenFailed(mgrSource, nPartition, sGUID, e);
         
                         if (storeTo == null)
                             {
@@ -8569,6 +8616,7 @@ public abstract class PartitionedService
                 PersistentStore storeFrom   = (PersistentStore) entry.getValue();
                 String          sGUID       = ((PersistentStore) ((Object[]) mapStoresFrom.get(IPartition))[0]).getId();
                 boolean         fFromBackup = ((Boolean) ((Object[]) mapStoresFrom.get(IPartition))[1]).booleanValue();
+                PersistenceManager mgrSource = fFromBackup && mgrBackup != null ? mgrBackup : mgrRecover;
 
                 _assert(getPartitionControl(nPartition).isLocked(), "Partition must be locked");
 
@@ -8606,7 +8654,7 @@ public abstract class PartitionedService
                         }
                     else
                         {
-                        onRecoverFailed(mgrRecover, sGUID, /*fDelete*/ true);
+                        onRecoverFailed(mgrSource, sGUID, /*fDelete*/ true);
                         partsFail.add(nPartition);
                         }
         
@@ -8623,7 +8671,7 @@ public abstract class PartitionedService
                     // in all cases revert the local-assignments to reflect the
                     // still-orphaned partition and drop storeTo
                    
-                    onRecoverFailed(mgrRecover, sGUID, t instanceof PersistenceException);
+                    onRecoverFailed(mgrSource, sGUID, t instanceof PersistenceException);
                     partsFail.add(nPartition);
         
                     // Note: we do not output the stack as the ActiveFailureHandler will
@@ -26264,6 +26312,13 @@ public abstract class PartitionedService
          * Contains partition versions that failed to be recovered.
          */
         private com.tangosol.net.internal.PartitionVersionExclusionList __m_PartitionVersionExclusionList;
+
+        /**
+         * Stores retained after a failed safe delete, isolated by their underlying manager.
+         * A backup can have the same GUID as an active store.
+         */
+        private final Map<PersistenceManager, Set<String>> f_mapExcludedRecoveryStores =
+                Collections.synchronizedMap(new IdentityHashMap<>());
         
         /**
          * Property PersistenceEnvironment
@@ -26815,6 +26870,30 @@ public abstract class PartitionedService
             
             return getPartitionVersionExclusionList().isAllowed(
                 GUIDHelper.getPartition(sGUID), (int) GUIDHelper.getVersion(sGUID));
+            }
+
+        /**
+         * Exclude a retained copy from recovery and automatic recovery cleanup.
+         */
+        private void excludeRecoveryStore(PersistenceManager mgr, String sGUID)
+            {
+            f_mapExcludedRecoveryStores.computeIfAbsent(SafePersistenceWrappers.unwrap(mgr),
+                    ignored -> ConcurrentHashMap.newKeySet()).add(sGUID);
+            }
+
+        private boolean isRecoveryStoreExcluded(PersistenceManager mgr, String sGUID)
+            {
+            Set<String> setExcluded = f_mapExcludedRecoveryStores.get(SafePersistenceWrappers.unwrap(mgr));
+            return setExcluded != null && setExcluded.contains(sGUID);
+            }
+
+        private PersistentStoreInfo[] listRecoveryStores(PersistenceManager mgr)
+            {
+            PersistentStoreInfo[] aStores = mgr.listStoreInfo();
+            Set<String> setExcluded = f_mapExcludedRecoveryStores.get(SafePersistenceWrappers.unwrap(mgr));
+            return setExcluded == null || aStores == null ? aStores : Arrays.stream(aStores)
+                    .filter(info -> !setExcluded.contains(info.getId()))
+                    .toArray(PersistentStoreInfo[]::new);
             }
         
         // Accessor for the property "Async"
