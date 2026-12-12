@@ -272,7 +272,7 @@
     <slf4j.version>2.0.17</slf4j.version>
     <spymemcached.version>2.12.3</spymemcached.version>
     <tika.version>3.3.0</tika.version>
-    <junrar.version>7.5.8</junrar.version>
+    <junrar.version>7.6.1</junrar.version>
 
     <!-- lucene -->
     <lucene.version>10.2.2</lucene.version>
