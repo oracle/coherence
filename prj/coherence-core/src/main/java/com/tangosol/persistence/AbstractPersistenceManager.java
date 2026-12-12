@@ -1835,7 +1835,8 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
          */
         protected boolean delete(boolean fSafe)
             {
-            boolean fDeleted = false;
+            boolean fDeleted           = false;
+            boolean fPreserveLiveStore = false;
 
             lockWrite();
             try
@@ -1848,15 +1849,24 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                         File fileTrash = AbstractPersistenceManager.this.f_dirTrash;
                         if (fSafe && fileTrash != null)
                             {
-                            // create the trash directory
-                            fileTrash = ensureTrashDir();
-
-                            // move the data directory to the trash iff the meta.properties
-                            // file exists - a sign of birth
-                            File fileMeta = new File(f_dirStore, CachePersistenceHelper.META_FILENAME);
-                            if (fileMeta.exists())
+                            try
                                 {
-                                FileHelper.moveDir(f_dirStore, new File(fileTrash, f_sId));
+                                // create the trash directory
+                                fileTrash = ensureTrashDir();
+
+                                // move the data directory to the trash iff the meta.properties
+                                // file exists - a sign of birth
+                                File fileMeta = new File(f_dirStore, CachePersistenceHelper.META_FILENAME);
+                                if (fileMeta.exists())
+                                    {
+                                    FileHelper.moveDir(f_dirStore, new File(fileTrash, f_sId));
+                                    }
+                                }
+                            catch (Throwable e)
+                                {
+                                // the live directory is the only copy until the move completes
+                                fPreserveLiveStore = true;
+                                throw e;
                                 }
                             }
                         deleteInternal();
@@ -1870,13 +1880,23 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                         {
                         unlockStorage();
 
-                        // delete the lock file followed by the store
-                        fDeleted = fDeleted && f_fileLock.delete();
-                        try
+                        if (!fPreserveLiveStore)
                             {
-                            FileHelper.deleteDir(f_dirStore);
+                            // delete the lock file followed by the store
+                            fDeleted = fDeleted && f_fileLock.delete();
+                            try
+                                {
+                                FileHelper.deleteDir(f_dirStore);
+                                }
+                            catch (IOException e)
+                                {
+                                fDeleted = false;
+                                }
+                            if (f_dirStore.exists())
+                                {
+                                fDeleted = false;
+                                }
                             }
-                        catch (IOException ignore) {}
                         }
                     }
                 }
