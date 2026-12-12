@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -580,6 +580,36 @@ public abstract class AbstractPersistenceManagerTest
         manager.release();
         m_manager = manager = createPersistenceManager();
         assertEquals(0, manager.list().length);
+        }
+
+    @Test
+    public void testDeleteSafePreservesStoreWhenMoveFails()
+            throws IOException
+        {
+        AbstractPersistenceManager manager = m_manager;
+
+        // create a new PersistentStore
+        manager.open(TEST_STORE_ID, null);
+
+        // release the PersistenceManager
+        manager.release();
+
+        // assert that the actual underlying persistent store directory exists
+        assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+
+        // occupy the trash destination so the safe move cannot complete
+        File fileTrashStore = new File(m_fileTrash, TEST_STORE_ID);
+        assertTrue(fileTrashStore.mkdirs());
+        assertTrue(new File(fileTrashStore, "occupied").createNewFile());
+
+        // recreate the same PersistenceManager and attempt a safe delete
+        m_manager = manager = createPersistenceManager();
+        assertFalse(manager.delete(TEST_STORE_ID, true));
+
+        // the live store is still the only copy
+        assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
         }
 
     @Test(expected = ConcurrentAccessException.class)
