@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.internal.net.ssl;
 
@@ -142,68 +142,23 @@ public class PemReader
 
     private static PrivateKey pkcs8(KeySpec keySpec)
         {
-        try
-            {
-            return rsaPrivateKey(keySpec);
-            }
-        catch (Exception rsaException)
+        List<Exception> failures = new ArrayList<>();
+        for (String algorithm : PRIVATE_KEY_ALGORITHMS)
             {
             try
                 {
-                return dsaPrivateKey(keySpec);
+                return KeyFactory.getInstance(algorithm).generatePrivate(keySpec);
                 }
-            catch (Exception dsaException)
+            catch (Exception e)
                 {
-                try
-                    {
-                    return ecPrivateKey(keySpec);
-                    }
-                catch (Exception ecException)
-                    {
-                    SecurityException e = new SecurityException("Failed to get private key. It is not RSA, DSA or EC.");
-                    e.addSuppressed(rsaException);
-                    e.addSuppressed(dsaException);
-                    e.addSuppressed(ecException);
-                    throw e;
-                    }
+                failures.add(e);
                 }
             }
-        }
 
-    private static PrivateKey ecPrivateKey(KeySpec keySpec)
-        {
-        try
-            {
-            return KeyFactory.getInstance("EC").generatePrivate(keySpec);
-            }
-        catch (Exception e)
-            {
-            throw new SecurityException("Failed to get EC private key", e);
-            }
-        }
-
-    private static PrivateKey dsaPrivateKey(KeySpec keySpec)
-        {
-        try
-            {
-            return KeyFactory.getInstance("DSA").generatePrivate(keySpec);
-            }
-        catch (Exception e)
-            {
-            throw new SecurityException("Failed to get DSA private key", e);
-            }
-        }
-
-    private static PrivateKey rsaPrivateKey(KeySpec keySpec)
-        {
-        try
-            {
-            return KeyFactory.getInstance("RSA").generatePrivate(keySpec);
-            }
-        catch (Exception e)
-            {
-            throw new SecurityException("Failed to get RSA private key", e);
-            }
+        SecurityException failure = new SecurityException("Failed to decode PKCS#8 private key using "
+                + String.join(", ", PRIVATE_KEY_ALGORITHMS));
+        failures.forEach(failure::addSuppressed);
+        throw failure;
         }
 
     private static KeySpec generateKeySpec(byte[] keyBytes, PasswordProvider provider)
@@ -306,6 +261,8 @@ public class PemReader
         }
 
     // ----- constants ------------------------------------------------------
+
+    private static final List<String> PRIVATE_KEY_ALGORITHMS = List.of("RSA", "DSA", "EC", "ML-DSA");
 
     /**
      * A regular expression matching a PEM certificate file.
