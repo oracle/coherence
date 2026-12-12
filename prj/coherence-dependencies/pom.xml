@@ -203,7 +203,7 @@
 
     <helidon.sitegen.version>2.3.7</helidon.sitegen.version>
     <hsqldb.version>2.7.4</hsqldb.version>
-    <httpclient5.version>5.6</httpclient5.version>
+    <httpclient5.version>5.6.3</httpclient5.version>
     <groovy.version>4.0.27</groovy.version>
     <jackson.version>2.21.5</jackson.version>
     <!-- sometimes Jackson annotations does not get 3rd digit release updates -->
