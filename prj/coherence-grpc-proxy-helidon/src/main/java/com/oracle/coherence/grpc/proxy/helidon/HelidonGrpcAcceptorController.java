@@ -75,7 +75,7 @@ public class HelidonGrpcAcceptorController
             routingBuilder.service(definition).build();
             }
 
-        listBindable.forEach(s -> routingBuilder.service(null, s));
+        listBindable.forEach(service -> routingBuilder.service(service.bindService()));
 
         HelidonCredentialsHelper.createTlsConfig(dependencies.getSocketProviderBuilder(), dependencies.getSecureTransport())
                 .ifPresent(serverBuilder::tls);
