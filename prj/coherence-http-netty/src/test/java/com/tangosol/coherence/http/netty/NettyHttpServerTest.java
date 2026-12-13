@@ -6,13 +6,22 @@
  */
 package com.tangosol.coherence.http.netty;
 
+import com.tangosol.coherence.config.ParameterMacroExpressionParser;
+import com.tangosol.coherence.config.xml.CacheConfigNamespaceHandler;
+import com.tangosol.coherence.config.xml.processor.HttpAcceptorDependenciesProcessor;
+
 import com.tangosol.coherence.http.AbstractHttpServer;
 import com.tangosol.coherence.http.HttpServer;
+
+import com.tangosol.config.xml.DefaultProcessingContext;
+import com.tangosol.config.xml.DocumentProcessor;
 
 import com.tangosol.net.Service;
 
 import com.tangosol.net.security.IdentityAsserter;
 import com.tangosol.net.security.UsernameAndPassword;
+
+import com.tangosol.run.xml.XmlHelper;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -36,13 +45,16 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 
 import java.nio.charset.StandardCharsets;
@@ -64,8 +76,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.security.auth.Subject;
 
 import javax.ws.rs.GET;
+import javax.ws.rs.HeaderParam;
 import javax.ws.rs.Path;
 import javax.ws.rs.ProcessingException;
+import javax.ws.rs.core.Response;
 
 import org.glassfish.jersey.server.ApplicationHandler;
 import org.glassfish.jersey.server.ContainerRequest;
@@ -80,6 +94,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -347,6 +362,124 @@ public class NettyHttpServerTest
             {
             server.stop();
             }
+        }
+
+    @Test
+    public void shouldEnforceDefaultAggregateRequestHeaderSize()
+            throws IOException
+        {
+        assertRequestHeaderLimit(new NettyHttpServer(), 8192);
+        }
+
+    @Test
+    public void shouldAccept64KiBOfRequestHeadersWithConfiguredAcceptor()
+            throws IOException
+        {
+        String sAcceptor = """
+                <http-acceptor>
+                  <class-name>com.tangosol.coherence.http.netty.NettyHttpServer</class-name>
+                  <init-params>
+                    <init-param>
+                      <param-type>int</param-type>
+                      <param-value>65536</param-value>
+                    </init-param>
+                  </init-params>
+                </http-acceptor>
+                """;
+
+        DocumentProcessor.DefaultDependencies deps = new DocumentProcessor.DefaultDependencies();
+        deps.setExpressionParser(ParameterMacroExpressionParser.INSTANCE);
+        DefaultProcessingContext context = new DefaultProcessingContext(deps, null);
+        context.ensureNamespaceHandler("", new CacheConfigNamespaceHandler());
+
+        NettyHttpServer server = (NettyHttpServer) new HttpAcceptorDependenciesProcessor()
+                .process(context, XmlHelper.loadXml(sAcceptor))
+                .getHttpServer();
+        assertRequestHeaderLimit(server, 65536);
+        }
+
+    @Test
+    public void shouldRejectInvalidRequestHeaderSize()
+        {
+        assertThrows(IllegalArgumentException.class, () -> new NettyHttpServer(0));
+        assertThrows(IllegalArgumentException.class, () -> new NettyHttpServer(128 * 1024 + 1));
+        }
+
+    private void assertRequestHeaderLimit(NettyHttpServer server, int cbLimit)
+            throws IOException
+        {
+        HeaderResource resource = new HeaderResource();
+        server.setLocalAddress("127.0.0.1");
+        server.setLocalPort(0);
+        server.setAuthMethod("none");
+        server.setResourceConfig(Map.of("/", new ResourceConfig().register(resource)));
+        server.start();
+
+        try
+            {
+            assertEquals(204, sendRequestWithHeaders(server.getListenPort(), cbLimit));
+            assertEquals(cbLimit, resource.f_cbHeaders.get());
+            assertEquals(431, sendRequestWithHeaders(server.getListenPort(), cbLimit + 1));
+            assertEquals(1, resource.f_cRequests.get());
+            }
+        finally
+            {
+            server.stop();
+            }
+        }
+
+    private int sendRequestWithHeaders(int port, int cbHeaderLines)
+            throws IOException
+        {
+        String sHost      = "Host: localhost";
+        String sClose     = "Connection: close";
+        String sSignature = "X-Test-Signature: " + "s".repeat(4096);
+        String sPadding   = "X-Test-Padding: ";
+        int    cbPadding  = cbHeaderLines - sHost.length() - sClose.length() - sSignature.length() - sPadding.length();
+
+        String sRequest = "GET / HTTP/1.1\r\n" + sHost + "\r\n" + sClose + "\r\n"
+                        + sSignature + "\r\n" + sPadding + "x".repeat(cbPadding) + "\r\n\r\n";
+
+        try (Socket socket = new Socket())
+            {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(sRequest.getBytes(StandardCharsets.US_ASCII));
+
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                                                                             StandardCharsets.US_ASCII));
+            String sStatus = reader.readLine();
+            assertNotNull("Expected an HTTP response", sStatus);
+
+            int nStatus = Integer.parseInt(sStatus.split(" ", 3)[1]);
+            if (nStatus == 431)
+                {
+                assertEquals("The server must close the connection after rejecting the request",
+                             1L, reader.lines().filter(line -> line.equalsIgnoreCase("connection: close")).count());
+                }
+            return nStatus;
+            }
+        }
+
+    @Path("/")
+    public static class HeaderResource
+        {
+        @GET
+        public Response get(@HeaderParam("Host") String sHost,
+                            @HeaderParam("Connection") String sConnection,
+                            @HeaderParam("X-Test-Signature") String sSignature,
+                            @HeaderParam("X-Test-Padding") String sPadding)
+            {
+            f_cRequests.incrementAndGet();
+            f_cbHeaders.set("Host: ".length() + sHost.length()
+                          + "Connection: ".length() + sConnection.length()
+                          + "X-Test-Signature: ".length() + sSignature.length()
+                          + "X-Test-Padding: ".length() + sPadding.length());
+            return Response.noContent().build();
+            }
+
+        private final AtomicInteger f_cbHeaders = new AtomicInteger();
+        private final AtomicInteger f_cRequests = new AtomicInteger();
         }
 
     @Test
