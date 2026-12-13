@@ -203,9 +203,9 @@
 
     <helidon.sitegen.version>2.3.7</helidon.sitegen.version>
     <hsqldb.version>2.7.4</hsqldb.version>
-    <httpclient5.version>5.6</httpclient5.version>
+    <httpclient5.version>5.6.6</httpclient5.version>
     <groovy.version>4.0.27</groovy.version>
-    <jackson.version>2.21.5</jackson.version>
+    <jackson.version>2.21.10</jackson.version>
     <!-- sometimes Jackson annotations does not get 3rd digit release updates -->
     <jackson.annotations.version>2.21</jackson.annotations.version>
     <jackson.databind.version>${jackson.version}</jackson.databind.version>
@@ -249,7 +249,7 @@
     <jhdf.version>0.7.0-alpha</jhdf.version>
     <jna.version>5.14.0</jna.version>
     <langchain4j.version>1.2.0</langchain4j.version>
-    <log4j2.version>2.25.4</log4j2.version>
+    <log4j2.version>2.25.6</log4j2.version>
     <micrometer.version>1.13.4</micrometer.version>
     <!-- NOTE: this version should ideally be in sync' with that used by Helidon
          This is not always possible if we need to bump versions for CVE's -->
