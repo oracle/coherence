@@ -248,8 +248,7 @@
     <jettison.version>1.5.4</jettison.version>
     <jhdf.version>0.7.0-alpha</jhdf.version>
     <jna.version>5.17.0</jna.version>
-    <langchain4j.version>1.2.0</langchain4j.version>
-    <langchain4j.stable.version>1.18.1</langchain4j.stable.version>
+    <langchain4j.version>1.18.1</langchain4j.version>
     <log4j2.version>2.25.6</log4j2.version>
     <micrometer.version>1.17.1</micrometer.version>
     <!-- NOTE: this version should ideally be in sync' with that used by Helidon
@@ -662,63 +661,6 @@
         <version>${langchain4j.version}</version>
         <type>pom</type>
         <scope>import</scope>
-      </dependency>
-
-      <!-- Align the shared stable artifacts while the imported BOM manages the beta integrations. -->
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-anthropic</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-azure-open-ai</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-bedrock</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-core</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-google-ai-gemini</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-http-client</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-http-client-jdk</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-mistral-ai</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-ollama</artifactId>
-        <version>${langchain4j.stable.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>dev.langchain4j</groupId>
-        <artifactId>langchain4j-open-ai</artifactId>
-        <version>${langchain4j.stable.version}</version>
       </dependency>
 
       <!-- Apache Tika -->
