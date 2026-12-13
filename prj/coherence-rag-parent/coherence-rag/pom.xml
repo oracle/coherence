@@ -43,6 +43,13 @@
         <version>${jersey3.version}</version>
         <scope>import</scope>
       </dependency>
+
+      <!-- Match Helidon's separate Jersey MicroProfile REST Client pin. -->
+      <dependency>
+        <groupId>org.glassfish.jersey.ext.microprofile</groupId>
+        <artifactId>jersey-mp-rest-client</artifactId>
+        <version>3.1.10</version>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -35,7 +35,7 @@ import java.util.Optional;
 
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static com.tangosol.coherence.config.Config.getProperty;
-import static dev.langchain4j.model.anthropic.AnthropicChatModelName.CLAUDE_3_7_SONNET_20250219;
+import static dev.langchain4j.model.anthropic.AnthropicChatModelName.CLAUDE_SONNET_4_6;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
@@ -78,6 +78,7 @@ class AnthropicModelProviderIT
         // Determine if we should use WireMock or real API
         String apiKey = getProperty("anthropic.api.key", TEST_API_KEY);
         useWireMock   = apiKey.startsWith("test");
+        chatModelName = useWireMock ? "claude-3-7-sonnet-20250219" : CLAUDE_SONNET_4_6.toString();
         
         if (useWireMock)
             {
@@ -124,7 +125,7 @@ class AnthropicModelProviderIT
     @DisplayName("should call chat model successfully")
     void shouldCreateChatModelSuccessfully()
         {
-        ChatModel model = provider.getChatModel(CHAT_MODEL_NAME);
+        ChatModel model = provider.getChatModel(chatModelName);
         assertThat(model, is(notNullValue()));
         assertThat(model, is(instanceOf(AnthropicChatModel.class)));
 
@@ -140,7 +141,7 @@ class AnthropicModelProviderIT
     void shouldCreateStreamingChatModelSuccessfully()
             throws InterruptedException
         {
-        StreamingChatModel model = provider.getStreamingChatModel(CHAT_MODEL_NAME);
+        StreamingChatModel model = provider.getStreamingChatModel(chatModelName);
         assertThat(model, is(notNullValue()));
         assertThat(model, is(instanceOf(AnthropicStreamingChatModel.class)));
 
@@ -252,6 +253,8 @@ class AnthropicModelProviderIT
 
     private static boolean useWireMock;
 
+    private static String chatModelName;
+
     // ---- constants -------------------------------------------------------
 
     /**
@@ -264,8 +267,4 @@ class AnthropicModelProviderIT
      */
     public static final String DEFAULT_BASE_URL = "https://api.anthropic.com/v1/";
 
-    /**
-     * Model for testing.
-     */
-    private static final String CHAT_MODEL_NAME = CLAUDE_3_7_SONNET_20250219.toString();
     } 

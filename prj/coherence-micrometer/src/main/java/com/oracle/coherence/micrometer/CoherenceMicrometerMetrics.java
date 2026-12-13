@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -23,8 +23,6 @@ import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.Tags;
 
 import io.micrometer.core.instrument.binder.MeterBinder;
-
-import io.micrometer.core.lang.NonNull;
 
 import java.util.Collections;
 import java.util.List;
@@ -60,7 +58,7 @@ public class CoherenceMicrometerMetrics
     // ----- MeterBinder methods -------------------------------------------------
 
     @Override
-    public void bindTo(@NonNull MeterRegistry registry)
+    public void bindTo(MeterRegistry registry)
         {
         f_mapRegistry.put(registry, 0);
         Set<MeterRegistry> set = Collections.singleton(registry);
