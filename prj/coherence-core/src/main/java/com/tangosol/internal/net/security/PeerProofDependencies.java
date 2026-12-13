@@ -47,14 +47,14 @@ public class PeerProofDependencies
     public boolean isSeniorMetadataProofRequired() {return m_fSeniorMetadataProofRequired;}
     public PeerProofDependencies setSeniorMetadataProofRequired(boolean f) {m_fSeniorMetadataProofRequired = f; return this;}
 
-    /** Validate the closed first-profile configuration. */
+    /** Validate the built-in X.509 proof provider configuration. */
     public PeerProofDependencies validate()
         {
         if (!X509PeerProofProvider.PROVIDER_ID.equals(m_sProviderId))
             {
             throw new IllegalArgumentException("unknown peer-proof provider: " + m_sProviderId);
             }
-        if (!X509PeerProofProvider.ALGORITHM_ID.equals(m_sAlgorithmId))
+        if (!X509PeerProofProvider.supportsAlgorithm(m_sAlgorithmId))
             {
             throw new IllegalArgumentException("unsupported peer-proof algorithm: " + m_sAlgorithmId);
             }
