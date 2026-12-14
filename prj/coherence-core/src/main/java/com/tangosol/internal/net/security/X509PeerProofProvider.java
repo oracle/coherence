@@ -29,6 +29,7 @@ import java.security.Key;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
@@ -72,7 +73,7 @@ import static com.tangosol.internal.net.security.SeniorMetadataProofVerification
 import static com.tangosol.internal.net.security.SeniorMetadataProofVerification.Status.WRONG_ALGORITHM;
 
 /**
- * Built-in RSA/X.509 provider for production PEER proofs.
+ * Built-in X.509 provider for RSA and ML-DSA PEER proofs.
  *
  * <p>The provider owns one immutable identity/authority snapshot. Reload
  * builds and validates a complete replacement before the atomic swap; a
@@ -117,6 +118,7 @@ public class X509PeerProofProvider
             KeyStoreLoader keyStoreLoader, long cCredentialOperationTimeoutMillis)
         {
         m_deps = deps.validate();
+        f_algorithm = ProofAlgorithm.find(deps.getAlgorithmId());
         f_refreshObserver = observer == null ? generation -> {} : observer;
         f_credentialReader = reader == null ? new FileCredentialReader() : reader;
         f_keyStoreLoader = keyStoreLoader == null ? new PlatformKeyStoreLoader() : keyStoreLoader;
@@ -142,7 +144,12 @@ public class X509PeerProofProvider
     public String getProviderId() {return PROVIDER_ID;}
 
     @Override
-    public String getAlgorithmId() {return ALGORITHM_ID;}
+    public String getAlgorithmId() {return f_algorithm.f_sId;}
+
+    static boolean supportsAlgorithm(String sAlgorithm)
+        {
+        return ProofAlgorithm.find(sAlgorithm) != null;
+        }
 
     @Override
     public String getKeyId()
@@ -503,7 +510,7 @@ public class X509PeerProofProvider
             {
             return null;
             }
-        return new SubjectProof(payload, sign(snapshot.f_key, payload.toByteArray())).toByteArray();
+        return new SubjectProof(payload, sign(f_algorithm, snapshot.f_key, payload.toByteArray())).toByteArray();
         }
 
     @Override
@@ -527,21 +534,32 @@ public class X509PeerProofProvider
             {
             SubjectProof proof = SubjectProof.fromByteArray(abProof);
             SubjectProofPayload payload = proof.getPayload();
+            ProofAlgorithm algorithm = ProofAlgorithm.find(payload.getAlgorithmId());
+            if (algorithm == null)
+                {
+                return SubjectProofVerification.failed(SubjectProofVerification.Status.WRONG_ALGORITHM,
+                        bounded(payload.getAlgorithmId()));
+                }
             SubjectProofVerification failure = validateSubjectPayload(payload, expected, lNowMillis);
             if (failure != null) {return failure;}
             Snapshot snapshot = state.f_snapshot;
-            X509Certificate cert = snapshot == null ? null : snapshot.f_mapSubject.get(payload.getKeyId());
-            if (cert == null)
+            Authority authority = snapshot == null ? null : snapshot.f_mapSubject.get(payload.getKeyId());
+            if (authority == null)
                 {
                 return SubjectProofVerification.failed(SubjectProofVerification.Status.UNKNOWN_KEY,
                         boundedKey(payload.getKeyId()));
                 }
-            if (!authorizedCertificate(cert, payload.getIssuerId(), lNowMillis))
+            if (authority.algorithm() != algorithm)
+                {
+                return SubjectProofVerification.failed(SubjectProofVerification.Status.WRONG_ALGORITHM,
+                        bounded(payload.getAlgorithmId()));
+                }
+            if (!authority.isAuthorizedFor(payload.getIssuerId(), lNowMillis))
                 {
                 return SubjectProofVerification.failed(SubjectProofVerification.Status.UNAUTHORIZED_ISSUER,
                         bounded(payload.getIssuerId()));
                 }
-            return verify(cert, payload.toByteArray(), proof.getProofBytes())
+            return verify(algorithm, authority.certificate(), payload.toByteArray(), proof.getProofBytes())
                     ? SubjectProofVerification.valid()
                     : SubjectProofVerification.failed(SubjectProofVerification.Status.PROOF_MISMATCH, "proof");
             }
@@ -562,7 +580,7 @@ public class X509PeerProofProvider
             {
             return null;
             }
-        return new SeniorMetadataProof(payload, sign(snapshot.f_key, payload.toByteArray())).toByteArray();
+        return new SeniorMetadataProof(payload, sign(f_algorithm, snapshot.f_key, payload.toByteArray())).toByteArray();
         }
 
     @Override
@@ -589,20 +607,23 @@ public class X509PeerProofProvider
             {
             SeniorMetadataProof proof = SeniorMetadataProof.fromByteArray(abProof);
             SeniorMetadataProofPayload payload = proof.getPayload();
-            if (!ALGORITHM_ID.equals(payload.getAlgorithmId()))
+            ProofAlgorithm algorithm = ProofAlgorithm.find(payload.getAlgorithmId());
+            if (algorithm == null)
                 {return SeniorMetadataProofVerification.failed(WRONG_ALGORITHM, bounded(payload.getAlgorithmId()));}
             SeniorMetadataProofVerification timeFailure = validateSeniorTime(payload, lNowMillis);
             if (timeFailure != null) {return timeFailure;}
             if (!payload.equals(expected))
                 {return SeniorMetadataProofVerification.failed(PAYLOAD_MISMATCH, "payload");}
             Snapshot snapshot = state.f_snapshot;
-            X509Certificate cert = snapshot == null ? null : snapshot.f_mapSenior.get(payload.getKeyId());
-            if (cert == null)
+            Authority authority = snapshot == null ? null : snapshot.f_mapSenior.get(payload.getKeyId());
+            if (authority == null)
                 {return SeniorMetadataProofVerification.failed(UNKNOWN_KEY, boundedKey(payload.getKeyId()));}
-            if (!authorizedCertificate(cert, payload.getIssuerId(), lNowMillis))
+            if (authority.algorithm() != algorithm)
+                {return SeniorMetadataProofVerification.failed(WRONG_ALGORITHM, bounded(payload.getAlgorithmId()));}
+            if (!authority.isAuthorizedFor(payload.getIssuerId(), lNowMillis))
                 {return SeniorMetadataProofVerification.failed(
                         SeniorMetadataProofVerification.Status.UNAUTHORIZED_ISSUER, bounded(payload.getIssuerId()));}
-            return verify(cert, payload.toByteArray(), proof.getProofBytes())
+            return verify(algorithm, authority.certificate(), payload.toByteArray(), proof.getProofBytes())
                     ? SeniorMetadataProofVerification.valid()
                     : SeniorMetadataProofVerification.failed(PROOF_MISMATCH, "proof");
             }
@@ -621,17 +642,15 @@ public class X509PeerProofProvider
             return false;
             }
         Snapshot snapshot = state.f_snapshot;
-        X509Certificate cert = snapshot == null || payload == null ? null : snapshot.f_mapSenior.get(payload.getKeyId());
-        return state.f_sDuplicateIdentity.isEmpty() && cert != null
-                && authorizedCertificate(cert, payload.getIssuerId(), System.currentTimeMillis());
+        Authority authority = snapshot == null || payload == null ? null : snapshot.f_mapSenior.get(payload.getKeyId());
+        return state.f_sDuplicateIdentity.isEmpty() && authority != null
+                && authority.algorithm().f_sId.equals(payload.getAlgorithmId())
+                && authority.isAuthorizedFor(payload.getIssuerId(), System.currentTimeMillis());
         }
 
     private SubjectProofVerification validateSubjectPayload(SubjectProofPayload payload,
             SubjectProofPayload expected, long now)
         {
-        if (!ALGORITHM_ID.equals(payload.getAlgorithmId()))
-            {return SubjectProofVerification.failed(SubjectProofVerification.Status.WRONG_ALGORITHM,
-                    bounded(payload.getAlgorithmId()));}
         if (expected != null && (!payload.matchesScope(expected) || !payload.matchesPrincipals(expected)))
             {return SubjectProofVerification.failed(SubjectProofVerification.Status.PAYLOAD_MISMATCH, "payload");}
         ProofTimePolicy.Status status = ProofTimePolicy.validate(payload.getIssuedAtMillis(),
@@ -671,7 +690,7 @@ public class X509PeerProofProvider
     private boolean matchesSigningMetadata(String algorithm, String key, String issuer,
             Snapshot snapshot, State state)
         {
-        return ALGORITHM_ID.equals(algorithm) && snapshot.f_sKeyId.equals(key)
+        return f_algorithm.f_sId.equals(algorithm) && snapshot.f_sKeyId.equals(key)
                 && state.f_sIssuerId.equals(issuer);
         }
 
@@ -703,11 +722,14 @@ public class X509PeerProofProvider
             if (!(key instanceof PrivateKey) || !(cert instanceof X509Certificate))
                 {throw new IllegalArgumentException("identity alias must contain a private key and X.509 leaf");}
             X509Certificate certIdentity = (X509Certificate) cert;
-            validateLeaf(certIdentity, System.currentTimeMillis());
-            validateRsaPair((PrivateKey) key, certIdentity);
-            Map<String, X509Certificate> mapSubject = loadAuthorities(
+            if (validateLeaf(certIdentity, System.currentTimeMillis()) != f_algorithm)
+                {
+                throw new IllegalArgumentException("peer-proof identity certificate does not match configured algorithm");
+                }
+            validateKeyPair(f_algorithm, (PrivateKey) key, certIdentity);
+            Map<String, Authority> mapSubject = loadAuthorities(
                     deps.getSubjectCertificateUrls(), deps.getSubjectAuthorityStore(), scope);
-            Map<String, X509Certificate> mapSenior = loadAuthorities(
+            Map<String, Authority> mapSenior = loadAuthorities(
                     deps.getSeniorCertificateUrls(), deps.getSeniorAuthorityStore(), scope);
             return new Snapshot((PrivateKey) key, certIdentity, fingerprint(certIdentity), mapSubject, mapSenior);
             }
@@ -717,7 +739,7 @@ public class X509PeerProofProvider
             }
         }
 
-    private Map<String, X509Certificate> loadAuthorities(List<String> listUrls,
+    private Map<String, Authority> loadAuthorities(List<String> listUrls,
             PeerProofDependencies.AuthorityStore descriptor, ReadScope scope) throws Exception
         {
         List<X509Certificate> list = new ArrayList<>();
@@ -758,14 +780,19 @@ public class X509PeerProofProvider
         if (list.isEmpty()) {throw new IllegalArgumentException("authority set is empty");}
         if (list.size() > MAX_AUTHORITY_CERTIFICATES)
             {throw new IllegalArgumentException("authority set exceeds the supported certificate bound");}
-        Map<String, X509Certificate> map = new HashMap<>();
+        Map<String, Authority> map = new HashMap<>();
         long now = System.currentTimeMillis();
         for (X509Certificate cert : list)
             {
             scope.checkOpen();
-            validateLeaf(cert, now);
+            ProofAlgorithm algorithm = validateLeaf(cert, now);
+            if (algorithm != ProofAlgorithm.RSA)
+                {
+                // A staged certificate counts as ready only if the runtime can use it.
+                Signature.getInstance(algorithm.f_sJcaSignature).initVerify(cert);
+                }
             String keyId = fingerprint(cert);
-            if (map.put(keyId, cert) != null)
+            if (map.put(keyId, new Authority(cert, algorithm)) != null)
                 {throw new IllegalArgumentException("duplicate authority key id " + boundedKey(keyId));}
             }
         return Collections.unmodifiableMap(map);
@@ -896,43 +923,30 @@ public class X509PeerProofProvider
             }
         }
 
-    private static void validateLeaf(X509Certificate cert, long now) throws Exception
+    private static ProofAlgorithm validateLeaf(X509Certificate cert, long now) throws Exception
         {
         if (cert.getBasicConstraints() != -1)
             {throw new IllegalArgumentException("peer-proof authority must be a non-CA leaf");}
         boolean[] usage = cert.getKeyUsage();
         if (usage == null || usage.length == 0 || !usage[0])
             {throw new IllegalArgumentException("peer-proof leaf requires digitalSignature KeyUsage");}
-        if (!(cert.getPublicKey() instanceof RSAKey))
-            {throw new IllegalArgumentException("peer-proof leaf requires RSA key of at least 2048 bits");}
-        if (((RSAKey) cert.getPublicKey()).getModulus().bitLength() < MIN_RSA_BITS)
-            {throw new IllegalArgumentException("peer-proof leaf requires RSA key of at least 2048 bits");}
+
+        ProofAlgorithm algorithm = ProofAlgorithm.forPublicKey(cert.getPublicKey());
         if (!certificateTimeValid(cert, now))
             {throw new IllegalArgumentException("peer-proof leaf is outside its certificate validity boundary");}
+        return algorithm;
         }
 
-    private static void validateRsaPair(PrivateKey key, X509Certificate cert) throws Exception
+    private static void validateKeyPair(ProofAlgorithm algorithm, PrivateKey key, X509Certificate cert)
+            throws Exception
         {
-        if (!(key instanceof RSAKey))
+        if (algorithm == ProofAlgorithm.RSA
+                && (!(key instanceof RSAKey rsa) || rsa.getModulus().bitLength() < MIN_RSA_BITS))
             {throw new IllegalArgumentException("peer-proof private key requires RSA key of at least 2048 bits");}
-        if (((RSAKey) key).getModulus().bitLength() < MIN_RSA_BITS)
-            {throw new IllegalArgumentException("peer-proof private key requires RSA key of at least 2048 bits");}
-        byte[] challenge = "coherence-peer-proof-key-pair".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        if (!verify(cert, challenge, sign(key, challenge)))
+
+        byte[] challenge = "coherence-peer-proof-key-pair".getBytes(StandardCharsets.UTF_8);
+        if (!verify(algorithm, cert, challenge, sign(algorithm, key, challenge)))
             {throw new IllegalArgumentException("peer-proof identity private key does not match certificate");}
-        }
-
-    private static boolean authorizedCertificate(X509Certificate cert, String issuer, long now)
-        {
-        try
-            {
-            validateLeaf(cert, now);
-            return issuer != null && !issuer.isEmpty() && hasUriSan(cert, issuer);
-            }
-        catch (Exception e)
-            {
-            return false;
-            }
         }
 
     private static boolean hasUriSan(X509Certificate cert, String expected)
@@ -959,11 +973,11 @@ public class X509PeerProofProvider
                 && cert.getNotAfter().getTime() >= ProofTimePolicy.subtractSaturated(now, CLOCK_SKEW_MILLIS);
         }
 
-    private static byte[] sign(PrivateKey key, byte[] bytes)
+    private static byte[] sign(ProofAlgorithm algorithm, PrivateKey key, byte[] bytes)
         {
         try
             {
-            Signature signature = Signature.getInstance(JCA_SIGNATURE);
+            Signature signature = Signature.getInstance(algorithm.f_sJcaSignature);
             signature.initSign(key);
             signature.update(bytes);
             return signature.sign();
@@ -971,9 +985,14 @@ public class X509PeerProofProvider
         catch (Exception e) {throw new IllegalStateException("peer-proof signing failed", e);}
         }
 
-    private static boolean verify(X509Certificate cert, byte[] bytes, byte[] proof) throws Exception
+    private static boolean verify(ProofAlgorithm algorithm, X509Certificate cert, byte[] bytes, byte[] proof)
+            throws Exception
         {
-        Signature signature = Signature.getInstance(JCA_SIGNATURE);
+        if (algorithm.f_cbSignature > 0 && proof.length != algorithm.f_cbSignature)
+            {
+            return false;
+            }
+        Signature signature = Signature.getInstance(algorithm.f_sJcaSignature);
         signature.initVerify(cert);
         signature.update(bytes);
         return signature.verify(proof);
@@ -1036,9 +1055,9 @@ public class X509PeerProofProvider
             return fRequired ? "required-policy-unsatisfied:" + bounded(sBase) : "staged-unavailable:" + bounded(sBase);
             }
         Snapshot snapshot = state.f_snapshot;
-        Map<String, X509Certificate> map = fSubject ? snapshot.f_mapSubject : snapshot.f_mapSenior;
-        X509Certificate cert = map.get(snapshot.f_sKeyId);
-        if (cert == null || !certificateTimeValid(cert, System.currentTimeMillis()))
+        Map<String, Authority> map = fSubject ? snapshot.f_mapSubject : snapshot.f_mapSenior;
+        Authority authority = map.get(snapshot.f_sKeyId);
+        if (authority == null || !certificateTimeValid(authority.certificate(), System.currentTimeMillis()))
             {
             PeerProofDependencies deps = m_deps;
             return (deps != null && (fSubject
@@ -1091,12 +1110,12 @@ public class X509PeerProofProvider
         }
 
     private static Map<String, PeerProofReadiness.CertificateWindow> windows(
-            Map<String, X509Certificate> certificates)
+            Map<String, Authority> certificates)
         {
         Map<String, PeerProofReadiness.CertificateWindow> map = new HashMap<>();
-        for (Map.Entry<String, X509Certificate> entry : certificates.entrySet())
+        for (Map.Entry<String, Authority> entry : certificates.entrySet())
             {
-            map.put(entry.getKey(), window(entry.getValue()));
+            map.put(entry.getKey(), window(entry.getValue().certificate()));
             }
         return map;
         }
@@ -1339,6 +1358,30 @@ public class X509PeerProofProvider
                 {
                 throw invalid();
                 }
+            }
+
+        /**
+         * Read an RFC 9881 SubjectPublicKeyInfo algorithm identifier.
+         * ML-DSA parameters are encoded in the OID and the parameter field is absent.
+         */
+        static String mlDsaPublicKeyOid(byte[] bytes) throws IOException
+            {
+            if (bytes == null || bytes.length == 0 || bytes.length > MAX_CERTIFICATE_BYTES)
+                {
+                throw invalid();
+                }
+            Node root = parse(bytes, false);
+            if (root.f_nTag != DER_SEQUENCE || root.f_listChildren.size() != 2
+                    || root.f_listChildren.get(1).f_nTag != DER_BIT_STRING)
+                {
+                throw invalid();
+                }
+            Node identifier = root.f_listChildren.get(0);
+            if (identifier.f_nTag != DER_SEQUENCE || identifier.f_listChildren.size() != 1)
+                {
+                throw invalid();
+                }
+            return oid(identifier.f_listChildren.get(0));
             }
 
         static void validatePkcs12(byte[] bytes) throws IOException
@@ -2423,16 +2466,80 @@ public class X509PeerProofProvider
         private Future<?> m_futureClose;
         }
 
+    /**
+     * A trusted leaf and the proof profile bound to its public key.
+     */
+    private record Authority(X509Certificate certificate, ProofAlgorithm algorithm)
+        {
+        boolean isAuthorizedFor(String sIssuer, long lNow)
+            {
+            return certificateTimeValid(certificate, lNow) && sIssuer != null && !sIssuer.isEmpty()
+                    && hasUriSan(certificate, sIssuer);
+            }
+        }
+
+    private enum ProofAlgorithm
+        {
+        RSA(ALGORITHM_ID, JCA_SIGNATURE, 0),
+        ML_DSA_44("ml-dsa-44", "ML-DSA-44", 2420),
+        ML_DSA_65("ml-dsa-65", "ML-DSA-65", 3309),
+        ML_DSA_87("ml-dsa-87", "ML-DSA-87", 4627);
+
+        ProofAlgorithm(String sId, String sJcaSignature, int cbSignature)
+            {
+            f_sId = sId;
+            f_sJcaSignature = sJcaSignature;
+            f_cbSignature = cbSignature;
+            }
+
+        static ProofAlgorithm find(String sAlgorithm)
+            {
+            if (sAlgorithm == null)
+                {
+                return null;
+                }
+            return switch (sAlgorithm)
+                {
+                case ALGORITHM_ID -> RSA;
+                case "ml-dsa-44" -> ML_DSA_44;
+                case "ml-dsa-65" -> ML_DSA_65;
+                case "ml-dsa-87" -> ML_DSA_87;
+                default -> null;
+                };
+            }
+
+        static ProofAlgorithm forPublicKey(PublicKey key) throws IOException
+            {
+            if (key instanceof RSAKey rsa)
+                {
+                if (rsa.getModulus().bitLength() < MIN_RSA_BITS)
+                    {throw new IllegalArgumentException("peer-proof leaf requires RSA key of at least 2048 bits");}
+                return RSA;
+                }
+            return switch (DerWorkFactor.mlDsaPublicKeyOid(key.getEncoded()))
+                {
+                case "2.16.840.1.101.3.4.3.17" -> ML_DSA_44;
+                case "2.16.840.1.101.3.4.3.18" -> ML_DSA_65;
+                case "2.16.840.1.101.3.4.3.19" -> ML_DSA_87;
+                default -> throw new IllegalArgumentException("peer-proof leaf requires an RSA or ML-DSA key");
+                };
+            }
+
+        private final String f_sId;
+        private final String f_sJcaSignature;
+        private final int f_cbSignature;
+        }
+
     private static class Snapshot
         {
         Snapshot(PrivateKey key, X509Certificate cert, String keyId,
-                Map<String, X509Certificate> subject, Map<String, X509Certificate> senior)
+                Map<String, Authority> subject, Map<String, Authority> senior)
             {f_key = key; f_certIdentity = cert; f_sKeyId = keyId; f_mapSubject = subject; f_mapSenior = senior;}
         final PrivateKey f_key;
         final X509Certificate f_certIdentity;
         final String f_sKeyId;
-        final Map<String, X509Certificate> f_mapSubject;
-        final Map<String, X509Certificate> f_mapSenior;
+        final Map<String, Authority> f_mapSubject;
+        final Map<String, Authority> f_mapSenior;
         }
 
     @FunctionalInterface
@@ -2479,6 +2586,7 @@ public class X509PeerProofProvider
     private static final int JKS_TRUSTED_CERTIFICATE = 2;
     private static final int JKS_DIGEST_BYTES = 20;
     private static final int DER_INTEGER = 0x02;
+    private static final int DER_BIT_STRING = 0x03;
     private static final int DER_OCTET_STRING = 0x04;
     private static final int DER_NULL = 0x05;
     private static final int DER_OID = 0x06;
@@ -2534,6 +2642,8 @@ public class X509PeerProofProvider
         }
 
     private volatile PeerProofDependencies m_deps;
+    private final ProofAlgorithm f_algorithm;
+
     private final Object f_lifecycleLock = new Object();
     private final RefreshObserver f_refreshObserver;
     private final CredentialReader f_credentialReader;
