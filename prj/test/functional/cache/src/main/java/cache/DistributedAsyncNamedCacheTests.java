@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -190,7 +190,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokePutWhenVersionCompatible()
+    public void shouldInvokePutWhenVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -201,7 +201,7 @@ public class DistributedAsyncNamedCacheTests
 
         DistributedAsyncNamedCache async = new DistributedAsyncNamedCache<>(cache);
 
-        async.put("foo", "bar");
+        async.put("foo", "bar").get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<SingleEntryAsynchronousProcessor> captor = ArgumentCaptor.forClass(SingleEntryAsynchronousProcessor.class);
         verify(cache).invoke(eq("foo"), captor.capture());
@@ -211,7 +211,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokePutWhenNotVersionCompatible()
+    public void shouldInvokePutWhenNotVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -222,7 +222,7 @@ public class DistributedAsyncNamedCacheTests
 
         DistributedAsyncNamedCache async = new DistributedAsyncNamedCache<>(cache);
 
-        async.put("foo", "bar");
+        async.put("foo", "bar").get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<SingleEntryAsynchronousProcessor> captor = ArgumentCaptor.forClass(SingleEntryAsynchronousProcessor.class);
         verify(cache).invoke(eq("foo"), captor.capture());
@@ -232,7 +232,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokePutWithTTLWhenVersionCompatible()
+    public void shouldInvokePutWithTTLWhenVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -244,7 +244,7 @@ public class DistributedAsyncNamedCacheTests
         DistributedAsyncNamedCache async = new DistributedAsyncNamedCache<>(cache);
 
 
-        async.put("foo", "bar", 1000);
+        async.put("foo", "bar", 1000).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<SingleEntryAsynchronousProcessor> captor = ArgumentCaptor.forClass(SingleEntryAsynchronousProcessor.class);
         verify(cache).invoke(eq("foo"), captor.capture());
@@ -254,7 +254,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokePutWithTTLWhenNotVersionCompatible()
+    public void shouldInvokePutWithTTLWhenNotVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -266,7 +266,7 @@ public class DistributedAsyncNamedCacheTests
         DistributedAsyncNamedCache async = new DistributedAsyncNamedCache<>(cache);
 
 
-        async.put("foo", "bar", 1000);
+        async.put("foo", "bar", 1000).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<SingleEntryAsynchronousProcessor> captor = ArgumentCaptor.forClass(SingleEntryAsynchronousProcessor.class);
         verify(cache).invoke(eq("foo"), captor.capture());
@@ -276,14 +276,14 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokePutAll()
+    public void shouldInvokePutAll() throws Exception
         {
         NamedCache                 cache = spy(s_cache);
         DistributedAsyncNamedCache async = new DistributedAsyncNamedCache<>(cache);
 
         Map map = Map.of("Key-1", "Value-1", "Key-2", "Value-2", "Key-3", "Value-3");
 
-        async.putAll(map);
+        async.putAll(map).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<AsynchronousProcessor> captor = ArgumentCaptor.forClass(AsynchronousProcessor.class);
         verify(cache).invokeAll(eq(map.keySet()), captor.capture());
@@ -293,7 +293,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokePutAllWithTTLWhenVersionCompatible()
+    public void shouldInvokePutAllWithTTLWhenVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -306,7 +306,7 @@ public class DistributedAsyncNamedCacheTests
 
         Map map = Map.of("Key-1", "Value-1", "Key-2", "Value-2", "Key-3", "Value-3");
 
-        async.putAll(map, 1000L);
+        async.putAll(map, 1000L).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<AsynchronousProcessor> captor = ArgumentCaptor.forClass(AsynchronousProcessor.class);
         verify(cache).invokeAll(eq(map.keySet()), captor.capture());
@@ -354,7 +354,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokeRemoveAllKeysWhenVersionCompatible()
+    public void shouldInvokeRemoveAllKeysWhenVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -366,7 +366,7 @@ public class DistributedAsyncNamedCacheTests
         DistributedAsyncNamedCache async  = new DistributedAsyncNamedCache<>(cache);
         Set<String>                keys   = Set.of("One", "Two");
 
-        async.removeAll(keys);
+        async.removeAll(keys).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<AsynchronousProcessor> captor = ArgumentCaptor.forClass(AsynchronousProcessor.class);
         verify(cache).invokeAll(eq(keys), captor.capture());
@@ -376,7 +376,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokeRemoveAllKeysWhenNotVersionCompatible()
+    public void shouldInvokeRemoveAllKeysWhenNotVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -388,7 +388,7 @@ public class DistributedAsyncNamedCacheTests
         DistributedAsyncNamedCache async  = new DistributedAsyncNamedCache<>(cache);
         Set<String>                keys   = Set.of("One", "Two");
 
-        async.removeAll(keys);
+        async.removeAll(keys).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<AsynchronousProcessor> captor = ArgumentCaptor.forClass(AsynchronousProcessor.class);
         verify(cache).invokeAll(eq(keys), captor.capture());
@@ -398,7 +398,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokeRemoveAllWhenVersionCompatible()
+    public void shouldInvokeRemoveAllWhenVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -410,7 +410,7 @@ public class DistributedAsyncNamedCacheTests
         DistributedAsyncNamedCache async  = new DistributedAsyncNamedCache<>(cache);
         Filter                     filter = Filters.always();
 
-        async.removeAll(filter);
+        async.removeAll(filter).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<AsynchronousProcessor> captor = ArgumentCaptor.forClass(AsynchronousProcessor.class);
         verify(cache).invokeAll(eq(filter), captor.capture());
@@ -420,7 +420,7 @@ public class DistributedAsyncNamedCacheTests
         }
 
     @Test
-    public void shouldInvokeRemoveAllWhenNotVersionCompatible()
+    public void shouldInvokeRemoveAllWhenNotVersionCompatible() throws Exception
         {
         NamedCache   cache        = spy(s_cache);
         CacheService service      = cache.getService();
@@ -432,7 +432,7 @@ public class DistributedAsyncNamedCacheTests
         DistributedAsyncNamedCache async  = new DistributedAsyncNamedCache<>(cache);
         Filter                     filter = Filters.always();
 
-        async.removeAll(filter);
+        async.removeAll(filter).get(1, TimeUnit.MINUTES);
 
         ArgumentCaptor<AsynchronousProcessor> captor = ArgumentCaptor.forClass(AsynchronousProcessor.class);
         verify(cache).invokeAll(eq(filter), captor.capture());
