@@ -22,6 +22,7 @@ import com.tangosol.coherence.component.net.MemberSet;
 import com.tangosol.coherence.component.net.Security;
 import com.tangosol.coherence.component.util.SafeService;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.ClusterService;
+import com.tangosol.internal.net.security.PeerProofDependencies;
 import com.tangosol.internal.net.security.PeerProofProvider;
 import com.tangosol.internal.net.security.PeerProofReadiness;
 import com.tangosol.internal.net.security.SeniorMetadataProof;
@@ -50,6 +51,7 @@ import java.security.Principal;
 import java.security.PrivilegedAction;
 import java.security.KeyStore;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
@@ -84,6 +86,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeNoException;
 
 /**
  * StorageAccessAuthorizer routed operation coverage.
@@ -1043,6 +1046,92 @@ public class StorageAccessAuthorizerRouteTests
         }
 
     @Test
+    public void shouldVerifyMlDsaProofsAlongsideRsaAndRestoreRsaSigning() throws Exception
+        {
+        try
+            {
+            Signature.getInstance("ML-DSA-87");
+            }
+        catch (NoSuchAlgorithmException e)
+            {
+            assumeNoException("JCA must support ML-DSA-87", e);
+            }
+
+        String sAlgorithm = "ml-dsa-87";
+        Path store = s_credentialDir.resolve("client-ml-dsa.p12");
+        Path cert  = s_credentialDir.resolve("client-ml-dsa.pem");
+        byte[] rsaAuthorities = baselineAuthorities();
+        try
+            {
+            createCredentialWithKeyAlgorithm("peer-proof-client", store, cert, "ML-DSA-87", "KU=digitalSignature");
+            writeAuthorities(rsaAuthorities, Files.readAllBytes(cert));
+            assertTrue(refreshAllProviders());
+
+            PeerProofDependencies deps = new PeerProofDependencies()
+                    .setAlgorithmId(sAlgorithm)
+                    .setIdentityStoreUrl(store.toString()).setIdentityStoreType("PKCS12")
+                    .setIdentityAlias("peer-signing").setIdentityPasswordProvider(() -> PEER_PASSWORD.toCharArray())
+                    .addSubjectCertificateUrl(s_authorities.toString()).addSeniorCertificateUrl(s_authorities.toString())
+                    .setSubjectProofRequired(true).setSeniorMetadataProofRequired(true);
+            try (X509PeerProofProvider provider = new X509PeerProofProvider(deps))
+                {
+                provider.setLocalMemberName("peer-proof-client");
+                assertTrue(provider.getReadinessStatus(), provider.isReady());
+                s_member.invoke(new ResetSeniorProofCounts());
+                s_memberTwo.invoke(new ResetSeniorProofCounts());
+                s_member.invoke(new InstallPeerProofFault(ProofFault.OBSERVE_SENIOR, sAlgorithm));
+                s_memberTwo.invoke(new InstallPeerProofFault(ProofFault.OBSERVE_SENIOR, sAlgorithm));
+                try
+                    {
+                    installPeerProofProvider(provider);
+                    invokeWithProof("ml-dsa-migration");
+                    sendSeniorHeartbeat();
+                    awaitSeniorProofCount(true);
+                    }
+                finally
+                    {
+                    restorePeerProofProvider();
+                    s_member.invoke(new RestorePeerProofProvider());
+                    s_memberTwo.invoke(new RestorePeerProofProvider());
+                    }
+                }
+
+            assertThat(currentPeerProofProvider().getAlgorithmId(), is(X509PeerProofProvider.ALGORITHM_ID));
+            invokeWithProof("rsa-rollback");
+            }
+        finally
+            {
+            writeAuthorities(rsaAuthorities);
+            assertTrue(refreshAllProviders());
+            Files.deleteIfExists(store);
+            Files.deleteIfExists(cert);
+            }
+        }
+
+    private void invokeWithProof(String sPrincipal)
+        {
+        String sCache = "authorized-peer-proof-" + sPrincipal;
+        Subject.doAs(subject(sPrincipal), (PrivilegedAction<Void>) () ->
+            {
+            NamedCache cache = getNamedCache(sCache);
+            try
+                {
+                cache.put("key", "before");
+                cache.invoke("key", new UpdaterProcessor((ValueUpdater) null, "verified"));
+                assertThat(cache.get("key"), is("verified"));
+                }
+            finally
+                {
+                cache.destroy();
+                }
+            return null;
+            });
+        assertTrue("The storage authorizer did not receive the verified subject",
+                getEvents().stream().anyMatch(event -> event.getReason() == StorageAccessAuthorizer.REASON_INVOKE
+                        && sCache.equals(event.getCacheName()) && event.getPrincipals().contains(sPrincipal)));
+        }
+
+    @Test
     public void shouldRejectNonSeniorClaimBeforeRealPanicAction() throws Exception
         {
         s_cSeniorProofInvalid.set(0);
@@ -1749,9 +1838,19 @@ public class StorageAccessAuthorizerRouteTests
 
     private static void createCredential(String sMember, Path store, Path cert, String... extensions) throws Exception
         {
+        createCredentialWithKeyAlgorithm(sMember, store, cert, "RSA", extensions);
+        }
+
+    private static void createCredentialWithKeyAlgorithm(String sMember, Path store, Path cert, String sKeyAlgorithm,
+            String... extensions) throws Exception
+        {
         List<String> args = new ArrayList<>(Arrays.asList("-genkeypair", "-alias", "peer-signing",
-                "-keyalg", "RSA", "-keysize", "2048", "-validity", "365", "-dname", "CN=" + sMember,
+                "-keyalg", sKeyAlgorithm, "-validity", "365", "-dname", "CN=" + sMember,
                 "-ext", "SAN=uri:" + X509PeerProofProvider.issuerId(sMember)));
+        if ("RSA".equals(sKeyAlgorithm))
+            {
+            args.addAll(Arrays.asList("-keysize", "2048"));
+            }
         for (String extension : extensions)
             {
             args.add("-ext");
@@ -2049,17 +2148,25 @@ public class StorageAccessAuthorizerRouteTests
         {
         public InstallPeerProofFault(ProofFault fault)
             {
+            this(fault, null);
+            }
+
+        public InstallPeerProofFault(ProofFault fault, String sObservedAlgorithm)
+            {
             f_fault = fault;
+            f_sObservedAlgorithm = sObservedAlgorithm;
             }
 
         @Override
         public Void call()
             {
-            installPeerProofProvider(new FaultingPeerProofProvider(currentPeerProofProvider(), f_fault));
+            installPeerProofProvider(new FaultingPeerProofProvider(currentPeerProofProvider(), f_fault,
+                    f_sObservedAlgorithm));
             return null;
             }
 
         private final ProofFault f_fault;
+        private final String f_sObservedAlgorithm;
         }
 
     public static class RestorePeerProofProvider
@@ -2224,8 +2331,14 @@ public class StorageAccessAuthorizerRouteTests
         {
         FaultingPeerProofProvider(PeerProofProvider delegate, ProofFault fault)
             {
+            this(delegate, fault, null);
+            }
+
+        FaultingPeerProofProvider(PeerProofProvider delegate, ProofFault fault, String sObservedAlgorithm)
+            {
             f_delegate = delegate;
             f_fault = fault;
+            f_sObservedAlgorithm = sObservedAlgorithm;
             }
 
         @Override
@@ -2382,7 +2495,8 @@ public class StorageAccessAuthorizerRouteTests
                 long now)
             {
             SeniorMetadataProofVerification result = f_delegate.verifyProof(proof, expected, now);
-            if (f_fault == ProofFault.OBSERVE_SENIOR)
+            if (f_fault == ProofFault.OBSERVE_SENIOR && (f_sObservedAlgorithm == null
+                    || (expected != null && f_sObservedAlgorithm.equals(expected.getAlgorithmId()))))
                 {
                 (result.isValid() ? s_cSeniorProofValid : s_cSeniorProofInvalid).incrementAndGet();
                 }
@@ -2420,6 +2534,7 @@ public class StorageAccessAuthorizerRouteTests
 
         private final PeerProofProvider f_delegate;
         private final ProofFault f_fault;
+        private final String f_sObservedAlgorithm;
         }
 
     private static class ReadinessBarrierPeerProofProvider

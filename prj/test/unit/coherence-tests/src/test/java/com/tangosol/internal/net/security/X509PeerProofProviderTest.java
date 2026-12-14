@@ -23,6 +23,11 @@ import java.nio.file.Path;
 import java.io.IOException;
 import java.io.InputStream;
 
+import java.security.KeyStore;
+import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
+import java.security.Signature;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -42,12 +47,14 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeNoException;
 
 /**
  * Product-credential tests for the PEER X.509 proof provider.
@@ -117,6 +124,109 @@ public class X509PeerProofProviderTest
         assertTrue(provider.verifyProof(provider.createProof(subject), subject, now).isValid());
         assertTrue(provider.verifyProof(provider.createProof(senior), senior, now).isValid());
         assertTrue(provider.isSeniorMetadataProofAuthority(senior));
+        }
+
+    @Test
+    public void shouldVerifyMlDsa44AndLegacyRsaProofsDuringRotation() throws Exception
+        {
+        assertMlDsaAndRsaProofs("ml-dsa-44", "ML-DSA-44", 2420);
+        }
+
+    @Test
+    public void shouldVerifyMlDsa65AndLegacyRsaProofsDuringRotation() throws Exception
+        {
+        assertMlDsaAndRsaProofs("ml-dsa-65", "ML-DSA-65", 3309);
+        }
+
+    @Test
+    public void shouldVerifyMlDsa87AndLegacyRsaProofsDuringRotation() throws Exception
+        {
+        assertMlDsaAndRsaProofs("ml-dsa-87", "ML-DSA-87", 4627);
+        }
+
+    private void assertMlDsaAndRsaProofs(String sAlgorithmId, String sJcaAlgorithm, int cbSignature)
+            throws Exception
+        {
+        try
+            {
+            Signature.getInstance(sJcaAlgorithm);
+            }
+        catch (NoSuchAlgorithmException e)
+            {
+            assumeNoException("JCA must support " + sJcaAlgorithm, e);
+            }
+
+        Credential mldsa = credentialForMember(sAlgorithmId, sAlgorithmId, sJcaAlgorithm,
+                List.of("KU=digitalSignature"));
+        Path overlap = s_dir.resolve(sAlgorithmId + "-overlap.pem");
+        Files.writeString(overlap, Files.readString(s_memberOne.f_cert) + "\n" + Files.readString(mldsa.f_cert));
+        X509PeerProofProvider rsa = provider(s_memberOne, overlap, overlap);
+        X509PeerProofProvider pqc = provider(mldsa, overlap, overlap, sAlgorithmId);
+        long now = System.currentTimeMillis();
+
+        assertTrue(pqc.getReadinessStatus(), pqc.isReady());
+        assertEquals(sAlgorithmId, pqc.getAlgorithmId());
+        assertEquals(X509PeerProofProvider.ALGORITHM_ID, rsa.getAlgorithmId());
+
+        SubjectProofPayload subjectPqc = subject(pqc, now, now + 60_000L);
+        SeniorMetadataProofPayload seniorPqc = senior(pqc, now, now + 60_000L);
+        byte[] subjectProof = pqc.createProof(subjectPqc);
+        byte[] seniorProof = pqc.createProof(seniorPqc);
+        assertEquals(cbSignature, SubjectProof.fromByteArray(subjectProof).getProofBytes().length);
+        assertEquals(cbSignature, SeniorMetadataProof.fromByteArray(seniorProof).getProofBytes().length);
+        assertTrue(subjectProof.length <= SubjectProof.MAX_ENCODED_BYTES);
+        assertTrue(seniorProof.length <= SeniorMetadataProof.MAX_ENCODED_BYTES);
+        assertTrue(rsa.verifyProof(subjectProof, subjectPqc, now).isValid());
+        assertTrue(rsa.verifyProof(seniorProof, seniorPqc, now).isValid());
+
+        // The RSA sender retains the existing wire identifiers and signature algorithm.
+        SubjectProofPayload subjectRsa = subject(rsa, now, now + 60_000L);
+        SeniorMetadataProofPayload seniorRsa = senior(rsa, now, now + 60_000L);
+        KeyStore legacyStore = KeyStore.getInstance("PKCS12");
+        try (InputStream in = Files.newInputStream(s_memberOne.f_store))
+            {
+            legacyStore.load(in, PASSWORD.toCharArray());
+            }
+        PrivateKey legacyKey = (PrivateKey) legacyStore.getKey(ALIAS, PASSWORD.toCharArray());
+        byte[] legacySubject = new SubjectProof(subjectRsa, signLegacy(legacyKey, subjectRsa.toByteArray()))
+                .toByteArray();
+        byte[] legacySenior = new SeniorMetadataProof(seniorRsa, signLegacy(legacyKey, seniorRsa.toByteArray()))
+                .toByteArray();
+        assertArrayEquals(legacySubject, rsa.createProof(subjectRsa));
+        assertArrayEquals(legacySenior, rsa.createProof(seniorRsa));
+        assertTrue(pqc.verifyProof(legacySubject, subjectRsa, now).isValid());
+        assertTrue(pqc.verifyProof(legacySenior, seniorRsa, now).isValid());
+
+        SubjectProofPayload wrongAlgorithm = payload(X509PeerProofProvider.ALGORITHM_ID, pqc.getKeyId(),
+                pqc.getIssuerId(), now, now + 60_000L);
+        assertEquals(SubjectProofVerification.Status.WRONG_ALGORITHM,
+                rsa.verifyProof(encoded(wrongAlgorithm), wrongAlgorithm, now).getStatus());
+        String sWrongParameterSet = "ml-dsa-44".equals(sAlgorithmId) ? "ml-dsa-87" : "ml-dsa-44";
+        assertFalse(provider(mldsa, overlap, overlap, sWrongParameterSet).isReady());
+
+        byte[] signature = SubjectProof.fromByteArray(subjectProof).getProofBytes();
+        signature[0] ^= 1;
+        assertEquals(SubjectProofVerification.Status.PROOF_MISMATCH,
+                rsa.verifyProof(new SubjectProof(subjectPqc, signature).toByteArray(),
+                        subjectPqc, now).getStatus());
+        assertEquals(SeniorMetadataProofVerification.Status.EXPIRED,
+                rsa.verifyProof(seniorProof, seniorPqc,
+                        seniorPqc.getExpiresAtMillis() + X509PeerProofProvider.CLOCK_SKEW_MILLIS + 1).getStatus());
+
+        // Removing an RSA verifier's staged trust for the ML-DSA leaf rejects both roles.
+        X509PeerProofProvider withoutPqcTrust = provider();
+        assertEquals(SubjectProofVerification.Status.UNKNOWN_KEY,
+                withoutPqcTrust.verifyProof(subjectProof, subjectPqc, now).getStatus());
+        assertEquals(SeniorMetadataProofVerification.Status.UNKNOWN_KEY,
+                withoutPqcTrust.verifyProof(seniorProof, seniorPqc, now).getStatus());
+        }
+
+    private static byte[] signLegacy(PrivateKey key, byte[] bytes) throws Exception
+        {
+        Signature signature = Signature.getInstance("SHA256withRSA");
+        signature.initSign(key);
+        signature.update(bytes);
+        return signature.sign();
         }
 
     @Test
@@ -2019,7 +2129,13 @@ public class X509PeerProofProviderTest
 
     private static X509PeerProofProvider provider(Credential identity, Path subject, Path senior)
         {
-        X509PeerProofProvider provider = new X509PeerProofProvider(dependencies(identity, subject, senior));
+        return provider(identity, subject, senior, X509PeerProofProvider.ALGORITHM_ID);
+        }
+
+    private static X509PeerProofProvider provider(Credential identity, Path subject, Path senior, String sAlgorithm)
+        {
+        X509PeerProofProvider provider = new X509PeerProofProvider(
+                dependencies(identity, subject, senior).setAlgorithmId(sAlgorithm));
         s_providers.add(provider);
         provider.setLocalMemberName(identity.f_name);
         provider.observeMemberNames(Collections.singleton(identity.f_name));
@@ -2997,11 +3113,21 @@ public class X509PeerProofProviderTest
 
     private static Credential credentialForMember(String label, String name, String... extensions) throws Exception
         {
+        return credentialForMember(label, name, "RSA", Arrays.asList(extensions));
+        }
+
+    private static Credential credentialForMember(String label, String name, String sJcaAlgorithm,
+            List<String> extensions) throws Exception
+        {
         Path store = s_dir.resolve(label + ".p12");
         Path cert  = s_dir.resolve(label + ".pem");
         List<String> args = new ArrayList<>(Arrays.asList("-genkeypair", "-alias", ALIAS,
-                "-keyalg", "RSA", "-keysize", "2048", "-validity", "365", "-dname", "CN=" + name,
+                "-keyalg", sJcaAlgorithm, "-validity", "365", "-dname", "CN=" + name,
                 "-ext", "SAN=uri:" + X509PeerProofProvider.issuerId(name)));
+        if ("RSA".equals(sJcaAlgorithm))
+            {
+            Collections.addAll(args, "-keysize", "2048");
+            }
         for (String extension : extensions)
             {
             args.add("-ext");
