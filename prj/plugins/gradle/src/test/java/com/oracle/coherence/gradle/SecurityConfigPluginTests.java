@@ -138,7 +138,7 @@ public class SecurityConfigPluginTests
     void shouldGenerateMainAndTestSecurityConfig()
             throws IOException
         {
-        setupBuild("securityConfig {\n    processTestClasses = true\n}\n");
+        setupBuild("securityConfig {\n    processTestClasses = true\n}\n\ntest {\n    failOnNoDiscoveredTests = false\n}\n");
         copyTestProject("test-security-config", m_gradleProjectRootDirectory);
 
         BuildResult result = runner("test", "--info").build();

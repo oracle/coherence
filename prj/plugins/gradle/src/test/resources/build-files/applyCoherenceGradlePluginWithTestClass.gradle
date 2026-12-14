@@ -25,3 +25,7 @@ portableTypes {
 securityConfig {
     skip = true
 }
+
+test {
+    failOnNoDiscoveredTests = false
+}
