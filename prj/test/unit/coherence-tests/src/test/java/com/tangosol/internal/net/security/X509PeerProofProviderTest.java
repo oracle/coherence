@@ -3134,6 +3134,10 @@ public class X509PeerProofProviderTest
             {
             Collections.addAll(args, "-keysize", "2048");
             }
+        else
+            {
+            Collections.addAll(args, "-sigalg", sJcaAlgorithm);
+            }
         for (String extension : extensions)
             {
             args.add("-ext");
