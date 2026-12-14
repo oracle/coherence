@@ -43,6 +43,7 @@ import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpResponse;
 import io.netty.handler.codec.http.HttpChunkedInput;
 import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.HttpDecoderConfig;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpHeaders;
@@ -53,6 +54,7 @@ import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http.TooLongHttpHeaderException;
 
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.JdkSslContext;
@@ -62,6 +64,7 @@ import io.netty.handler.stream.ChunkedInput;
 import io.netty.handler.stream.ChunkedWriteHandler;
 
 import io.netty.util.CharsetUtil;
+import io.netty.util.ReferenceCountUtil;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -146,6 +149,50 @@ import org.glassfish.hk2.utilities.binding.AbstractBinder;
 public class NettyHttpServer
         extends AbstractHttpServer
     {
+    // ----- constructors --------------------------------------------------
+
+    /**
+     * Construct a server with an aggregate HTTP/1.x request-header limit of 8,192 bytes.
+     */
+    public NettyHttpServer()
+        {
+        this(8192);
+        }
+
+    /**
+     * Construct a server with a per-acceptor aggregate HTTP/1.x request-header limit.
+     * The decoder counts the bytes in the header lines, excluding line terminators.
+     * The request line has its own limit.
+     * <p>
+     * Configure the limit in the cache configuration's HTTP acceptor. The
+     * following configuration allows up to 64 KiB of headers.
+     * <pre>{@code
+     * <http-acceptor>
+     *   <class-name>com.tangosol.coherence.http.netty.NettyHttpServer</class-name>
+     *   <init-params>
+     *     <init-param>
+     *       <param-type>int</param-type>
+     *       <param-value>65536</param-value>
+     *     </init-param>
+     *   </init-params>
+     * </http-acceptor>
+     * }</pre>
+     * The server sends HTTP 431 and closes the connection if a request exceeds the limit.
+     * Configure the limits on upstream proxies for the same traffic.
+     *
+     * @param cbMaxRequestHeaderSize  the maximum sum of the header line sizes, in bytes
+     *                               (1 through 131,072)
+     *
+     * @throws IllegalArgumentException if the limit is outside the supported range
+     *
+     * @since 26.1.0.0.1
+     */
+    public NettyHttpServer(int cbMaxRequestHeaderSize)
+        {
+        Base.checkRange(cbMaxRequestHeaderSize, 1, 128 * 1024, "maximum request header size");
+        f_cbMaxRequestHeaderSize = cbMaxRequestHeaderSize;
+        }
+
     // ----- AbstractHttpServer implementation ------------------------------
 
     /**
@@ -503,7 +550,7 @@ public class NettyHttpServer
                                                                   ? ClientAuth.REQUIRE
                                                                   : ClientAuth.NONE).newHandler(ch.alloc()));
                 }
-            p.addLast(new HttpServerCodec());
+            p.addLast(new HttpServerCodec(new HttpDecoderConfig().setMaxHeaderSize(f_cbMaxRequestHeaderSize)));
             p.addLast(new ChunkedWriteHandler());
             p.addLast(new NettyServerHandler(uriBase, f_container));
             }
@@ -691,6 +738,24 @@ public class NettyHttpServer
                 long ldtStart = Base.getLastSafeTimeMillis();
 
                 final HttpRequest req = (HttpRequest) msg;
+
+                if (req.decoderResult().isFailure())
+                    {
+                    try
+                        {
+                        HttpResponseStatus status = req.decoderResult().cause() instanceof TooLongHttpHeaderException
+                                                    ? HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE
+                                                    : HttpResponseStatus.BAD_REQUEST;
+                        incrementErrors();
+                        logStatusCount(status.code());
+                        sendErrorAndClose(ctx, req, status);
+                        }
+                    finally
+                        {
+                        ReferenceCountUtil.release(msg);
+                        }
+                    return;
+                    }
 
                 if (m_bodyCurrent != null && !m_bodyCurrent.isComplete())
                     {
@@ -979,9 +1044,13 @@ public class NettyHttpServer
 
         protected void sendBadRequestAndClose(ChannelHandlerContext ctx, HttpRequest req)
             {
+            sendErrorAndClose(ctx, req, HttpResponseStatus.BAD_REQUEST);
+            }
+
+        private void sendErrorAndClose(ChannelHandlerContext ctx, HttpRequest req, HttpResponseStatus status)
+            {
             HttpVersion version = req == null ? HttpVersion.HTTP_1_1 : req.protocolVersion();
-            DefaultFullHttpResponse response =
-                    new DefaultFullHttpResponse(version, HttpResponseStatus.BAD_REQUEST);
+            DefaultFullHttpResponse response = new DefaultFullHttpResponse(version, status);
 
             response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
             response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
@@ -2143,6 +2212,11 @@ public class NettyHttpServer
         }
 
     // ---- data members ----------------------------------------------------
+
+    /**
+     * Maximum aggregate HTTP/1.x request-header size in bytes.
+     */
+    private final int f_cbMaxRequestHeaderSize;
 
     /**
      * Dependency injection {@link Type} for {@link ChannelHandlerContext}.
