@@ -21,6 +21,7 @@
 
   <properties>
     <module.name>com.oracle.coherence.rag</module.name>
+    <djl.version>0.33.0</djl.version>
 
     <!-- this module should be published -->
     <maven.deploy.skip>false</maven.deploy.skip>
@@ -92,6 +93,18 @@
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-to-slf4j</artifactId>
+    </dependency>
+
+    <!-- DJL 0.33.0 supports the glibc 2.28 runtime on Oracle Linux 8. -->
+    <dependency>
+      <groupId>ai.djl</groupId>
+      <artifactId>api</artifactId>
+      <version>${djl.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>ai.djl.huggingface</groupId>
+      <artifactId>tokenizers</artifactId>
+      <version>${djl.version}</version>
     </dependency>
 
     <!-- Helidon dependencies -->
