@@ -185,8 +185,9 @@ public class MldsaDefaultControllerTests
         Path store = dir.resolve(sAlias + ".p12");
         String sKeytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
         Process process = new ProcessBuilder(sKeytool, "-genkeypair", "-alias", sAlias,
-                "-keyalg", sAlgorithm, "-dname", "CN=" + sAlias, "-validity", "2", "-storetype", "PKCS12",
-                "-keystore", store.toString(), "-storepass", PASSWORD, "-noprompt").redirectErrorStream(true).start();
+                "-keyalg", sAlgorithm, "-sigalg", sAlgorithm, "-dname", "CN=" + sAlias, "-validity", "2",
+                "-storetype", "PKCS12", "-keystore", store.toString(), "-storepass", PASSWORD, "-noprompt")
+                .redirectErrorStream(true).start();
         String sOutput = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(sOutput, 0, process.waitFor());
         return store;

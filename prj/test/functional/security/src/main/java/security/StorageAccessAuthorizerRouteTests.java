@@ -1851,6 +1851,10 @@ public class StorageAccessAuthorizerRouteTests
             {
             args.addAll(Arrays.asList("-keysize", "2048"));
             }
+        else if (sKeyAlgorithm.startsWith("ML-DSA-"))
+            {
+            args.addAll(Arrays.asList("-sigalg", sKeyAlgorithm));
+            }
         for (String extension : extensions)
             {
             args.add("-ext");
