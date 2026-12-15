@@ -6,13 +6,23 @@
  */
 package com.tangosol.persistence.bdb;
 
+import com.oracle.coherence.persistence.PersistenceException;
+import com.oracle.coherence.persistence.PersistentStore;
+
+import com.tangosol.io.ReadBuffer;
+
 import com.tangosol.persistence.AbstractPersistenceManagerTest;
 import com.tangosol.persistence.AbstractPersistenceManager;
 
 import java.io.File;
 import java.io.IOException;
 
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
+
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Test;
 
@@ -79,6 +89,74 @@ public class BerkeleyDBManagerTest
 
             managerImpl.delete(TEST_STORE_ID, false);
             assertEquals(0, map.size());
+            }
+        }
+
+    @Test
+    public void testCopyFailsWhenSourceDirectoryCannotBeListed()
+            throws Exception
+        {
+        PersistentStore<ReadBuffer> storeFrom = m_manager.open(TEST_STORE_ID, null);
+        denyDirectoryList(m_fileStore);
+        try
+            {
+            try
+                {
+                m_manager.open(TEST_FROM_STORE_ID, storeFrom);
+                fail("expected PersistenceException when the source directory cannot be listed");
+                }
+            catch (PersistenceException e)
+                {
+                assertFalse(new File(m_fileData, TEST_FROM_STORE_ID).exists());
+                }
+            }
+        finally
+            {
+            allowDirectoryList(m_fileStore);
+            }
+        }
+
+    private static void denyDirectoryList(File fileDir)
+            throws Exception
+        {
+        if (fileDir.toPath().getFileSystem().supportedFileAttributeViews().contains("posix"))
+            {
+            Set<PosixFilePermission> setPerm = Files.getPosixFilePermissions(fileDir.toPath());
+            setPerm.remove(PosixFilePermission.OWNER_READ);
+            setPerm.remove(PosixFilePermission.GROUP_READ);
+            setPerm.remove(PosixFilePermission.OTHERS_READ);
+            Files.setPosixFilePermissions(fileDir.toPath(), setPerm);
+            }
+        else
+            {
+            runAcl("icacls", fileDir.getAbsolutePath(), "/deny", System.getProperty("user.name") + ":(R)");
+            }
+        }
+
+    private static void allowDirectoryList(File fileDir)
+            throws Exception
+        {
+        if (fileDir.toPath().getFileSystem().supportedFileAttributeViews().contains("posix"))
+            {
+            Set<PosixFilePermission> setPerm = EnumSet.allOf(PosixFilePermission.class);
+            setPerm.remove(PosixFilePermission.OTHERS_WRITE);
+            setPerm.remove(PosixFilePermission.GROUP_WRITE);
+            Files.setPosixFilePermissions(fileDir.toPath(), setPerm);
+            }
+        else
+            {
+            runAcl("icacls", fileDir.getAbsolutePath(), "/remove:d", System.getProperty("user.name"));
+            }
+        }
+
+    private static void runAcl(String... asCmd)
+            throws Exception
+        {
+        Process process = new ProcessBuilder(asCmd).redirectErrorStream(true).start();
+        byte[]  abOut   = process.getInputStream().readAllBytes();
+        if (process.waitFor() != 0)
+            {
+            throw new IOException(new String(abOut));
             }
         }
     }
