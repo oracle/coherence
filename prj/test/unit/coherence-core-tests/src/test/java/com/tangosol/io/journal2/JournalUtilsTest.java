@@ -28,6 +28,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Unit tests for {@link JournalUtils}.
@@ -55,8 +56,35 @@ public class JournalUtilsTest
 
     @Test
     public void testDiscoverFileIdsEmptyDirectory()
+            throws Exception
         {
         assertTrue(JournalUtils.discoverFileIds(m_fileDir).isEmpty());
+        }
+
+    @Test
+    public void testDiscoverFileIdsMissingDirectoryReturnsEmpty()
+            throws Exception
+        {
+        File fileMissing = new File(m_fileDir, "missing");
+
+        assertTrue(JournalUtils.discoverFileIds(fileMissing).isEmpty());
+        }
+
+    @Test
+    public void testDiscoverFileIdsThrowsWhenListingFails()
+            throws Exception
+        {
+        File fileDir = new UnlistableDirectory(m_fileDir);
+
+        try
+            {
+            JournalUtils.discoverFileIds(fileDir);
+            fail("expected IOException when the directory cannot be listed");
+            }
+        catch (IOException e)
+            {
+            assertTrue(e.getMessage().contains("unlistable"));
+            }
         }
 
     @Test
@@ -403,6 +431,36 @@ public class JournalUtilsTest
         PartitionJournal       journal = new PartitionJournal(m_fileDir, config);
         journal.open();
         return journal;
+        }
+
+    /**
+     * Directory whose {@link File#listFiles()} fails the way the JDK does
+     * when a directory cannot be listed.
+     */
+    private static class UnlistableDirectory
+            extends File
+        {
+        private UnlistableDirectory(File dir)
+            {
+            super(dir, "unlistable");
+            }
+
+        @Override
+        public boolean isDirectory()
+            {
+            return true;
+            }
+
+        @Override
+        public File[] listFiles()
+            {
+            return null;
+            }
+
+        /**
+         * Serialization id. {@link File} is serializable.
+         */
+        private static final long serialVersionUID = 1L;
         }
 
     /**
