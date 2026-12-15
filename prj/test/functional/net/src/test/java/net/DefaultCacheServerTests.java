@@ -15,6 +15,7 @@ import com.tangosol.net.DefaultCacheServer;
 
 import java.io.IOException;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -129,16 +130,28 @@ public class DefaultCacheServerTests
      * Test the entry point to DCS, main, functions as expected.
      */
     @Test
-    public void mainTest()
-            throws IOException
+    public void mainTest() throws Exception
         {
-        s_scheduler.submit(
-            () -> DefaultCacheServer.main(new String[] {"override-cache-config.xml", "1"}));
+        Future<?> main = s_scheduler.submit(
+                () -> DefaultCacheServer.main(new String[] {"override-cache-config.xml", "1"}));
 
-        Eventually.assertThat(invoking(hasThreadGroupSize(greaterThan(0))).
-            matches("OverriddenExamplesPartitionedPofCache"), is(true));
+        try
+            {
+            Eventually.assertThat(invoking(hasThreadGroupSize(greaterThan(0))).
+                matches("OverriddenExamplesPartitionedPofCache"), is(true));
 
-        DefaultCacheServer.shutdown();
+            // the service thread group appears before the server finishes registering its monitor
+            CompletableFuture.runAsync(DefaultCacheServer.getInstance()::waitForServiceStart)
+                    .get(5, TimeUnit.MINUTES);
+            }
+        finally
+            {
+            if (!main.isDone())
+                {
+                DefaultCacheServer.shutdown();
+                }
+            main.get(5, TimeUnit.MINUTES);
+            }
 
         Eventually.assertThat(invoking(hasThreadGroupSize(anyOf(nullValue(), is(0)))).
             matches("OverriddenExamplesPartitionedPofCache"), is(true));
