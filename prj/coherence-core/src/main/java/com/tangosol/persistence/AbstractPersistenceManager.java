@@ -175,7 +175,7 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
         // validate the store ID
         sId = validatePersistentStoreId(sId);
 
-        AbstractPersistentStore store = f_mapStores.remove(sId);
+        PS store = f_mapStores.remove(sId);
         if (store != null)
             {
             if (!store.f_setDeletedIds.isEmpty())
@@ -203,7 +203,18 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                 // reset the guardian timeout to the default
                 GuardSupport.heartbeat();
                 }
-            store.release();
+            try
+                {
+                store.release();
+                }
+            catch (RuntimeException e)
+                {
+                // The store was removed before release. Put it back so a later
+                // close can retry the extent-id write. Leave a store that was
+                // opened under this id while release was in progress.
+                f_mapStores.putIfAbsent(sId, store);
+                throw e;
+                }
             }
         }
 
@@ -548,10 +559,18 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                 }
             }
 
-        // close all open stores
+        // A failed store release must not skip the remaining stores. close()
+        // calls release on one store and reports that failure to the caller.
         for (AbstractPersistentStore store : f_mapStores.values())
             {
-            store.release();
+            try
+                {
+                store.release();
+                }
+            catch (RuntimeException e)
+                {
+                Logger.warn("Failed to release persistent store \"" + store.getId() + '"', e);
+                }
             }
 
         // Note: we mark the PM as released and then clear the stores, while
@@ -1867,15 +1886,7 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
             lockWrite();
             try
                 {
-                // cleanup
-                try
-                    {
-                    releaseInternal();
-                    }
-                catch (Throwable e)
-                    {
-                    // ignore
-                    }
+                releaseInternal();
                 setState(STORE_STATE_CLOSED);
                 f_setExtentIds.clear();
                 f_setDeletedIds.clear();

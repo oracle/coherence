@@ -1095,7 +1095,7 @@ public class JournalPersistenceManager
 
             if (failure != null)
                 {
-                // the generic store release ignores exceptions; retain the diagnostic
+                // close() reports this failure; manager shutdown still releases the other stores
                 Logger.warn("Failed to release journal store \"" + f_dirStore
                         + "\"; journal handle cleanup was attempted for all extents.", failure);
                 throw ensurePersistenceException(failure);
