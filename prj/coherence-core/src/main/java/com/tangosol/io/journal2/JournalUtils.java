@@ -88,12 +88,26 @@ final class JournalUtils
      *
      * @param dir  partition directory
      *
-     * @return sorted journal file ids
+     * @return sorted journal file ids; empty when {@code dir} is missing
+     *
+     * @throws IOException when {@code dir} is a directory and it cannot be listed
      */
     static List<Integer> discoverFileIds(File dir)
+            throws IOException
         {
         File[] aFile = dir.listFiles();
-        if (aFile == null || aFile.length == 0)
+        if (aFile == null)
+            {
+            // listFiles returns null for a missing path and for a directory
+            // that cannot be listed. Only the directory case is a failure.
+            // A missing extent directory stays an empty result.
+            if (dir.isDirectory())
+                {
+                throw new IOException("unable to list journal directory: " + dir);
+                }
+            return Collections.emptyList();
+            }
+        if (aFile.length == 0)
             {
             return Collections.emptyList();
             }
