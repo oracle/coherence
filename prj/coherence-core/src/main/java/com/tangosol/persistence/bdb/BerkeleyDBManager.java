@@ -565,7 +565,7 @@ public class BerkeleyDBManager
                                 public FileVisitResult visitFileFailed(Path file, IOException exc)
                                         throws IOException
                                     {
-                                    return FileVisitResult.CONTINUE;
+                                    throw exc;
                                     }
                                 });
 
