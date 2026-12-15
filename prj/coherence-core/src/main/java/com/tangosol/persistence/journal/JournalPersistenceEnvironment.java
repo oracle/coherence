@@ -425,7 +425,12 @@ public class JournalPersistenceEnvironment
             }
 
         File[] aChildren = fileActive.listFiles();
-        if (aChildren == null || aChildren.length == 0)
+        if (aChildren == null)
+            {
+            throw ensurePersistenceException(new IOException(
+                    "unable to list legacy persistence directory: " + fileActive));
+            }
+        if (aChildren.length == 0)
             {
             return;
             }
