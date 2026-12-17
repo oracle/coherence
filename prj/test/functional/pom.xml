@@ -256,22 +256,6 @@
       </properties>
     </profile>
 
-    <!-- stages 3 and 4 use a group configuration to split the federation tests into two stages -->
-    <profile>
-      <id>stage3</id>
-      <build>
-          <plugins>
-              <plugin>
-              <groupId>org.apache.maven.plugins</groupId>
-              <artifactId>maven-failsafe-plugin</artifactId>
-              <configuration>
-                  <groups>com.oracle.coherence.ce.testing.util.GroupOne</groups>
-              </configuration>
-            </plugin>
-          </plugins>
-      </build>
-    </profile>
-
     <profile>
       <id>stage4</id>
       <build>
