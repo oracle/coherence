@@ -17,6 +17,7 @@ import com.tangosol.config.xml.XmlSimpleName;
 
 import com.tangosol.run.xml.XmlElement;
 import com.tangosol.run.xml.XmlHelper;
+import com.tangosol.run.xml.XmlValue;
 
 import javax.net.ssl.HostnameVerifier;
 
@@ -47,10 +48,21 @@ public class SSLHostnameVerifierProcessor
         builder.setBuilder((ParameterizedBuilder<HostnameVerifier>)
                                    ElementProcessorHelper.processParameterizedBuilder(context, xmlElement));
         XmlElement xmlAction = xmlElement.getElement("action");
-        if (xmlAction != null && xmlAction.getAttribute(
-                SSLHostnameVerifierPreprocessor.ATTR_SYSTEM_PROPERTY_DEFAULT) != null)
+        if (xmlAction != null)
             {
-            builder.setSystemPropertyDefault(true);
+            builder.setSystemPropertyDefault(xmlAction.getAttribute(
+                    SSLHostnameVerifierPreprocessor.ATTR_SYSTEM_PROPERTY_DEFAULT) != null);
+            XmlValue xmlMode = xmlAction.getAttribute("mode");
+            if (xmlMode != null)
+                {
+                String sMode = xmlMode.getString().trim();
+                if (!"all".equals(sMode) && !"compatibility".equals(sMode))
+                    {
+                    throw new ConfigurationException("Invalid hostname verifier action mode '" + sMode + "'.",
+                            "Use 'compatibility' or 'all'.");
+                    }
+                builder.setAllowInHardenedMode("all".equals(sMode));
+                }
             }
         return builder;
         }
