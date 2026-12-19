@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -22,7 +22,9 @@ import com.tangosol.util.MapListener;
 import java.time.Duration;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -46,6 +48,68 @@ import static org.mockito.Mockito.verify;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class CaffeineCacheTest
     {
+    @Test
+    public void shouldRetainEntriesWhenOwnerHandlesHighUnits()
+        {
+        CaffeineCache cache = new CaffeineCache();
+        AtomicInteger calls = new AtomicInteger();
+        cache.setUnitCalculator(new UnitCalculator()
+            {
+            @Override
+            public int calculateUnits(Object key, Object value)
+                {
+                return (Integer) value;
+                }
+
+            @Override
+            public String getName()
+                {
+                return "value";
+                }
+            });
+        cache.setHighUnits(3, calls::incrementAndGet);
+
+        cache.put("a", 1);
+        cache.putIfAbsent("b", 2);
+        assertThat(calls.get(), is(0));
+        cache.compute("a", (key, value) -> 2);
+        assertThat(calls.get(), is(1));
+        assertThat(cache.size(), is(2));
+        assertThat(cache.getUnits(), is(4));
+
+        cache.remove("b");
+        cache.merge("a", 1, (oldValue, value) -> (Integer) oldValue + (Integer) value);
+        assertThat(calls.get(), is(1));
+        cache.setHighUnits(2);
+        assertThat(calls.get(), is(2));
+        assertThat(cache.get("a"), is(3));
+
+        cache.setHighUnits(0);
+        cache.put("c", 5);
+        assertThat(calls.get(), is(2));
+        assertThat(cache.size(), is(2));
+        }
+
+    @Test
+    public void shouldCompareUnscaledWeightToOwnerLimit()
+        {
+        CaffeineCache cache = new CaffeineCache();
+        AtomicInteger calls = new AtomicInteger();
+        cache.setUnitFactor(1024);
+        cache.setUnitCalculator(new FixedCalculator(1025));
+        cache.setHighUnits(2049L, calls::incrementAndGet);
+
+        cache.put("a", 1);
+        assertThat(calls.get(), is(0));
+        cache.put("b", 2);
+        assertThat(calls.get(), is(1));
+        assertThat(cache.getHighUnits(), is(3));
+        assertThat(cache.size(), is(2));
+
+        cache.setHighUnits(0);
+        assertThat(cache.getHighUnits(), is(Integer.MAX_VALUE));
+        }
+
     @ParameterizedTest
     @MethodSource("caches")
     public void mapListener(ConfigurableCacheMap cache)

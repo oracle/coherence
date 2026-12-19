@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -69,14 +69,20 @@ public class CaffeineScheme
         {
         validate(resolver);
 
-        Units highUnits          = getHighUnits(resolver);
-        long  cHighUnits         = highUnits.getUnitCount();
-        int   nUnitFactor        = getUnitFactor(resolver);
-        int   cExpiryDelayMillis = (int) getExpiryDelay(resolver).as(Magnitude.MILLI);
+        HighUnitsListener listener           = dependencies instanceof HighUnitsListener l ? l : null;
+        Units             highUnits          = listener == null ? getHighUnits(resolver) : listener.getHighUnits();
+        long              cHighUnits         = highUnits.getUnitCount();
+        int               nUnitFactor        = listener == null ? getUnitFactor(resolver) : 1;
+        int               cExpiryDelayMillis = (int) getExpiryDelay(resolver).as(Magnitude.MILLI);
 
         // auto scale units to integer range
         while (cHighUnits >= Integer.MAX_VALUE)
             {
+            if (listener != null && nUnitFactor > Integer.MAX_VALUE / 1024)
+                {
+                // The management counters are ints. The listener still uses the exact long limit.
+                break;
+                }
             cHighUnits  /= 1024;
             nUnitFactor *= 1024;
             }
@@ -93,24 +99,19 @@ public class CaffeineScheme
             }
 
         // create the cache, which is either internal or custom
-        CaffeineCache                       cache      = null;
         ClassLoader                         loader     = dependencies.getClassLoader();
         ParameterizedBuilder<CaffeineCache> bldrCustom = getCustomBuilder();
+        CaffeineCache                       cache      = bldrCustom == null
+                ? new CaffeineCache() : bldrCustom.realize(resolver, loader, null);
 
-        if (bldrCustom == null)
+        if (listener == null)
             {
-            // create the default internal CaffeineCache
-            cache = new CaffeineCache();
             cache.setHighUnits((int) cHighUnits);
-            cache.setExpiryDelay(cExpiryDelayMillis);
             }
-        else
-            {
-            // create the custom object that is extending CaffeineCache
-            cache = bldrCustom.realize(resolver, loader, null);
-            cache.setHighUnits((int) cHighUnits);
-            cache.setExpiryDelay(cExpiryDelayMillis);
+        cache.setExpiryDelay(cExpiryDelayMillis);
 
+        if (bldrCustom != null)
+            {
             // prepare an injector to inject values into the cache
             Injector injector = new SimpleInjector();
             ResourceResolver resourceResolver =
@@ -134,8 +135,16 @@ public class CaffeineScheme
         UnitCalculatorBuilder bldrUnitCalculator = getUnitCalculatorBuilder();
 
         cache.setUnitFactor(nUnitFactor);
-        cache.setUnitCalculator(bldrUnitCalculator == null
-                                ? defaultCalculator : bldrUnitCalculator.realize(resolver, loader, null));
+        if (listener == null)
+            {
+            cache.setUnitCalculator(bldrUnitCalculator == null
+                                    ? defaultCalculator : bldrUnitCalculator.realize(resolver, loader, null));
+            }
+        else
+            {
+            cache.setUnitCalculator(highUnits.isMemorySize() ? OldCache.INSTANCE_BINARY : OldCache.INSTANCE_FIXED);
+            cache.setHighUnits(highUnits.getUnitCount(), listener::onHighUnitsExceeded);
+            }
 
         return cache;
         }
@@ -260,6 +269,25 @@ public class CaffeineScheme
                                              + getSchemeName()
                                              + "'", "The expiry delay cannot exceed 2147483 seconds or ~24 days.");
             }
+        }
+
+    /**
+     * Optional map-builder dependencies for a backing-map owner that retains
+     * entries and handles crossing a count or memory limit itself.
+     */
+    public interface HighUnitsListener
+        {
+        /**
+         * Return the entry-count or byte limit for this backing map.
+         *
+         * @return the high units
+         */
+        Units getHighUnits();
+
+        /**
+         * Handle an over-limit write after the entry has been retained.
+         */
+        void onHighUnitsExceeded();
         }
 
     // ----- data members ---------------------------------------------------
