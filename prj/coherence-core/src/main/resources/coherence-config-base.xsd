@@ -1314,8 +1314,8 @@
                     <xsd:documentation>
                         Allow all connections, even where the URL's host
                         name and the server's identification
-                        host name do not match. This action is only allowed
-                        in legacy mode.
+                        host name do not match. This action requires mode="all"
+                        when security hardening is enabled.
                     </xsd:documentation>
                 </xsd:annotation>
             </xsd:enumeration>
@@ -1336,6 +1336,20 @@
         <xsd:simpleContent>
             <xsd:extension base="hostname-verifier-action-base-type">
                 <xsd:attribute name="system-property" type="xsd:normalizedString" use="optional" />
+                <xsd:attribute name="mode" default="compatibility">
+                    <xsd:annotation>
+                        <xsd:documentation>
+                            Limit the allow action to compatibility mode, or set all to permit it in both
+                            security modes for this socket provider. This attribute applies to allow only.
+                        </xsd:documentation>
+                    </xsd:annotation>
+                    <xsd:simpleType>
+                        <xsd:restriction base="xsd:token">
+                            <xsd:enumeration value="compatibility" />
+                            <xsd:enumeration value="all" />
+                        </xsd:restriction>
+                    </xsd:simpleType>
+                </xsd:attribute>
             </xsd:extension>
         </xsd:simpleContent>
     </xsd:complexType>
@@ -1363,9 +1377,9 @@
                 will call back to this instance to determine if the connection
                 should be allowed.
 
-                The default action is mode-aware: legacy mode allows
-                connections for compatibility, while dev and prod mode use
-                the default hostname verifier.
+                The shipped fallback permits mismatches in compatibility mode.
+                Hardened mode uses the default verifier for that fallback unless
+                this socket provider opts in with mode="all" on the allow action.
 
                 Used in: ssl
             </xsd:documentation>

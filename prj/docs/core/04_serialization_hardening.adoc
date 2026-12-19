@@ -191,6 +191,25 @@ Blank, unknown, shorthand, and boolean-style values such as `true`, `false`,
 `on`, `off`, `enabled`, or `disabled` fail fast. The removed pre-release
 `coherence.security.hardened` property is not an alias.
 
+== TLS Hostname Verification
+
+In hardened mode Coherence uses the default verifier for the shipped fallback.
+For a migration that requires accepting hostname mismatches, set `mode="all"`
+on the `allow` action inside the affected socket provider's `<ssl>` element.
+
+[source,xml]
+----
+<hostname-verifier>
+  <action mode="all">allow</action>
+</hostname-verifier>
+----
+
+This provider accepts hostname mismatches and emits bounded warnings. TLS
+certificate trust validation and the other hardened policies still apply.
+`mode` defaults to `compatibility`, so an explicit `allow` without the opt-in
+is rejected in hardened mode. A configured custom verifier retains its own
+contract.
+
 == Build-time Allowlist Generation
 
 The build-time generator scans compiled classes in the current artifact. It

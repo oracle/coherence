@@ -363,6 +363,54 @@ public class SocketProviderProcessorTest
             }
         }
 
+    @Test
+    public void testAllowActionModeAllIsScopedToOneProvider()
+        {
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            HostnameVerifier relaxed = realizeHostnameVerifier(hostnameVerifierXml("migration-tls",
+                    "<action mode=\"all\">allow</action>"));
+            HostnameVerifier strict = realizeHostnameVerifier(hostnameVerifierXml("strict-tls",
+                    "<action mode=\"all\">default</action>"));
+
+            assertTrue(relaxed.verify("not-a-cert-name.example.com", rejectingSession()));
+            assertFalse(strict.verify("not-a-cert-name.example.com", rejectingSession()));
+            assertThrows(IllegalArgumentException.class, () -> realizeHostnameVerifier(
+                    hostnameVerifierXml("compatibility-only-tls", "<action>allow</action>")));
+            }
+        }
+
+    @Test
+    public void testAllowActionModeSurvivesOverrides()
+        {
+        try (CoherenceModeHelper.ModeScope ignored = CoherenceModeHelper.securityHardened())
+            {
+            for (String sIdAttr : new String[] {"id", null})
+                {
+                String sProvider = sIdAttr == null ? "cache-tls" : "operational-tls";
+                XmlElement xmlBase = XmlHelper.loadXml(hostnameVerifierXml(sProvider, "<action>default</action>"));
+                XmlElement xmlOptIn = XmlHelper.loadXml(hostnameVerifierXml(sProvider,
+                        "<action mode=\"all\">allow</action>"));
+                XmlHelper.overrideElement(xmlBase, xmlOptIn, sIdAttr);
+                HostnameVerifier verifier = realizeHostnameVerifier(xmlBase.toString());
+                assertTrue(verifier.verify("not-a-cert-name.example.com", rejectingSession()));
+
+                XmlElement xmlOptOut = XmlHelper.loadXml(hostnameVerifierXml(sProvider,
+                        "<action mode=\"compatibility\">allow</action>"));
+                XmlHelper.overrideElement(xmlBase, xmlOptOut, sIdAttr);
+                // force the factory to realize a new provider from the merged config
+                xmlBase.getAttribute("id").setString(sProvider + "-opt-out");
+                assertThrows(IllegalArgumentException.class, () -> realizeHostnameVerifier(xmlBase.toString()));
+                }
+            }
+        }
+
+    private String hostnameVerifierXml(String sProviderId, String sAction)
+        {
+        return "<socket-provider id=\"" + sProviderId + "\"><ssl><hostname-verifier>"
+                + sAction + "</hostname-verifier></ssl></socket-provider>";
+        }
+
     private HostnameVerifier realizeHostnameVerifier(String sXml)
         {
         XmlElement xml = XmlHelper.loadXml(sXml);

@@ -1918,8 +1918,10 @@ public abstract class XmlHelper extends Base
                 }
 
             String sName   = xmlOver.getName();
-            Object oAttrId = sIdAttrName == null ?
-                xmlOver.getAttributeMap() : xmlOver.getAttribute(sIdAttrName);
+            // a hostname verifier has one action, whose mode is part of the override value
+            boolean fHostnameVerifierAction = sName.equals("action") && xmlBase.getName().equals("hostname-verifier");
+            String  sMatchAttr = fHostnameVerifierAction ? "id" : sIdAttrName;
+            Object  oAttrId    = sMatchAttr == null ? xmlOver.getAttributeMap() : xmlOver.getAttribute(sMatchAttr);
 
             // ensure uniqueness
             for (Iterator iter = xmlOverride.getElements(sName); iter.hasNext();)
@@ -1927,8 +1929,8 @@ public abstract class XmlHelper extends Base
                 XmlElement xmlTest = (XmlElement) iter.next();
                 if (xmlTest != xmlOver)
                     {
-                    Object oAttrTest = sIdAttrName == null ?
-                        xmlTest.getAttributeMap() : xmlTest.getAttribute(sIdAttrName);
+                    Object oAttrTest = sMatchAttr == null ?
+                        xmlTest.getAttributeMap() : xmlTest.getAttribute(sMatchAttr);
                     if (equals(oAttrTest, oAttrId))
                         {
                         throw new UnsupportedOperationException(
@@ -1943,8 +1945,8 @@ public abstract class XmlHelper extends Base
                 {
                 XmlElement xmlTest = (XmlElement) iterBase.next();
 
-                Object oAttrTest = sIdAttrName == null ?
-                    xmlTest.getAttributeMap() : xmlTest.getAttribute(sIdAttrName);
+                Object oAttrTest = sMatchAttr == null ?
+                    xmlTest.getAttributeMap() : xmlTest.getAttribute(sMatchAttr);
                 if (equals(oAttrTest, oAttrId))
                     {
                     if (xmlMatch == null)
@@ -1973,6 +1975,11 @@ public abstract class XmlHelper extends Base
                     // terminal non-empty value - drop all existing children
                     xmlMatch.getElementList().clear();
                     xmlMatch.setString(sValue);
+                    if (fHostnameVerifierAction)
+                        {
+                        XmlValue xmlMode = xmlOver.getAttribute("mode");
+                        xmlMatch.setAttribute("mode", xmlMode == null ? null : (XmlValue) xmlMode.clone());
+                        }
                     }
                 else if (sValue.isEmpty() && !listChildren.isEmpty())
                     {
