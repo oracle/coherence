@@ -6,6 +6,7 @@
  */
 package com.tangosol.persistence.journal;
 
+import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
 import com.tangosol.io.FileHelper;
@@ -48,6 +49,7 @@ import org.junit.Test;
 
 import static org.hamcrest.Matchers.arrayContainingInAnyOrder;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
@@ -97,6 +99,41 @@ public class JournalPersistenceManagerTest
 
 
     // ----- test methods ---------------------------------------------------
+
+    @Test
+    public void testCloseFailsWhenExtentIdFileCannotBeReplaced()
+            throws Exception
+        {
+        AbstractPersistentStore store = (AbstractPersistentStore) m_manager.open(TEST_STORE_ID, null);
+        store.ensureExtent(1L);
+
+        File fileExtents = new File(m_fileStore, "extents.coh");
+        if (fileExtents.isFile())
+            {
+            assertTrue(fileExtents.delete());
+            }
+        assertTrue(fileExtents.mkdirs());
+        assertTrue(new File(fileExtents, "blocker").createNewFile());
+
+        try
+            {
+            m_manager.close(TEST_STORE_ID);
+            fail("expected PersistenceException when the extent-id file cannot be replaced");
+            }
+        catch (PersistenceException e)
+            {
+            assertNotNull(e.getCause());
+            }
+
+        assertTrue(store.containsExtent(1L));
+        assertThat(m_manager.listOpen(), arrayContainingInAnyOrder(TEST_STORE_ID));
+
+        assertTrue(new File(fileExtents, "blocker").delete());
+        assertTrue(fileExtents.delete());
+        m_manager.close(TEST_STORE_ID);
+        assertEquals(0, m_manager.listOpen().length);
+        assertTrue(m_manager.open(TEST_STORE_ID, null).containsExtent(1L));
+        }
 
     /**
      * Verify multiple stores are created under separate directories.
