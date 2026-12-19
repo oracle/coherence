@@ -8,6 +8,7 @@ package com.oracle.coherence.common.internal.net;
 
 
 import com.oracle.coherence.common.base.Blocking;
+import com.oracle.coherence.common.base.Logger;
 import com.oracle.coherence.common.base.NonBlocking;
 import com.oracle.coherence.common.collections.ConcurrentLinkedQueue;
 import com.oracle.coherence.common.net.SelectionService;
@@ -541,8 +542,30 @@ public class RunnableSelectionService
                 {
                 task.run();
                 }
-            catch (Throwable thr) {}
+            catch (Throwable thr)
+                {
+                try
+                    {
+                    onTaskFailed(thr);
+                    }
+                catch (Throwable eReport)
+                    {
+                    // reporting the failure must not stop the selector
+                    }
+                }
             }
+        }
+
+    /**
+     * Report a task that failed on the selection thread.
+     * <p>
+     * The selection loop continues after this method returns or throws.
+     *
+     * @param thr  the failure from the task
+     */
+    protected void onTaskFailed(Throwable thr)
+        {
+        Logger.err("Selection service task failed", thr);
         }
 
 
