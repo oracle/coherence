@@ -578,6 +578,16 @@ public class SSLSocketProviderDependenciesBuilder
             return m_fSystemPropertyDefault;
             }
 
+        /**
+         * Specify whether this provider permits the {@code allow} action in hardened mode.
+         *
+         * @param fAllowInHardenedMode  whether the {@code allow} action is permitted in hardened mode
+         */
+        public void setAllowInHardenedMode(boolean fAllowInHardenedMode)
+            {
+            m_fAllowInHardenedMode = fAllowInHardenedMode;
+            }
+
         @Injectable("instance")
         public void setBuilder(ParameterizedBuilder<HostnameVerifier> builder)
             {
@@ -594,19 +604,17 @@ public class SSLSocketProviderDependenciesBuilder
                 }
             else if (ACTION_ALLOW.equals(m_sAction))
                 {
-                if (!CoherenceMode.isSecurityHardeningEnabled())
+                boolean fHardened = CoherenceMode.isSecurityHardeningEnabled();
+                if (fHardened && !m_fAllowInHardenedMode)
                     {
-                    return new AllowHostnameVerifier();
-                    }
-                else if (m_fSystemPropertyDefault)
-                    {
-                    return createDefaultHostnameVerifier();
-                    }
-                else
-                    {
+                    if (m_fSystemPropertyDefault)
+                        {
+                        return createDefaultHostnameVerifier();
+                        }
                     throw new IllegalArgumentException("Hostname verifier action 'allow' is not permitted when "
                             + "security hardening is enabled.");
                     }
+                return new AllowHostnameVerifier(fHardened);
                 }
             // the action is "default" or no builder or action was specified - so use the default verifier
             return createDefaultHostnameVerifier();
@@ -619,24 +627,31 @@ public class SSLSocketProviderDependenciesBuilder
         private ParameterizedBuilder<HostnameVerifier> m_builder;
 
         private boolean m_fSystemPropertyDefault;
+
+        private boolean m_fAllowInHardenedMode;
         }
 
     // ----- inner class: AllowHostnameVerifier ----------------------------
 
     /**
-     * Compatibility verifier for {@code action=allow}.
+     * Verifier for {@code action=allow}.
      */
     static class AllowHostnameVerifier
             implements HostnameVerifier
         {
+        AllowHostnameVerifier(boolean fHardened)
+            {
+            f_sSecurityMode = fHardened ? "hardened" : "compatibility";
+            }
+
         @Override
         public boolean verify(String sUrlHostname, SSLSession sslSession)
             {
             if (!createDefaultHostnameVerifier(false).verify(sUrlHostname, sslSession)
                     && CompatibilityWarnings.shouldLog(WARN_HOSTNAME_ALLOW))
                 {
-                Logger.warn("TLS hostname verification would_reject; security-mode=compatibility; source=allow; peer="
-                        + sUrlHostname);
+                Logger.warn("TLS hostname verification would_reject; security-mode=" + f_sSecurityMode
+                        + "; source=allow; peer=" + sUrlHostname);
                 }
             return true;
             }
@@ -647,6 +662,8 @@ public class SSLSocketProviderDependenciesBuilder
          * @since 26.10
          */
         private static final CompatibilityWarnings.Category WARN_HOSTNAME_ALLOW = new CompatibilityWarnings.Category();
+
+        private final String f_sSecurityMode;
         }
 
     // ----- inner class: DefaultHostnameVerifier ---------------------------
