@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -26,10 +26,12 @@ import jakarta.json.bind.JsonbBuilder;
 import jakarta.json.bind.JsonbConfig;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
+import jakarta.ws.rs.client.Entity;
 import jakarta.ws.rs.client.WebTarget;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import org.eclipse.microprofile.config.ConfigProvider;
 import org.glassfish.jersey.client.ClientProperties;
 import org.glassfish.jersey.logging.LoggingFeature;
 import org.junit.jupiter.api.AfterAll;
@@ -161,11 +163,16 @@ public class GraphQLCompleteIT {
     }
 
     @Test
+    public void testLoopbackListenerConfiguration() {
+        assertEquals("127.0.0.1", ConfigProvider.getConfig().getValue("server.host", String.class));
+    }
+
+    @Test
     public void testGetSchema() {
         WebTarget webTarget = getGraphQLWebTarget().path(GRAPHQL_WEB_CONTEXT).path(GRAPHQL_SCHEMA_URI);
-        Response  response  = webTarget.request(MediaType.TEXT_PLAIN).get();
-        assertNotNull(response);
-        assertEquals(response.getStatus(), Response.Status.OK.getStatusCode());
+        try (Response response = webTarget.request(MediaType.TEXT_PLAIN).get()) {
+            assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+        }
     }
 
     @Test
@@ -186,7 +193,7 @@ public class GraphQLCompleteIT {
         listResults = (ArrayList<Map<String, Object>>) results.get("displayOrders");
         assertEquals(5, listResults.size());
 
-        results = getGraphQLResults(CREATE_CUSTOMER);
+        results = postMutation(CREATE_CUSTOMER);
         assertEquals(1, results.size());
         results = (Map<String, Object>) results.get("data");
         assertEquals(1, results.size());
@@ -194,7 +201,7 @@ public class GraphQLCompleteIT {
         assertEquals(5, results.size());
         assertEquals("Tim", results.get("name"));
 
-        results = getGraphQLResults(CREATE_ORDER);
+        results = postMutation(CREATE_ORDER);
         assertEquals(1, results.size());
         results = (Map<String, Object>) results.get("data");
         assertEquals(1, results.size());
@@ -203,7 +210,7 @@ public class GraphQLCompleteIT {
         assertEquals("$0.00", results.get("orderTotal"));
         assertEquals(BigDecimal.valueOf(200), results.get("orderId"));
 
-        results = getGraphQLResults(ADD_ORDER_LINE);
+        results = postMutation(ADD_ORDER_LINE);
         assertEquals(1, results.size());
         results = (Map<String, Object>) results.get("data");
         assertEquals(1, results.size());
@@ -225,12 +232,17 @@ public class GraphQLCompleteIT {
                                                    .queryParam(QUERY, encode((String) mapRequest.get(QUERY)))
                                                    .queryParam(OPERATION, encode((String) mapRequest.get(OPERATION)))
                                                    .queryParam(VARIABLES, encode((String) mapRequest.get(VARIABLES)));
-        Response response = webTarget.request(MediaType.APPLICATION_JSON_TYPE).get();
+        try (Response response = webTarget.request(MediaType.APPLICATION_JSON_TYPE).get()) {
+            return getJsonResponse(response);
+        }
+    }
 
-        assertNotNull(response);
-        assertEquals(response.getStatus(), Response.Status.OK.getStatusCode());
-
-        return getJsonResponse(response);
+    private Map<String, Object> postMutation(String mutation) {
+        WebTarget target = getGraphQLWebTarget().path(GRAPHQL_WEB_CONTEXT);
+        String body = JSONB.toJson(Map.of(QUERY, mutation));
+        try (Response response = target.request(MediaType.APPLICATION_JSON_TYPE).post(Entity.json(body))) {
+            return getJsonResponse(response);
+        }
     }
 
     /**
@@ -269,7 +281,8 @@ public class GraphQLCompleteIT {
      * @return the response as Json
      */
     protected Map<String, Object> getJsonResponse(Response response) {
-        String stringResponse = (response.readEntity(String.class));
+        assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+        String stringResponse = response.readEntity(String.class);
         assertNotNull(stringResponse);
         return convertJSONtoMap(stringResponse);
     }
