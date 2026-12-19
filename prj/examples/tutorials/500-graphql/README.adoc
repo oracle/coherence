@@ -11,7 +11,7 @@
 == GraphQL
 
 This tutorial walks through the steps to enable access to Coherence data from GraphQL using Helidon’s
-https://helidon.io/docs/v2/#/mp/graphql/01_mp_graphql[MicroProfile (MP) GraphQL support]
+https://helidon.io/docs/v4/mp/graphql[MicroProfile (MP) GraphQL support]
 and {commercial-docs-base-url}/develop-applications/using-contexts-and-dependency-injection.html[Coherence CDI].
 
 === Table of Contents
@@ -180,9 +180,11 @@ include::complete/build.gradle[tag=mpGraphql]
 
 **Add MicroProfile Properties**
 
-Add the following to `src/main/resources/META-INF/microprofile-config.properties`:
+Configure `src/main/resources/META-INF/microprofile-config.properties` as shown below.
+This tutorial runs on the local machine. Keep `server.host=127.0.0.1` so that only local clients can reach the HTTP server.
+With `graphql.permit-all=true`, those clients can read the schema, run queries, and issue mutations without signing in.
 
-[source,java,indent=0]
+[source,properties,indent=0]
 ----
 include::complete/src/main/resources/META-INF/microprofile-config.properties[tag=props]
 ----
@@ -238,7 +240,7 @@ NOTE: Ensure you import the `Query` and `Description` annotations from `org.ecli
 +
 [source,bash]
 ----
-curl http://localhost:7001/graphql/schema.graphql
+curl http://127.0.0.1:7001/graphql/schema.graphql
 
 type Customer {
   address: String
@@ -254,7 +256,7 @@ type Query {
 }
 ----
 
-4. Open the URL http://localhost:7001/ui[http://localhost:7001/ui]. You should see the GraphiQL UI.
+4. Open the URL http://127.0.0.1:7001/ui[http://127.0.0.1:7001/ui]. You should see the GraphiQL UI.
 +
 Notice the `Documentation Explorer` on the right, which will allow you to explore the generated schema.
 
@@ -623,7 +625,8 @@ query customers {
 [#add-mutations]
 === Add Mutations
 
-In this section we will add mutations to create or update data.
+In this section we will add mutations to create or update data. Send mutations to `/graphql` using HTTP POST.
+GraphiQL sends them as POST requests for you.
 
 **Create a Customer**
 
@@ -1130,7 +1133,7 @@ As we can see from the above examples, metrics can be easily enabled for queries
 including the `@Counted` or `@Timed` annotations. After running a number of queries and mutations
 you can access the metrics end point using the following curl command:
 
-NOTE: The base metrics endpoint is `http://localhost:7001/metrics`, but we have added the `/application` path to restrict the metrics returned.
+NOTE: The base metrics endpoint is `http://127.0.0.1:7001/metrics`, but we have added the `/application` path to restrict the metrics returned.
 
 [source,bash]
 ----
@@ -1240,7 +1243,7 @@ include::../../internal/includes/simple-build.adoc[tag=text]
 
 ==== Run the Example Code
 
-Open the GraphiQL UI at http://localhost:7001/ui and
+Open the GraphiQL UI at http://127.0.0.1:7001/ui and
 copy the sample GraphQL queries and mutations below into the editor
 and use the `Play` button at the top to try out GraphQL against your Coherence cluster.
 
@@ -1337,5 +1340,5 @@ In this tutorial you have seen how easy it is to expose Coherence Data using Gra
 [#see-also]
 === See Also
 
-* https://helidon.io/docs/v2/#/mp/introduction/01_introduction[Helidon MP Documentation]
+* https://helidon.io/docs/v4/mp/introduction[Helidon MP Documentation]
 * https://github.com/eclipse/microprofile-graphql[Microprofile GraphQL Specification]
