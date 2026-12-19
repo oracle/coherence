@@ -126,11 +126,10 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
 
         // create the requested store if necessary
 
-        return f_mapStores.computeIfAbsent(sId, s ->
+        return f_mapStores.compute(sId, (id, store) ->
             {
             ensureActive();
-
-            return instantiatePersistentStore(s);
+            return store == null ? instantiatePersistentStore(id) : store;
             });
         }
 
@@ -175,8 +174,8 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
         // validate the store ID
         sId = validatePersistentStoreId(sId);
 
-        AbstractPersistentStore store = f_mapStores.remove(sId);
-        if (store != null)
+        // retain the mapping until close succeeds so another open cannot replace a failed store
+        f_mapStores.computeIfPresent(sId, (id, store) ->
             {
             if (!store.f_setDeletedIds.isEmpty())
                 {
@@ -203,8 +202,9 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                 // reset the guardian timeout to the default
                 GuardSupport.heartbeat();
                 }
-            store.release();
-            }
+            store.release(true);
+            return null;
+            });
         }
 
     /**
@@ -1864,17 +1864,29 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
          */
         protected void release()
             {
+            release(false);
+            }
+
+        /**
+         * Release the store, optionally reporting failure to its caller so close can be retried.
+         *
+         * @param fReportFailure  whether to retain the store state and report a cleanup failure
+         */
+        protected void release(boolean fReportFailure)
+            {
             lockWrite();
             try
                 {
-                // cleanup
                 try
                     {
                     releaseInternal();
                     }
                 catch (Throwable e)
                     {
-                    // ignore
+                    if (fReportFailure)
+                        {
+                        throw ensurePersistenceException(e);
+                        }
                     }
                 setState(STORE_STATE_CLOSED);
                 f_setExtentIds.clear();
