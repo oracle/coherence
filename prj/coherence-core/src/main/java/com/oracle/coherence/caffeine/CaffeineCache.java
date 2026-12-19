@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -55,10 +55,12 @@ import static java.util.Objects.requireNonNull;
  * provides high read and write concurrency, a near optimal hit rate, and
  * amortized {@code O(1)} expiration.
  * <p>
- * This implementation does not support providing an {@link EvictionPolicy} or
- * {@link EvictionApprover}, and always uses the TinyLFU policy. The maximum
- * size is set by {@link #setHighUnits(int)} and the low watermark, {@link
- * #setLowUnits(int)}, has no effect. Cache entries do not support {@code
+ * The cache uses TinyLFU for size-based eviction. {@link #setHighUnits(int)}
+ * sets its maximum size. A backing-map owner can use
+ * {@link #setHighUnits(long, Runnable)} to receive overflow notifications and
+ * retain entries until it handles the overflow. Custom {@link EvictionPolicy}
+ * and {@link EvictionApprover} implementations and the low watermark
+ * ({@link #setLowUnits(int)}) have no effect. Cache entries do not support {@code
  * touch()}, {@code getTouchCount()}, {@code getLastTouchMillis()}, or {@code
  * setUnits(c)}. By default, the cache is unbounded and will not be limited by
  * size or expiration until set.
@@ -188,6 +190,7 @@ public class CaffeineCache
         return oValue;
         }, duration);
 
+        checkHighUnits();
         f_stats.registerPut(0L);
         return aoPrevious[0];
         }
@@ -204,13 +207,42 @@ public class CaffeineCache
     @Override
     public int getHighUnits()
         {
-        return toExternalUnits(f_eviction.getMaximum(), getUnitFactor());
+        return toExternalUnits(m_onHighUnits == null ? f_eviction.getMaximum() : m_cHighUnits, getUnitFactor());
         }
 
     @Override
-    public synchronized void setHighUnits(int units)
+    public void setHighUnits(int units)
         {
-        f_eviction.setMaximum(toInternalUnits(units, getUnitFactor()));
+        synchronized (this)
+            {
+            if (m_onHighUnits == null)
+                {
+                f_eviction.setMaximum(toInternalUnits(units, getUnitFactor()));
+                return;
+                }
+            m_cHighUnits = toInternalUnits(units, getUnitFactor());
+            }
+        checkHighUnits();
+        }
+
+    /**
+     * Configure a notification threshold for a backing map whose owner handles
+     * overflow. Entries remain available until the owner removes them. Subsequent
+     * changes to the high units retain this behavior.
+     *
+     * @param units   the limit in unscaled units, or zero for unlimited
+     * @param action  the action to run when the cache exceeds the high units
+     */
+    public void setHighUnits(long units, Runnable action)
+        {
+        requireNonNull(action);
+        synchronized (this)
+            {
+            f_eviction.setMaximum(Long.MAX_VALUE);
+            m_cHighUnits  = units <= 0 ? Long.MAX_VALUE : units;
+            m_onHighUnits = action;
+            }
+        checkHighUnits();
         }
 
     @Override
@@ -276,6 +308,7 @@ public class CaffeineCache
             f_expiration.getExpiresAfter(oKey).ifPresent(duration ->
                     f_expiration.compute(oKey, (k, oValue) -> oValue, duration));
             }
+        checkHighUnits();
         }
 
     /**
@@ -307,7 +340,7 @@ public class CaffeineCache
         {
         if (nFactor > 1)
             {
-            cUnits = (cUnits + nFactor - 1) / nFactor;
+            cUnits = cUnits / nFactor + (cUnits % nFactor == 0 ? 0 : 1);
             }
 
         return (cUnits > Integer.MAX_VALUE) ? Integer.MAX_VALUE : (int) cUnits;
@@ -515,6 +548,7 @@ public class CaffeineCache
             afAdded[0] = true;
             return oValue;
             });
+        checkHighUnits();
         return afAdded[0] ? null : oResult;
         }
 
@@ -530,6 +564,7 @@ public class CaffeineCache
             aoReplaced[0] = oldValue;
             return oValue;
             });
+        checkHighUnits();
         return aoReplaced[0];
         }
 
@@ -550,6 +585,7 @@ public class CaffeineCache
                 }
             return v;
             });
+        checkHighUnits();
         return afReplaced[0];
         }
 
@@ -558,12 +594,20 @@ public class CaffeineCache
         {
         requireNonNull(function);
 
-        f_cache.asMap().replaceAll((oKey, oValueOld) ->
-                                   {
-                                   Object oValueNew = function.apply(oKey, oValueOld);
-                                   notifyUpdate(oKey, oValueOld, oValueNew);
-                                   return oValueNew;
-                                   });
+        try
+            {
+            f_cache.asMap().replaceAll((oKey, oValueOld) ->
+                {
+                Object oValueNew = function.apply(oKey, oValueOld);
+                notifyUpdate(oKey, oValueOld, oValueNew);
+                return oValueNew;
+                });
+            }
+        finally
+            {
+            // a remapping function can fail after some entries have been updated
+            checkHighUnits();
+            }
         }
 
     @Override
@@ -613,6 +657,7 @@ public class CaffeineCache
             return oValue;
             });
 
+        checkHighUnits();
         if (afComputed[0])
             {
             f_stats.registerMiss();
@@ -629,7 +674,7 @@ public class CaffeineCache
         {
         requireNonNull(remappingFunction);
 
-        return f_cache.asMap().computeIfPresent(oKey, (k, oValueOld) ->
+        Object oResult = f_cache.asMap().computeIfPresent(oKey, (k, oValueOld) ->
             {
             Object oValueNew = remappingFunction.apply(oKey, oValueOld);
             if (oValueNew == null)
@@ -640,6 +685,8 @@ public class CaffeineCache
             notifyUpdate(oKey, oValueOld, oValueNew);
             return oValueNew;
             });
+        checkHighUnits();
+        return oResult;
         }
 
     @Override
@@ -647,7 +694,7 @@ public class CaffeineCache
         {
         requireNonNull(remappingFunction);
 
-        return f_cache.asMap().compute(oKey, (k, oValueOld) ->
+        Object oResult = f_cache.asMap().compute(oKey, (k, oValueOld) ->
             {
             Object oValueNew = remappingFunction.apply(oKey, oValueOld);
             if (oValueOld == null)
@@ -668,6 +715,8 @@ public class CaffeineCache
             notifyUpdate(oKey, oValueOld, oValueNew);
             return oValueNew;
             });
+        checkHighUnits();
+        return oResult;
         }
 
     @Override
@@ -676,7 +725,7 @@ public class CaffeineCache
         requireNonNull(oValue);
         requireNonNull(remappingFunction);
 
-        return f_cache.asMap().compute(oKey, (k, oValueOld) ->
+        Object oResult = f_cache.asMap().compute(oKey, (k, oValueOld) ->
             {
             if (oValueOld == null)
                 {
@@ -694,6 +743,8 @@ public class CaffeineCache
             notifyUpdate(oKey, oValueOld, oValueNew);
             return oValueNew;
             });
+        checkHighUnits();
+        return oResult;
         }
 
     @Override
@@ -745,6 +796,23 @@ public class CaffeineCache
         }
 
     // ---- helpers ---------------------------------------------------------
+
+    /**
+     * Drain pending weight adjustments before testing an owner-managed limit.
+     * Run the callback after the write, outside Caffeine's compute/eviction locks.
+     */
+    private void checkHighUnits()
+        {
+        Runnable action = m_onHighUnits;
+        if (action != null && m_cHighUnits != Long.MAX_VALUE)
+            {
+            f_cache.cleanUp();
+            if (f_eviction.weightedSize().getAsLong() > m_cHighUnits)
+                {
+                action.run();
+                }
+            }
+        }
 
     /**
      * Returns the weight of a cache entry.
@@ -1368,6 +1436,13 @@ public class CaffeineCache
      * The unit factor.
      */
     private volatile int m_nUnitFactor;
+
+    /**
+     * Owner-managed high units. Caffeine's native maximum stays unbounded
+     * when this callback is installed.
+     */
+    private volatile Runnable m_onHighUnits;
+    private volatile long     m_cHighUnits;
 
     /**
      * The {@link Map#values()} view.
