@@ -32,6 +32,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+
 import java.util.Properties;
 
 /**
@@ -419,13 +422,8 @@ public class JournalPersistenceEnvironment
      */
     private void quarantineLegacyActiveDirectory(File fileActive, String sReason)
         {
-        if (!fileActive.isDirectory())
-            {
-            return;
-            }
-
-        File[] aChildren = fileActive.listFiles();
-        if (aChildren == null || aChildren.length == 0)
+        File[] aChildren = listPersistenceDirectory(fileActive);
+        if (aChildren.length == 0)
             {
             return;
             }
@@ -463,16 +461,7 @@ public class JournalPersistenceEnvironment
      */
     private DirectoryFormat detectDirectoryFormat(File dirData)
         {
-        if (dirData == null || !dirData.isDirectory())
-            {
-            return DirectoryFormat.NONE;
-            }
-
-        File[] aChild = dirData.listFiles();
-        if (aChild == null || aChild.length == 0)
-            {
-            return DirectoryFormat.NONE;
-            }
+        File[] aChild = dirData == null ? new File[0] : listPersistenceDirectory(dirData);
 
         boolean fBdb     = false;
         boolean fJournal = false;
@@ -504,8 +493,13 @@ public class JournalPersistenceEnvironment
                     fJournal = true;
                     }
                 }
-            catch (IOException ignored)
+            catch (IOException e)
                 {
+                if (!Files.notExists(new File(fileChild, CachePersistenceHelper.META_FILENAME).toPath(),
+                        LinkOption.NOFOLLOW_LINKS))
+                    {
+                    throw ensurePersistenceException(e, "unable to read persistence metadata in " + fileChild);
+                    }
                 }
 
             if (fBdb && fJournal)
@@ -525,6 +519,23 @@ public class JournalPersistenceEnvironment
             }
 
         return DirectoryFormat.NONE;
+        }
+
+    /**
+     * List the directory without treating an I/O failure as an empty store.
+     */
+    private File[] listPersistenceDirectory(File dir)
+        {
+        File[] aFile = dir.listFiles();
+        if (aFile == null)
+            {
+            if (Files.notExists(dir.toPath(), LinkOption.NOFOLLOW_LINKS))
+                {
+                return new File[0];
+                }
+            throw ensurePersistenceException(new IOException("unable to list persistence directory: " + dir));
+            }
+        return aFile;
         }
 
     /**

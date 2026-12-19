@@ -50,6 +50,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 
 import java.util.zip.ZipEntry;
@@ -62,6 +63,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertThrows;
@@ -746,6 +748,85 @@ public class JournalPersistenceEnvironmentTest
                 zip.closeEntry();
                 }
             }
+        }
+
+    @Test
+    public void testOpenActiveFailsWhenLegacyDirectoryCannotBeListed()
+            throws Exception
+        {
+        assertOpenFailsWhenListingFails(1);
+        assertOpenFailsWhenListingFails(2);
+        }
+
+    private void assertOpenFailsWhenListingFails(int nFailOnCall)
+            throws Exception
+        {
+        File fileActive = FileHelper.createTempDir();
+        File fileChild  = new File(fileActive, "legacy-store");
+        assertTrue(fileChild.mkdirs());
+
+        Properties prop = new Properties();
+        prop.setProperty(CachePersistenceHelper.META_IMPL_VERSION, "1");
+        prop.setProperty(CachePersistenceHelper.META_STORAGE_FORMAT, "BDB");
+        prop.setProperty(CachePersistenceHelper.META_STORAGE_VERSION, "1");
+        CachePersistenceHelper.writeMetadata(fileChild, prop);
+        assertTrue(new File(fileChild, "00000000.jdb").createNewFile());
+
+        File fileBackup   = FileHelper.createTempDir();
+        File fileSnapshot = FileHelper.createTempDir();
+        File fileTrash    = FileHelper.createTempDir();
+        try
+            {
+            JournalPersistenceEnvironment env = new JournalPersistenceEnvironment(
+                    new FailingDirectory(fileActive, nFailOnCall), fileBackup, null, fileSnapshot, fileTrash);
+            try
+                {
+                env.openActive();
+                fail("expected PersistenceException when the legacy directory cannot be listed");
+                }
+            catch (PersistenceException e)
+                {
+                assertTrue(new File(fileChild, "00000000.jdb").isFile());
+                }
+            }
+        finally
+            {
+            FileHelper.deleteDir(fileActive);
+            FileHelper.deleteDir(fileBackup);
+            FileHelper.deleteDir(fileSnapshot);
+            FileHelper.deleteDir(fileTrash);
+            }
+        }
+
+    /**
+     * Active directory that fails a selected listing.
+     * Format detection uses the first call. Quarantine uses the second.
+     */
+    private static class FailingDirectory
+            extends File
+        {
+        private FailingDirectory(File fileDir, int nFailOnCall)
+            {
+            super(fileDir.getAbsolutePath());
+            m_nFailOnCall = nFailOnCall;
+            }
+
+        @Override
+        public boolean isDirectory()
+            {
+            return true;
+            }
+
+        @Override
+        public File[] listFiles()
+            {
+            return ++m_cList == m_nFailOnCall ? null : super.listFiles();
+            }
+
+        private final int m_nFailOnCall;
+        private int m_cList;
+
+        private static final long serialVersionUID = 1L;
         }
 
     /**
