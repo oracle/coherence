@@ -1,10 +1,19 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.persistence.bdb;
+
+import com.oracle.coherence.persistence.PersistenceException;
+import com.oracle.coherence.persistence.PersistentStore;
+import com.tangosol.io.ReadBuffer;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.HashSet;
+import java.util.Set;
+import static org.junit.Assume.assumeTrue;
 
 import com.tangosol.persistence.AbstractPersistenceManager;
 import com.tangosol.persistence.AbstractPersistenceManagerTest;
@@ -81,6 +90,37 @@ public class BerkeleyDBManagerTest
 
             managerImpl.delete(TEST_STORE_ID, false);
             assertEquals(0, map.size());
+            }
+        }
+    @Test
+    public void testCopyFailsWhenSourceDirectoryCannotBeListed()
+            throws Exception
+        {
+        PersistentStore<ReadBuffer> storeFrom = m_manager.open(TEST_STORE_ID, null);
+        assumeTrue(Files.getFileStore(m_fileStore.toPath()).supportsFileAttributeView("posix"));
+        Set<PosixFilePermission> original = Files.getPosixFilePermissions(m_fileStore.toPath());
+        Set<PosixFilePermission> denied   = new HashSet<>(original);
+        denied.remove(PosixFilePermission.OWNER_READ);
+        denied.remove(PosixFilePermission.GROUP_READ);
+        denied.remove(PosixFilePermission.OTHERS_READ);
+        try
+            {
+            Files.setPosixFilePermissions(m_fileStore.toPath(), denied);
+            assumeTrue("process can bypass directory permissions", m_fileStore.listFiles() == null);
+            try
+                {
+                m_manager.open(TEST_FROM_STORE_ID, storeFrom);
+                fail("expected PersistenceException when the source directory cannot be listed");
+                }
+            catch (PersistenceException e)
+                {
+                assertTrue(e.getCause() instanceof IOException);
+                assertFalse(new File(m_fileData, TEST_FROM_STORE_ID).exists());
+                }
+            }
+        finally
+            {
+            Files.setPosixFilePermissions(m_fileStore.toPath(), original);
             }
         }
     }
