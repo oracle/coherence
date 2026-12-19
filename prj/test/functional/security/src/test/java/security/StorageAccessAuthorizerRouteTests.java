@@ -1049,7 +1049,7 @@ public class StorageAccessAuthorizerRouteTests
         try
             {
             Properties props = auxiliaryProperties("peer-proof-client", s_clientStore, s_authorities,
-                    FILE_CFG_OVERRIDE, "dev", "hardened", false);
+                    FILE_CFG_OVERRIDE, "dev", "hardened", true);
             props.setProperty("coherence.cluster", cluster);
             senior = startCacheServer("PEER01PanicSenior", "security", null, props, true);
 
