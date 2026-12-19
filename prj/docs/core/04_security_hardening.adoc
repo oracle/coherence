@@ -97,8 +97,8 @@ is safe. This does not enable gRPC authentication or TLS.
 
 |TLS hostname verification
 |Historical permissive fallback can remain, with shadow diagnostics.
-|Default hostname verifier enforced; explicit unsafe `allow` rejected, while
-the shipped fallback maps to the default verifier. TLS must still be selected.
+|The default verifier is enforced. An explicit `allow` requires `mode="all"`
+on the affected provider's action. Select TLS for the connection separately.
 
 |Persisted topic executable-policy drift
 |Default `warn-allow`.
@@ -332,11 +332,22 @@ apply the required application operation policy.
 
 Provision identities and trust stores for the actual service DNS/IP names.
 Use supported JDK protocol/cipher policies and retain hostname verification.
-In hardened mode Coherence's default verifier is enforced, including replacement
-of the shipped permissive fallback; an explicitly unsafe `allow` verifier is
-rejected. A configured custom verifier remains application policy and requires
-review. A valid certificate chain without a matching endpoint identity is
-insufficient.
+In hardened mode Coherence uses the default verifier for the shipped fallback.
+For a migration that requires accepting hostname mismatches, set `mode="all"`
+on the `allow` action inside the affected socket provider's `<ssl>` element.
+
+[source,xml]
+----
+<hostname-verifier>
+  <action mode="all">allow</action>
+</hostname-verifier>
+----
+
+This provider accepts hostname mismatches and emits bounded warnings. TLS
+certificate trust validation and the other hardened policies still apply.
+`mode` defaults to `compatibility`, so an explicit `allow` without the opt-in
+is rejected in hardened mode. A configured custom verifier retains its own
+contract.
 
 Keep keystore, private-key and trust-store passwords out of checked-in XML and
 command-line arguments. Use the supported password-provider and loader
