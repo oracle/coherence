@@ -59,6 +59,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
@@ -631,21 +635,27 @@ public class CachePersistenceHelper
             throw new IllegalArgumentException("incomplete metadata");
             }
 
-        FileOutputStream out = new FileOutputStream(new File(fileDir, META_FILENAME));
+        File fileMeta = new File(fileDir, META_FILENAME);
+        File fileTemp = File.createTempFile(META_FILENAME, ".tmp", fileDir);
         try
             {
-            prop.store(out, null);
+            try (FileOutputStream out = new FileOutputStream(fileTemp))
+                {
+                prop.store(out, null);
+                }
+            try
+                {
+                Files.move(fileTemp.toPath(), fileMeta.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                }
+            catch (AtomicMoveNotSupportedException e)
+                {
+                Files.move(fileTemp.toPath(), fileMeta.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
             }
         finally
             {
-            try
-                {
-                out.close();
-                }
-            catch (IOException e)
-                {
-                // ignore
-                }
+            fileTemp.delete();
             }
         }
 

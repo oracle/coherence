@@ -54,6 +54,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.ObjectInputStream;
+import java.io.OutputStream;
 import java.io.Serializable;
 
 import java.net.InetAddress;
@@ -606,6 +607,52 @@ public class CachePersistenceHelperTest
             {
             deleteDir(fileData);
             deleteDir(fileTrash);
+            }
+        }
+
+    @Test
+    public void testWriteMetadataLeavesExistingFileWhenStoreFails()
+            throws Exception
+        {
+        File fileDir = FileHelper.createTempDir();
+        try
+            {
+            Properties propGood = new Properties();
+            propGood.setProperty(CachePersistenceHelper.META_IMPL_VERSION, "1");
+            propGood.setProperty(CachePersistenceHelper.META_STORAGE_FORMAT, "JOURNAL");
+            propGood.setProperty(CachePersistenceHelper.META_STORAGE_VERSION, "1");
+            CachePersistenceHelper.writeMetadata(fileDir, propGood);
+
+            Properties propFail = new Properties(propGood)
+                {
+                @Override
+                public void store(OutputStream out, String sComments)
+                        throws IOException
+                    {
+                    out.write(1);
+                    throw new IOException("disk full");
+                    }
+
+                private static final long serialVersionUID = 1L;
+                };
+
+            try
+                {
+                CachePersistenceHelper.writeMetadata(fileDir, propFail);
+                fail("expected IOException");
+                }
+            catch (IOException e)
+                {
+                assertTrue(e.getMessage().contains("disk full"));
+                }
+
+            Properties propRead = CachePersistenceHelper.readMetadata(fileDir);
+            assertEquals(propGood, propRead);
+            assertArrayEquals(new String[] {CachePersistenceHelper.META_FILENAME}, fileDir.list());
+            }
+        finally
+            {
+            deleteDir(fileDir);
             }
         }
 
