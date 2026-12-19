@@ -27,8 +27,12 @@
     <skip.native.build>true</skip.native.build>
     <skip.native.tests>true</skip.native.tests>
 
+    <!-- Weld loads ELResolver at startup. Failsafe selects the argument using useModulePath. -->
+    <weld.el.module.true>--add-modules jakarta.el</weld.el.module.true>
+    <weld.el.module.false/>
     <failsafe.modules.argline>
       ${default.failsafe.modules.argline}
+      @{weld.el.module.${useModulePath}}
       --add-reads com.oracle.coherence.cdi=ALL-UNNAMED
       --add-reads com.oracle.coherence.cdi.server=ALL-UNNAMED
       --add-reads com.oracle.coherence.cdi=weld.api
@@ -148,6 +152,20 @@
   </build>
 
   <profiles>
+    <profile>
+      <id>helidon3</id>
+      <activation>
+        <jdk>(,20]</jdk>
+      </activation>
+      <dependencies>
+        <dependency>
+          <groupId>com.oracle.coherence.ce.tests</groupId>
+          <artifactId>helidon3-interceptor-bridge</artifactId>
+          <version>${project.version}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+
     <profile>
       <id>stage10</id>
       <properties>

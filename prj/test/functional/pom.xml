@@ -99,6 +99,16 @@
   <!--                             PROFILES                               -->
   <!-- ================================================================== -->
   <profiles>
+    <profile>
+      <id>helidon3</id>
+      <activation>
+        <jdk>(,20]</jdk>
+      </activation>
+      <modules>
+        <module>helidon3-interceptor-bridge</module>
+      </modules>
+    </profile>
+
     <!--
         The 'default' profile is shared by all other profiles.
 
