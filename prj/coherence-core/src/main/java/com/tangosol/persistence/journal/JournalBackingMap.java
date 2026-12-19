@@ -6,6 +6,8 @@
  */
 package com.tangosol.persistence.journal;
 
+import com.oracle.coherence.common.collections.AbstractStableIterator;
+
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
 
@@ -23,7 +25,9 @@ import com.tangosol.util.SparseArray;
 
 import java.util.AbstractMap;
 import java.util.AbstractMap.SimpleImmutableEntry;
+import java.util.AbstractSet;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -151,6 +155,72 @@ public class JournalBackingMap
             });
         return fEmpty[0];
         }
+
+    @Override
+    public Set<Binary> keySet()
+        {
+        return f_setKeys;
+        }
+
+    /**
+     * A live view with a detached snapshot per traversal. Mutations must
+     * go through the map, including partition-splitting blind removes.
+     */
+    private final Set<Binary> f_setKeys = new AbstractSet<>()
+        {
+        @Override
+        public int size()
+            {
+            return JournalBackingMap.this.size();
+            }
+
+        @Override
+        public boolean isEmpty()
+            {
+            return JournalBackingMap.this.isEmpty();
+            }
+
+        @Override
+        public boolean contains(Object key)
+            {
+            return containsKey(key);
+            }
+
+        @Override
+        public boolean remove(Object key)
+            {
+            return key instanceof Binary && JournalBackingMap.this.remove(key) != null;
+            }
+
+        @Override
+        public void clear()
+            {
+            JournalBackingMap.this.clear();
+            }
+
+        @Override
+        public Iterator<Binary> iterator()
+            {
+            Iterator<Entry<Binary, Binary>> iter = entrySet().iterator();
+            return new AbstractStableIterator<>()
+                {
+                @Override
+                protected void advance()
+                    {
+                    if (iter.hasNext())
+                        {
+                        setNext(iter.next().getKey());
+                        }
+                    }
+
+                @Override
+                protected void remove(Binary binKey)
+                    {
+                    JournalBackingMap.this.remove(binKey);
+                    }
+                };
+            }
+        };
 
     @Override
     public Set<Entry<Binary, Binary>> entrySet()
