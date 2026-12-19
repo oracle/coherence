@@ -26,6 +26,7 @@ import com.tangosol.net.DistributedCacheService;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.partition.KeyPartitioningStrategy;
 
+import com.tangosol.util.Processors;
 import com.tangosol.util.listener.SimpleMapListener;
 
 import java.io.File;
@@ -43,6 +44,7 @@ import org.junit.Test;
 import static com.oracle.bedrock.deferred.DeferredHelper.invoking;
 import static org.hamcrest.CoreMatchers.is;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -99,6 +101,15 @@ public class JournalBackingMapTests
             assertEquals("value-one", cache.get("shared-key"));
             assertEquals("value-two", cacheTwo.get("shared-key"));
 
+            cache.put("invoke-remove", "old-value");
+            cache.put("key-set-remove", "old-value");
+            assertEquals("old-value", cache.invoke("invoke-remove", Processors.remove(true)));
+            assertTrue(cache.keySet().remove("key-set-remove"));
+            assertNull(cache.get("invoke-remove"));
+            assertFalse(cache.containsKey("invoke-remove"));
+            assertNull(cache.get("key-set-remove"));
+            assertFalse(cache.containsKey("key-set-remove"));
+
             stopCacheServer("JournalBacking-1");
             Eventually.assertThat(invoking(cluster).getMemberSet().size(), is(1));
 
@@ -111,6 +122,8 @@ public class JournalBackingMapTests
             assertEquals("value-one", cache.get("shared-key"));
             assertEquals("value-two", cacheTwo.get("shared-key"));
             assertNull(cache.get("key-missing"));
+            assertFalse(cache.containsKey("invoke-remove"));
+            assertFalse(cache.containsKey("key-set-remove"));
             }
         finally
             {

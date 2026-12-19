@@ -29,6 +29,7 @@ import java.io.IOException;
 
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -312,6 +313,32 @@ public class JournalBackingMapTest
         assertTrue(setEntries.containsAll(Arrays.asList(
                 new java.util.AbstractMap.SimpleImmutableEntry<>(binKey1, binVal1),
                 new java.util.AbstractMap.SimpleImmutableEntry<>(binKey2, binVal2))));
+        }
+
+    @Test
+    public void testKeySetRemovalsEraseStoredEntries()
+        {
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+
+        Set<Binary> keys = map.keySet();
+        Binary keyOne = new Binary(new byte[] {1});
+        Binary keyTwo = new Binary(new byte[] {2});
+        Binary value  = new Binary(new byte[] {3});
+        map.put(keyOne, value);
+        map.put(keyTwo, value);
+
+        assertTrue(keys.remove(keyOne));
+        assertFalse(keys.remove(keyOne));
+        assertNull(m_store.load(1L, keyOne));
+        assertEquals(value, map.get(keyTwo));
+
+        Iterator<Binary> iter = keys.iterator();
+        assertEquals(keyTwo, iter.next());
+        iter.remove();
+        assertNull(m_store.load(1L, keyTwo));
+        assertTrue(keys.isEmpty());
         }
 
     @Test
