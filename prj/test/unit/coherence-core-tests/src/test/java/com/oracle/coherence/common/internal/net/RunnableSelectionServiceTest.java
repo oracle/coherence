@@ -12,6 +12,8 @@ import java.io.IOException;
 
 import java.nio.channels.Pipe;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 
@@ -47,6 +49,68 @@ public class RunnableSelectionServiceTest
             }
         }
 
+    @Test
+    public void shouldReportTaskFailureAndContinue()
+            throws IOException
+        {
+        Pipe                       pipe    = Pipe.open();
+        RecordingSelectionService  service = new RecordingSelectionService();
+        AtomicInteger              cRan    = new AtomicInteger();
+
+        try
+            {
+            pipe.source().configureBlocking(false);
+
+            service.invoke(pipe.source(), () ->
+                {
+                throw new IllegalStateException("task failed");
+                }, 0);
+            service.invoke(pipe.source(), cRan::incrementAndGet, 0);
+            service.drainTasks();
+
+            assertThat(service.m_cReported, is(1));
+            assertThat(service.m_failure instanceof IllegalStateException, is(true));
+            assertThat(cRan.get(), is(1));
+            }
+        finally
+            {
+            service.shutdown();
+            pipe.source().close();
+            pipe.sink().close();
+            }
+        }
+
+    @Test
+    public void shouldContinueWhenFailureReportThrows()
+            throws IOException
+        {
+        Pipe                       pipe    = Pipe.open();
+        RecordingSelectionService  service = new RecordingSelectionService();
+        AtomicInteger              cRan    = new AtomicInteger();
+
+        service.m_fReportThrows = true;
+
+        try
+            {
+            pipe.source().configureBlocking(false);
+
+            service.invoke(pipe.source(), () ->
+                {
+                throw new IllegalStateException("task failed");
+                }, 0);
+            service.invoke(pipe.source(), cRan::incrementAndGet, 0);
+            service.drainTasks();
+
+            assertThat(cRan.get(), is(1));
+            }
+        finally
+            {
+            service.shutdown();
+            pipe.source().close();
+            pipe.sink().close();
+            }
+        }
+
     /**
      * Selection service that counts published wakeups.
      */
@@ -60,5 +124,32 @@ public class RunnableSelectionServiceTest
             }
 
         private int m_cWakeups;
+        }
+
+    /**
+     * Selection service that records reported task failures.
+     */
+    private static class RecordingSelectionService
+            extends RunnableSelectionService
+        {
+        void drainTasks()
+            {
+            processRunnables();
+            }
+
+        @Override
+        protected void onTaskFailed(Throwable thr)
+            {
+            ++m_cReported;
+            m_failure = thr;
+            if (m_fReportThrows)
+                {
+                throw new IllegalStateException("report failed");
+                }
+            }
+
+        private int       m_cReported;
+        private Throwable m_failure;
+        private boolean   m_fReportThrows;
         }
     }
