@@ -76,6 +76,10 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
 
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
@@ -647,22 +651,27 @@ public class CachePersistenceHelper
             throw new IllegalArgumentException("incomplete metadata");
             }
 
-        File             fileMeta = new File(fileDir, META_FILENAME);
-        FileOutputStream out      = new FileOutputStream(fileMeta);
+        File fileMeta = new File(fileDir, META_FILENAME);
+        File fileTemp = File.createTempFile(META_FILENAME, ".tmp", fileDir);
         try
             {
-            prop.store(out, null);
+            try (FileOutputStream out = new FileOutputStream(fileTemp))
+                {
+                prop.store(out, null);
+                }
+            try
+                {
+                Files.move(fileTemp.toPath(), fileMeta.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                }
+            catch (AtomicMoveNotSupportedException e)
+                {
+                Files.move(fileTemp.toPath(), fileMeta.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
             }
         finally
             {
-            try
-                {
-                out.close();
-                }
-            catch (IOException e)
-                {
-                Logger.finer("Error in writing metadata file: " + fileMeta.getCanonicalPath(), e);
-                }
+            fileTemp.delete();
             }
         }
 
