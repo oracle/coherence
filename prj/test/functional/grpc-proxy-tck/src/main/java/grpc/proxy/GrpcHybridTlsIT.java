@@ -15,6 +15,7 @@ import com.oracle.bedrock.runtime.coherence.CoherenceCacheServer;
 import com.oracle.bedrock.runtime.coherence.CoherenceClusterMember;
 import com.oracle.bedrock.runtime.coherence.options.ClusterName;
 import com.oracle.bedrock.runtime.console.CapturingApplicationConsole;
+import com.oracle.bedrock.runtime.java.ClassPathModifier;
 import com.oracle.bedrock.runtime.java.options.ClassName;
 import com.oracle.bedrock.runtime.java.options.SystemProperty;
 import com.oracle.bedrock.runtime.options.Console;
@@ -42,6 +43,12 @@ import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.TlsChannelCredentials;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+
+import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
@@ -91,6 +98,11 @@ public class GrpcHybridTlsIT
                 SystemProperty.of("coherence.security.truststore.password", ca.getKeyPass()),
                 SystemProperty.of("javax.net.debug", "ssl:handshake")));
 
+        if (File.separatorChar == '\\')
+            {
+            options.add(pathArgumentFiles(dir));
+            }
+
         try (CapturingApplicationConsole console = new CapturingApplicationConsole(4000);
              CoherenceClusterMember member = platform.launch(CoherenceCacheServer.class,
                      options.add(Console.of(console)).asArray()))
@@ -118,6 +130,32 @@ public class GrpcHybridTlsIT
                 channel.shutdownNow().awaitTermination(10, TimeUnit.SECONDS);
                 }
             }
+        }
+
+    /**
+     * Keep the resolved class and module paths off the Windows process command line.
+     * Bedrock calls the modifier once for each path it passes to the Java launcher.
+     */
+    private static ClassPathModifier pathArgumentFiles(Path dir)
+        {
+        return new ClassPathModifier(false)
+            {
+            @Override
+            public String modify(String sPath)
+                {
+                try
+                    {
+                    Path file = Files.createTempFile(dir, "proxy-path-", ".args");
+                    String sQuoted = "\"" + sPath.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+                    Files.writeString(file, sQuoted, Charset.forName(System.getProperty("native.encoding")));
+                    return "@" + file.toAbsolutePath();
+                    }
+                catch (IOException e)
+                    {
+                    throw new UncheckedIOException("Cannot write proxy launch path", e);
+                    }
+                }
+            };
         }
 
     private static String getControllerName()
