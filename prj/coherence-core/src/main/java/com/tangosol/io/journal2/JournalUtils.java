@@ -14,6 +14,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -88,11 +91,18 @@ final class JournalUtils
      *
      * @param dir  partition directory
      *
-     * @return sorted journal file ids
+     * @return sorted journal file ids; empty if the directory is missing
+     *
+     * @throws IOException if the directory cannot be listed and is not known to be missing
      */
     static List<Integer> discoverFileIds(File dir)
+            throws IOException
         {
         File[] aFile = dir.listFiles();
+        if (aFile == null && !Files.notExists(dir.toPath(), LinkOption.NOFOLLOW_LINKS))
+            {
+            throw new IOException("unable to list journal directory: " + dir);
+            }
         if (aFile == null || aFile.length == 0)
             {
             return Collections.emptyList();
