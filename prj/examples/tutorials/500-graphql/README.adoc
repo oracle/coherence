@@ -181,7 +181,8 @@ include::complete/build.gradle[tag=mpGraphql]
 
 **Add MicroProfile Properties**
 
-Add the following to `src/main/resources/META-INF/microprofile-config.properties`:
+Configure `src/main/resources/META-INF/microprofile-config.properties` as shown below.
+This tutorial exposes its sample data without authentication. Keep `server.host=127.0.0.1` so that only local clients can reach it.
 
 [source,java,indent=0]
 ----
@@ -239,7 +240,7 @@ NOTE: Ensure you import the `Query` and `Description` annotations from `org.ecli
 +
 [source,bash]
 ----
-curl http://localhost:7001/graphql/schema.graphql
+curl http://127.0.0.1:7001/graphql/schema.graphql
 
 type Customer {
   address: String
@@ -255,7 +256,7 @@ type Query {
 }
 ----
 
-4. Open the URL http://localhost:7001/ui[http://localhost:7001/ui]. You should see the GraphiQL UI.
+4. Open the URL http://127.0.0.1:7001/ui[http://127.0.0.1:7001/ui]. You should see the GraphiQL UI.
 +
 Notice the `Documentation Explorer` on the right, which will allow you to explore the generated schema.
 
@@ -1131,7 +1132,7 @@ As we can see from the above examples, metrics can be easily enabled for queries
 including the `@Counted` or `@Timed` annotations. After running a number of queries and mutations
 you can access the metrics end point using the following curl command:
 
-NOTE: The base metrics endpoint is `http://localhost:7001/metrics`, but we have added the `/application` path to restrict the metrics returned.
+NOTE: The base metrics endpoint is `http://127.0.0.1:7001/metrics`, but we have added the `/application` path to restrict the metrics returned.
 
 [source,bash]
 ----
@@ -1241,7 +1242,7 @@ include::../../internal/includes/simple-build.adoc[tag=text]
 
 ==== Run the Example Code
 
-Open the GraphiQL UI at http://localhost:7001/ui and
+Open the GraphiQL UI at http://127.0.0.1:7001/ui and
 copy the sample GraphQL queries and mutations below into the editor
 and use the `Play` button at the top to try out GraphQL against your Coherence cluster.
 
