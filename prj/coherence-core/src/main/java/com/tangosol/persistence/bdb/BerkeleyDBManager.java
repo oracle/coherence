@@ -561,12 +561,6 @@ public class BerkeleyDBManager
                                     return FileVisitResult.CONTINUE;
                                     }
 
-                                @Override
-                                public FileVisitResult visitFileFailed(Path file, IOException exc)
-                                        throws IOException
-                                    {
-                                    return FileVisitResult.CONTINUE;
-                                    }
                                 });
 
                     openInternal();
