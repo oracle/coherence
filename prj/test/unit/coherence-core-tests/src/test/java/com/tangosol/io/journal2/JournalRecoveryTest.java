@@ -15,10 +15,16 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.After;
 import org.junit.Before;
@@ -27,7 +33,10 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
+import static org.junit.Assume.assumeTrue;
 
 /**
  * Unit tests for {@link JournalRecovery}.
@@ -141,6 +150,49 @@ public class JournalRecoveryTest
         assertTrue(result.getExtentToKeys().get(TEST_EXTENT).contains(binKey3));
         assertTrue(result.getTimings().hasCheckpoint());
         assertEquals(2, result.getTimings().getAppliedEntryCount());
+        }
+
+    @Test
+    public void testIterateRecoveredEntriesWithInaccessibleParent()
+            throws Exception
+        {
+        Path pathParent = m_fileDir.toPath();
+        assumeTrue(Files.getFileStore(pathParent).supportsFileAttributeView("posix"));
+
+        File             dirExtent = new File(m_fileDir, "extent");
+        PartitionJournal journal   = newJournal(dirExtent, 1024 * 1024);
+        Binary           binKey    = new Binary(new byte[] {1});
+        Binary           binValue  = new Binary(new byte[] {11});
+        journal.append(JournalEntry.TYPE_STORE, binKey, binValue);
+        journal.close();
+
+        Map<Binary, Binary> mapRecovered = new HashMap<>();
+        JournalRecovery.RecoveredEntryVisitor visitor = (key, value) ->
+            {
+            mapRecovered.put(key, value);
+            return true;
+            };
+        JournalRecovery.iterateRecoveredEntries(dirExtent, TEST_EXTENT, visitor);
+        assertEquals(Collections.singletonMap(binKey, binValue), mapRecovered);
+        mapRecovered.clear();
+
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(pathParent);
+        try
+            {
+            Files.setPosixFilePermissions(pathParent, Collections.emptySet());
+            assumeFalse("process can bypass directory permissions", Files.isExecutable(pathParent));
+            IOException error = assertThrows(IOException.class,
+                    () -> JournalRecovery.iterateRecoveredEntries(dirExtent, TEST_EXTENT, visitor));
+            assertTrue(error.getMessage().contains(dirExtent.getPath()));
+            assertTrue(mapRecovered.isEmpty());
+            }
+        finally
+            {
+            Files.setPosixFilePermissions(pathParent, permissions);
+            }
+
+        JournalRecovery.iterateRecoveredEntries(dirExtent, TEST_EXTENT, visitor);
+        assertEquals(Collections.singletonMap(binKey, binValue), mapRecovered);
         }
 
     @Test

@@ -27,6 +27,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -55,8 +56,29 @@ public class JournalUtilsTest
 
     @Test
     public void testDiscoverFileIdsEmptyDirectory()
+            throws IOException
         {
         assertTrue(JournalUtils.discoverFileIds(m_fileDir).isEmpty());
+        }
+
+    @Test
+    public void testDiscoverFileIdsMissingDirectoryReturnsEmpty()
+            throws IOException
+        {
+        File fileMissing = new File(m_fileDir, "missing");
+
+        assertTrue(JournalUtils.discoverFileIds(fileMissing).isEmpty());
+        }
+
+    @Test
+    public void testDiscoverFileIdsFailsForRegularFile()
+            throws IOException
+        {
+        File file = new File(m_fileDir, "extent");
+        assertTrue(file.createNewFile());
+
+        IOException error = assertThrows(IOException.class, () -> JournalUtils.discoverFileIds(file));
+        assertTrue(error.getMessage().contains(file.getPath()));
         }
 
     @Test
