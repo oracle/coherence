@@ -28,6 +28,7 @@ import com.tangosol.internal.util.PartitionedCacheComponent;
 import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
 
+import com.tangosol.net.BackingMapManagerContext;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.ConfigurableCacheFactory;
 import com.tangosol.net.DistributedCacheService;
@@ -40,14 +41,18 @@ import com.tangosol.net.management.Registry;
 import com.tangosol.persistence.GUIDHelper;
 import com.tangosol.persistence.journal.JournalPersistenceMBeanRegistry;
 
+import com.tangosol.util.Processors;
+
 import java.io.File;
 import java.io.Serializable;
 
 import java.nio.file.Files;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.stream.IntStream;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -234,6 +239,90 @@ public class JournalBackupMapTests
             FileHelper.deleteDirSilent(fileSnapshot);
             FileHelper.deleteDirSilent(fileTrash);
             }
+        }
+
+    @Test
+    public void testDeletedEntriesStayAbsentAfterBackupPromotion()
+            throws Exception
+        {
+        File             dirRoot      = FileHelper.createTempDir();
+        String           sClusterName = createClusterName("promote-deletes");
+        PropertySnapshot snapshot     = applyClientProperties(sClusterName);
+        try
+            {
+            File        dirSnapshot = new File(dirRoot, "snapshot");
+            File        dirTrash    = new File(dirRoot, "trash");
+            MemberState one         = startMember("JournalDelete-1", sClusterName, new File(dirRoot, "active-1"),
+                    new File(dirRoot, "backup-1"), dirSnapshot, dirTrash);
+            MemberState two         = startMember("JournalDelete-2", sClusterName, new File(dirRoot, "active-2"),
+                    new File(dirRoot, "backup-2"), dirSnapshot, dirTrash);
+
+            NamedCache<String, String> cache   = ensureFactory().ensureCache(CACHE_NAME, null);
+            DistributedCacheService    service = (DistributedCacheService) cache.getCacheService();
+            waitForClusterReady(service, cache, 2);
+
+            int          nPart = 0;
+            List<String> keys  = IntStream.range(0, 100_000).mapToObj(i -> "key-" + i)
+                    .filter(key -> service.getKeyPartitioningStrategy().getKeyPartition(key) == nPart)
+                    .limit(4).toList();
+            assertEquals(4, keys.size());
+
+            String         sName     = service.getInfo().getServiceName();
+            long           lExtent   = waitForCacheExtentId(resolveServiceComponent(service), CACHE_NAME);
+            OwnershipState ownership = putAndWaitForBackupStoreEntry(memberStateMap(one, two), cache,
+                    service, keys.get(3), "before", lExtent);
+            MemberState    backup    = ownership.getBackup();
+            Member         memberBackup = service.getBackupOwner(nPart, 1);
+            assertEquals(backup.getMemberId(), memberBackup.getId());
+
+            Map<String, String> before = Map.of(keys.get(0), "direct", keys.get(1), "invoke",
+                    keys.get(2), "keySet", keys.get(3), "before");
+            before.forEach(cache::put);
+            RemoteCallable<Map<String, String>> readBackup = () -> readBackupEntries(sName, nPart, lExtent);
+            Eventually.assertDeferred(() -> backup.invoke(readBackup), is(before));
+
+            assertEquals("direct", cache.remove(keys.get(0)));
+            assertEquals("invoke", cache.invoke(keys.get(1), Processors.remove(true)));
+            assertTrue(cache.keySet().remove(keys.get(2)));
+            assertEquals("before", cache.put(keys.get(3), "after"));
+
+            Map<String, String> expected = Map.of(keys.get(3), "after");
+            assertEquals(expected, cache.getAll(keys));
+            Eventually.assertDeferred(() -> backup.invoke(readBackup).get(keys.get(3)), is("after"));
+            Map<String, String> stored = backup.invoke(readBackup);
+
+            stopCacheServer(ownership.getPrimary().getServerName(), false);
+            Eventually.assertDeferred(() -> service.getPartitionOwner(nPart), is(memberBackup));
+            Map<String, String> promoted = cache.getAll(keys);
+
+            assertEquals("backup store before promotion (promoted contents " + promoted + ')', expected, stored);
+            assertEquals("promoted partition", expected, promoted);
+            }
+        finally
+            {
+            stopAllApplications();
+            CacheFactory.shutdown();
+            snapshot.restore();
+            FileHelper.deleteDirSilent(dirRoot);
+            }
+        }
+
+    private static Map<String, String> readBackupEntries(String sServiceName, int nPartition, long lExtent)
+        {
+        DistributedCacheService     service = (DistributedCacheService) CacheFactory.getService(sServiceName);
+        BackingMapManagerContext    context = service.getBackingMapManager().getContext();
+        PersistentStore<ReadBuffer> store   = resolveServiceComponent(service).getBackupPersistentStore(nPartition);
+        Map<String, String>         entries = new HashMap<>();
+        store.iterate((extent, key, value) ->
+            {
+            if (extent == lExtent)
+                {
+                entries.put((String) context.getKeyFromInternalConverter().convert(key.toBinary()),
+                        (String) context.getValueFromInternalConverter().convert(value.toBinary()));
+                }
+            return true;
+            });
+        return entries;
         }
 
     @Test
