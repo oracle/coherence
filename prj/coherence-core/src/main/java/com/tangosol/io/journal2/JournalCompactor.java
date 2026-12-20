@@ -136,6 +136,16 @@ public class JournalCompactor
                 {
                 if (!entry.isValid())
                     {
+                    // A zero type is the short tail that scanFile stops on.
+                    // A typed entry that failed validation is still inside
+                    // the file, so deleting the file would drop that copy.
+                    if (entry.getType() != 0)
+                        {
+                        throw new WrappedIOException(new IOException(
+                                "invalid journal entry at file " + nScannedFileId
+                                        + " offset " + ofEntry));
+                        }
+
                     return true;
                     }
 
