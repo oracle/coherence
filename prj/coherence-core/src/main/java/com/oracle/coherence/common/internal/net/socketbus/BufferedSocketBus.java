@@ -1025,6 +1025,8 @@ public abstract class BufferedSocketBus
                                 "{0} TEMP DEBUG post-flush drain after direct-write failure recovered {1} bytes for {2}; queued={3}, unflushed={4}",
                                 getLocalEndPoint(), cbPostDrain, BufferedConnection.this,
                                 f_cbQueued.get(), m_batchWriteUnflushed == null ? 0 : m_batchWriteUnflushed.getLength()));
+                        // the producer queue is now empty, so hand the drained batch to the next writer
+                        publishWriteProgressionRequest(fSocketWrite, /*fAuto*/ false);
                         addFlushable(this);
                         try
                             {
@@ -1078,6 +1080,8 @@ public abstract class BufferedSocketBus
                         "{0} TEMP DEBUG post-flush drain recovered {1} bytes for {2}; queued={3}, unflushed={4}, auto={5}",
                         getLocalEndPoint(), cbPostDrain, BufferedConnection.this,
                         f_cbQueued.get(), m_batchWriteUnflushed == null ? 0 : m_batchWriteUnflushed.getLength(), fAuto));
+                // the producer queue is now empty, so hand the drained batch to the next writer
+                publishWriteProgressionRequest(fSocketWrite, /*fAuto*/ false);
                 addFlushable(this);
                 try
                     {
