@@ -926,6 +926,59 @@ public class MessageBusTestTests
         }
 
     /**
+     * Publish a second message after the writer has drained the first and before it writes the batch.
+     * The peer sends no application traffic and its receipt timer cannot rescue a stranded send.
+     */
+    @Test
+    public void testSendDuringWriteReachesIdlePeer() throws Exception
+        {
+        SocketBusDriver driver = new SocketBusDriver(new SocketBusDriver.DefaultDependencies()
+                .setMessageBusProtocol("tmb")
+                .setMemoryBusProtocol("trb")
+                .setSocketProvider(TcpSocketProvider.INSTANCE)
+                .setMaximumReceiptDelayMillis(TimeUnit.DAYS.toMillis(1))
+                .setReceiptRequestThreshold(1024L * 1024L)
+                .setHeartbeatMillis(0L));
+        driver.setDepot(SimpleDepot.getInstance());
+
+        ReceiptFlushCollector events = new ReceiptFlushCollector();
+        try (ReceiptFlushBus sender = new ReceiptFlushBus(driver, m_hostAddress);
+             ReceiptFlushBus peer   = new ReceiptFlushBus(driver, m_hostAddress))
+            {
+            sender.setEventCollector(new ReceiptFlushCollector());
+            peer.setEventCollector(events);
+            sender.open();
+            peer.open();
+            EndPoint peerPoint = peer.getLocalEndPoint();
+            sender.connect(peerPoint);
+            sender.sendValue(peerPoint, 0);
+            events.awaitMessage(0);
+
+            CompletableFuture<Void> drained   = new CompletableFuture<>();
+            CompletableFuture<Void> published = new CompletableFuture<>();
+            sender.afterNextDrain(peerPoint, () ->
+                {
+                drained.complete(null);
+                published.orTimeout(30, TimeUnit.SECONDS).join();
+                });
+            try
+                {
+                sender.sendValue(peerPoint, 1);
+                drained.get(30, TimeUnit.SECONDS);
+                sender.sendValue(peerPoint, 2);
+                }
+            finally
+                {
+                published.complete(null);
+                }
+
+            events.awaitMessage(1);
+            events.awaitMessage(2);
+            events.assertHealthy();
+            }
+        }
+
+    /**
      * Test that producer write progression cannot cross a connection migration handshake.
      */
     @Test
@@ -1848,6 +1901,11 @@ public class MessageBusTestTests
             flush();
             }
 
+        void afterNextDrain(EndPoint peer, Runnable action)
+            {
+            ((ReceiptFlushConnection) ensureConnection(peer)).m_afterDrain = action;
+            }
+
         void stageUnflushedMessage(EndPoint peer, int nValue)
                 throws Exception
             {
@@ -1905,6 +1963,18 @@ public class MessageBusTestTests
                 }
 
             @Override
+            protected WriteBatch appendPendingReceiptMessages(WriteBatch batch)
+                {
+                Runnable action = m_afterDrain;
+                if (action != null && batch != null && batch.getMessageCount() > 0)
+                    {
+                    m_afterDrain = null;
+                    action.run();
+                    }
+                return super.appendPendingReceiptMessages(batch);
+                }
+
+            @Override
             protected void flushPendingReceipts()
                 {
                 if (isFlushRequired())
@@ -1919,7 +1989,8 @@ public class MessageBusTestTests
                 return getTransportEpoch();
                 }
 
-            private volatile long m_cPiggybackFlushes;
+            private volatile long     m_cPiggybackFlushes;
+            private volatile Runnable m_afterDrain;
             }
         }
 
