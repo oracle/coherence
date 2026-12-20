@@ -6,6 +6,7 @@
  */
 package com.tangosol.persistence.journal;
 
+import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 
@@ -1479,7 +1480,8 @@ public class JournalPersistentStoreTest
             assertTrue("failed to create I/O obstacle", obstacle.mkdir());
             assertTrue(new File(obstacle, "do-not-replace").createNewFile());
 
-            m_manager.close(TEST_STORE_ID);
+            PersistenceException failure = assertThrows(PersistenceException.class, () -> m_manager.close(TEST_STORE_ID));
+            assertTrue("close must report the I/O failure", failure.getCause() instanceof IOException);
             for (RandomAccessFile handle : handles)
                 {
                 assertFalse("close failure must not leak a journal descriptor", handle.getFD().valid());
@@ -1488,6 +1490,8 @@ public class JournalPersistentStoreTest
 
             FileHelper.deleteDir(obstacle);
             obstacle = null;
+            m_manager.close(TEST_STORE_ID);
+            assertEquals("retry must remove the store from the manager", 0, m_manager.listOpen().length);
             m_store = (AbstractPersistentStore) m_manager.open(TEST_STORE_ID, null);
             for (long lExtent = 1; lExtent <= 2; ++lExtent)
                 {
