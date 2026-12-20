@@ -21,21 +21,36 @@ import com.oracle.bedrock.util.Capture;
 
 import com.oracle.bedrock.runtime.LocalPlatform;
 
+import com.oracle.coherence.common.base.Collector;
 import com.oracle.coherence.common.internal.net.socketbus.AbstractSocketBus;
 import com.oracle.coherence.common.internal.net.socketbus.BufferedSocketBus;
+import com.oracle.coherence.common.internal.net.socketbus.SocketBusDriver;
 import com.oracle.coherence.common.internal.net.socketbus.SocketMessageBus;
+import com.oracle.coherence.common.io.BufferSequence;
+import com.oracle.coherence.common.io.BufferSequenceInputStream;
+import com.oracle.coherence.common.io.SingleBufferSequence;
+import com.oracle.coherence.common.net.TcpSocketProvider;
+import com.oracle.coherence.common.net.exabus.EndPoint;
+import com.oracle.coherence.common.net.exabus.Event;
 import com.oracle.coherence.common.net.exabus.util.MessageBusTest;
+import com.oracle.coherence.common.net.exabus.util.SimpleDepot;
+import com.oracle.coherence.common.net.exabus.util.UrlEndPoint;
 
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 
+import java.nio.ByteBuffer;
 import java.util.LinkedList;
 import java.util.Queue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -1782,6 +1797,190 @@ public class MessageBusTestTests
 
         application1.close();
         application2.close();
+        }
+
+    /**
+     * Publish a second message after the writer has drained the first and before it writes the batch.
+     * The peer sends no application traffic and its receipt timer cannot rescue a stranded send.
+     */
+    @Test
+    public void testSendDuringWriteReachesIdlePeer() throws Exception
+        {
+        SocketBusDriver driver = new SocketBusDriver(new SocketBusDriver.DefaultDependencies()
+                .setMessageBusProtocol("tmb")
+                .setMemoryBusProtocol("trb")
+                .setSocketProvider(TcpSocketProvider.INSTANCE)
+                .setMaximumReceiptDelayMillis(TimeUnit.DAYS.toMillis(1))
+                .setReceiptRequestThreshold(1024L * 1024L)
+                .setHeartbeatMillis(0L));
+        driver.setDepot(SimpleDepot.getInstance());
+
+        ReceiptFlushCollector events = new ReceiptFlushCollector();
+        try (ReceiptFlushBus sender = new ReceiptFlushBus(driver, m_hostAddress);
+             ReceiptFlushBus peer   = new ReceiptFlushBus(driver, m_hostAddress))
+            {
+            sender.setEventCollector(new ReceiptFlushCollector());
+            peer.setEventCollector(events);
+            sender.open();
+            peer.open();
+            EndPoint peerPoint = peer.getLocalEndPoint();
+            sender.connect(peerPoint);
+            sender.sendValue(peerPoint, 0);
+            events.awaitMessage(0);
+
+            CompletableFuture<Void> drained   = new CompletableFuture<>();
+            CompletableFuture<Void> published = new CompletableFuture<>();
+            sender.afterNextDrain(peerPoint, () ->
+                {
+                drained.complete(null);
+                published.orTimeout(30, TimeUnit.SECONDS).join();
+                });
+            try
+                {
+                sender.sendValue(peerPoint, 1);
+                drained.get(30, TimeUnit.SECONDS);
+                sender.sendValue(peerPoint, 2);
+                }
+            finally
+                {
+                published.complete(null);
+                }
+
+            events.awaitMessage(1);
+            events.awaitMessage(2);
+            events.assertHealthy();
+            }
+        }
+
+
+    private static class ReceiptFlushBus
+            extends SocketMessageBus
+        {
+        ReceiptFlushBus(SocketBusDriver driver, String sHost)
+                throws IOException
+            {
+            super(driver, driver.resolveSocketEndPoint("tmb://" + sHost + ":0"));
+            }
+
+        @Override
+        protected Connection makeConnection(UrlEndPoint peer)
+            {
+            return new ReceiptFlushConnection(peer);
+            }
+
+        void sendValue(EndPoint peer, int nValue)
+            {
+            BufferSequence sequence = message(nValue);
+            send(peer, sequence, sequence);
+            flush();
+            }
+
+        void afterNextDrain(EndPoint peer, Runnable action)
+            {
+            ((ReceiptFlushConnection) ensureConnection(peer)).m_afterDrain = action;
+            }
+
+        private static BufferSequence message(int nValue)
+            {
+            return new SingleBufferSequence(null, ByteBuffer.allocate(4).putInt(nValue).flip());
+            }
+
+        private class ReceiptFlushConnection
+                extends MessageConnection
+            {
+            ReceiptFlushConnection(UrlEndPoint peer)
+                {
+                super(peer);
+                }
+
+            @Override
+            protected WriteBatch appendPendingReceiptMessages(WriteBatch batch)
+                {
+                Runnable action = m_afterDrain;
+                if (action != null && batch != null && batch.getMessageCount() > 0)
+                    {
+                    m_afterDrain = null;
+                    action.run();
+                    }
+                return super.appendPendingReceiptMessages(batch);
+                }
+
+            private volatile Runnable m_afterDrain;
+            }
+        }
+
+    /**
+     * Retain the actual messages, receipts and connection lifecycle for assertions and failure diagnostics.
+     */
+    private static class ReceiptFlushCollector
+            implements Collector<Event>
+        {
+        @Override
+        public void add(Event event)
+            {
+            try
+                {
+                Event.Type type = event.getType();
+                if (type == Event.Type.MESSAGE || type == Event.Type.RECEIPT)
+                    {
+                    BufferSequence sequence = (BufferSequence) event.getContent();
+                    try
+                        {
+                        int nValue = new BufferSequenceInputStream(sequence).readInt();
+                        (type == Event.Type.MESSAGE ? f_messages : f_receipts).add(nValue);
+                        f_history.add(type + " " + nValue);
+                        }
+                    finally
+                        {
+                        if (type == Event.Type.RECEIPT)
+                            {
+                            sequence.dispose();
+                            }
+                        }
+                    }
+                else
+                    {
+                    f_events.add(type);
+                    f_history.add(event.toString());
+                    }
+                }
+            catch (Throwable t)
+                {
+                f_errors.add(t);
+                }
+            finally
+                {
+                event.dispose();
+                }
+            }
+
+        void awaitMessage(int nValue)
+                throws InterruptedException
+            {
+            assertThat("received message; " + this, f_messages.poll(30, TimeUnit.SECONDS), is(nValue));
+            }
+
+        void assertHealthy()
+            {
+            assertThat("connection count; " + this,
+                    f_events.stream().filter(type -> type == Event.Type.CONNECT).count(), is(1L));
+            assertTrue("unexpected lifecycle; " + this, f_events.stream().noneMatch(
+                    type -> type == Event.Type.DISCONNECT || type == Event.Type.RELEASE));
+            assertTrue("collector errors; " + this, f_errors.isEmpty());
+            assertTrue("unconsumed messages or receipts; " + this, f_messages.isEmpty() && f_receipts.isEmpty());
+            }
+
+        @Override
+        public String toString()
+            {
+            return "events=" + f_history + ", errors=" + f_errors;
+            }
+
+        private final BlockingQueue<Integer> f_messages = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Integer> f_receipts = new LinkedBlockingQueue<>();
+        private final Queue<Event.Type>      f_events   = new ConcurrentLinkedQueue<>();
+        private final Queue<String>          f_history  = new ConcurrentLinkedQueue<>();
+        private final Queue<Throwable>       f_errors   = new ConcurrentLinkedQueue<>();
         }
 
     // ----- MessageBusTest test helper methods -----------------------------
