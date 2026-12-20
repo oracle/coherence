@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2021, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.dev.component;
@@ -17,6 +17,7 @@ import com.tangosol.dev.assembler.DoubleConstant;
 import com.tangosol.dev.assembler.StringConstant;
 
 import com.tangosol.util.ClassHelper;
+import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.ErrorList;
 import com.tangosol.util.LiteSet;
 import com.tangosol.util.SimpleEnumerator;
@@ -1165,26 +1166,37 @@ public class Property
 
             case DT_SERIALIZABLE:
                 {
-                int     cb = stream.readInt();
-                byte[]  ab = new byte[cb];
+                int    cb = stream.readInt();
+                byte[] ab = new byte[cb];
                 stream.readFully(ab);
-
-                ByteArrayInputStream streamRaw = new ByteArrayInputStream(ab);
-                ObjectInputStream    streamObj = new ObjectInputStream(streamRaw);
-                try
-                    {
-                    Object o = streamObj.readObject();
-                    streamObj.close();
-                    return o;
-                    }
-                catch (ClassNotFoundException e)
-                    {
-                    throw new IOException(e.toString());
-                    }
+                return readSerializable(ab);
                 }
 
             default:
                 throw new IOException(CLASS + ".readValue:  Unexpected value.");
+            }
+        }
+
+    /**
+     * Read one serializable property value.
+     *
+     * @param ab  the serialized bytes
+     *
+     * @return the deserialized value
+     *
+     * @throws IOException if the value cannot be read
+     */
+    static Object readSerializable(byte[] ab)
+            throws IOException
+        {
+        try (ObjectInputStream in = ExternalizableHelper.newFilteredObjectInputStream(
+                new ByteArrayInputStream(ab), Property.class.getClassLoader()))
+            {
+            return in.readObject();
+            }
+        catch (ClassNotFoundException e)
+            {
+            throw new IOException(e);
             }
         }
 
@@ -1288,21 +1300,7 @@ public class Property
                         }
                     else if (sType.equals("serializable"))
                         {
-                        byte[] ab = xmlValue.getBinary().toByteArray();
-                        ByteArrayInputStream streamRaw = new ByteArrayInputStream(ab);
-                        ObjectInputStream    streamObj = new ObjectInputStream(streamRaw);
-                        try
-                            {
-                            oValue = streamObj.readObject();
-                            }
-                        catch (ClassNotFoundException e)
-                            {
-                            throw new IOException(e.toString());
-                            }
-                        finally
-                            {
-                            streamObj.close();
-                            }
+                        oValue = readSerializable(xmlValue.getBinary().toByteArray());
                         }
                     break;
                 }
