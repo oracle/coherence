@@ -2643,9 +2643,26 @@ public class Storage
         ctxInvoke.processInterceptors(mapEntries);
 
         // Note: we can not apply the partitioned map clear optimization for RWBM as
-        //       the CacheStore needs to be notified of the removal
+        //       the CacheStore needs to be notified of the removal. A partition
+        //       map that does not raise events, such as a journal map, must also
+        //       remove through the wrapper so the backup copy is deleted.
+        boolean fSilentPartition = false;
+        if (mapPABM != null && !(mapPABM instanceof ReadWriteSplittingBackingMap)
+            && !ctxInvoke.hasEntriesEnlisted(this))
+            {
+            for (int iPart = partMask.next(0); iPart >= 0; iPart = partMask.next(iPart + 1))
+                {
+                Map mapPart = mapPABM.getPartitionMap(iPart);
+                if (mapPart != null && !(mapPart instanceof ObservableMap))
+                    {
+                    fSilentPartition = true;
+                    break;
+                    }
+                }
+            }
+
         if (mapPABM == null || mapPABM instanceof ReadWriteSplittingBackingMap
-            || ctxInvoke.hasEntriesEnlisted(this))
+            || ctxInvoke.hasEntriesEnlisted(this) || fSilentPartition)
             {
             for (Iterator iter = setKeys.iterator(); iter.hasNext(); )
                 {
