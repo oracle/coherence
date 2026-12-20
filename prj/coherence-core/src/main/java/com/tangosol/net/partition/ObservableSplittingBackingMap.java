@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2021, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.net.partition;
@@ -25,6 +25,7 @@ import com.tangosol.util.MapListenerSupport;
 import com.tangosol.util.ObservableMap;
 import com.tangosol.util.WrapperObservableMap;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
@@ -393,7 +394,21 @@ public class ObservableSplittingBackingMap
     */
     protected Set instantiateKeySet()
         {
-        return getPartitionSplittingBackingMap().instantiateKeySet();
+        // route key-set mutations through this wrapper so non-observable partition maps emit deletes
+        return new KeySet()
+            {
+            @Override
+            public boolean removeAll(Collection coll)
+                {
+                // visit only the supplied keys since sizing a partitioned map can scan every partition
+                boolean fRemoved = false;
+                for (Object oKey : coll)
+                    {
+                    fRemoved |= remove(oKey);
+                    }
+                return fRemoved;
+                }
+            };
         }
 
     /**
