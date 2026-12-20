@@ -1019,6 +1019,8 @@ public abstract class BufferedSocketBus
                     m_cbProgressPostDrain += cbPostDrain;
                     if (cbPostDrain > 0)
                         {
+                        // the producer queue is now empty, so hand the drained batch to the next writer
+                        publishWriteProgressionRequest(fSocketWrite, /*fAuto*/ false);
                         addFlushable(this);
                         try
                             {
@@ -1063,6 +1065,8 @@ public abstract class BufferedSocketBus
             m_cbProgressPostDrain += cbPostDrain;
             if (cbPostDrain > 0)
                 {
+                // the producer queue is now empty, so hand the drained batch to the next writer
+                publishWriteProgressionRequest(fSocketWrite, /*fAuto*/ false);
                 addFlushable(this);
                 try
                     {
