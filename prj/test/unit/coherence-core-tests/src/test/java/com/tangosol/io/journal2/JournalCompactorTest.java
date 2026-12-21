@@ -13,6 +13,7 @@ import com.tangosol.util.BinaryRadixTree;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,6 +28,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Unit tests for {@link JournalCompactor}.
@@ -89,6 +91,96 @@ public class JournalCompactorTest
         long lTicketLive = tree.get(binKey2);
         assertNotEquals(0L, lTicketLive);
         assertEquals(binVal2, journal.read(lTicketLive).toBinary());
+        }
+
+    @Test
+    public void testCompactKeepsFileWhenEntryCrcIsInvalid()
+            throws Exception
+        {
+        assertInvalidRecordRetainsFile(false);
+        }
+
+    @Test
+    public void testCompactKeepsFileWhenCompleteRecordHasZeroType()
+            throws Exception
+        {
+        assertInvalidRecordRetainsFile(true);
+        }
+
+    private void assertInvalidRecordRetainsFile(boolean fZeroType)
+            throws Exception
+        {
+        PartitionJournal journal = newJournal(96);
+        BinaryRadixTree  tree    = new BinaryRadixTree();
+
+        Binary binKey = new Binary(new byte[] {1});
+        Binary binVal = value(10, 20);
+        long   lTicket = journal.append(JournalEntry.TYPE_STORE, binKey, binVal);
+        tree.put(binKey, lTicket);
+
+        int  nFileId = PersistentTicket.extractFileId(lTicket);
+        long ofEntry = PersistentTicket.extractEntryOffset(lTicket);
+        journal.forceRotate();
+
+        File file  = JournalUtils.toJournalFile(m_fileDir, nFileId);
+        long ofCrc = ofEntry + JournalEntry.STORE_HEADER_SIZE + binKey.length() + binVal.length();
+        try (RandomAccessFile raf = new RandomAccessFile(file, "rw"))
+            {
+            raf.seek(ofCrc);
+            int nCrc = raf.read();
+            assertTrue("crc byte is past the end of the journal file", nCrc >= 0);
+            raf.seek(ofCrc);
+            if (fZeroType)
+                {
+                raf.seek(ofEntry + JournalEntry.OFFSET_TYPE);
+                raf.write(0);
+                }
+            else
+                {
+                raf.write(nCrc ^ 0xFF);
+                }
+            }
+
+        JournalCompactor compactor = new JournalCompactor(journal, tree);
+        try
+            {
+            compactor.compact(Integer.MAX_VALUE, 1.01d);
+            fail("expected compaction to reject an invalid entry");
+            }
+        catch (IOException e)
+            {
+            assertNotNull(e.getMessage());
+            assertTrue(e.getMessage(), e.getMessage().contains("invalid journal entry"));
+            }
+
+        assertTrue(file.exists());
+        if (!fZeroType)
+            {
+            assertEquals(binVal, journal.read(lTicket).toBinary());
+            }
+        }
+
+    @Test
+    public void testCompactEvacuatesLiveEntryBeforeShortTail()
+            throws Exception
+        {
+        PartitionJournal journal = newJournal(96);
+        BinaryRadixTree  tree    = new BinaryRadixTree();
+        Binary           key     = new Binary(new byte[] {1});
+        Binary           value   = value(10, 20);
+        long             ticket  = journal.append(JournalEntry.TYPE_STORE, key, value);
+        tree.put(key, ticket);
+        int  fileId = PersistentTicket.extractFileId(ticket);
+        File file   = JournalUtils.toJournalFile(m_fileDir, fileId);
+        journal.forceRotate();
+        try (RandomAccessFile raf = new RandomAccessFile(file, "rw"))
+            {
+            raf.seek(raf.length());
+            raf.write(0);
+            }
+        new JournalCompactor(journal, tree).evacuateFile(fileId, Integer.MAX_VALUE);
+        assertFalse(file.exists());
+        assertEquals(value, journal.read(tree.get(key)).toBinary());
         }
 
     @Test
