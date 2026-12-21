@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -672,6 +672,17 @@ public abstract class ConfigurableQuorumPolicy
             GUIDResolver       resolver     = action.getResolver();
             PartitionSet       partsRecover = action.getOrphanedPartitions();
             PartitionSet       partsMissing = resolver.getUnresolvedPartitions();
+
+            if (partsRecover.isFull() && resolver.hasJournalBackups())
+                {
+                PartitionSet partsUnconfirmed = resolver.getUnconfirmedEmptyPartitions(partsRecover, info);
+                if (!partsUnconfirmed.isEmpty())
+                    {
+                    return addReason(listReasons, "Unconfirmed empty journal stores " + partsUnconfirmed,
+                            "waiting for a populated copy or the last known primary's empty store; "
+                                    + "use FORCE RECOVERY only if possible data loss is acceptable");
+                    }
+                }
 
             if (m_fDynamic)
                 {
