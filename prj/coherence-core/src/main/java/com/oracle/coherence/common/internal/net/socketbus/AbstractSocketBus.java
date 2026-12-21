@@ -2220,9 +2220,18 @@ public abstract class AbstractSocketBus
                                     }
                                 catch (IOException e) {}
 
-                                // replaces m_channel, so any subsequent exceptions on the old channel won't make it into this if block
-                                // schedule task to ensure register and connect are processed sequentially
-                                scheduleUnsafeTask(chan, ()-> connect(), cMillisDelay);
+                                // Release or handoff can win after unregistering the failed channel.
+                                scheduleUnsafeTask(chan, () ->
+                                    {
+                                    synchronized (Connection.this)
+                                        {
+                                        if (m_nState == BusState.OPEN && m_state.ordinal() < ConnectionState.DEFUNCT.ordinal()
+                                                && m_channel == chan)
+                                            {
+                                            connect();
+                                            }
+                                        }
+                                    }, cMillisDelay);
                                 }
                             }
                         }
