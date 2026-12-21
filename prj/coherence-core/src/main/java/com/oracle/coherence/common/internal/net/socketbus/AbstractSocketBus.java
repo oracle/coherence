@@ -2458,10 +2458,21 @@ public abstract class AbstractSocketBus
             }
 
         /**
-         * Perform the actual connect to the peer
-         *
+         * Perform the initial connect to the peer.
          */
         private void connect()
+            {
+            connect(-1L, null);
+            }
+
+        /**
+         * Connect only if the failed transport is still current. Check and reserve
+         * the next generation under the same lock; socket setup runs outside it.
+         *
+         * @param lFailed     the failed generation, or -1 for the initial connect
+         * @param epochFailed the retired epoch, possibly null after a failed open
+         */
+        private void connect(long lFailed, TransportEpoch epochFailed)
             {
             ConnectionState state;
             long            lTransportGeneration;
@@ -2471,6 +2482,10 @@ public abstract class AbstractSocketBus
             try
                 {
                 state = m_state;
+                if (lFailed >= 0 && !isReconnectCurrent(lFailed, epochFailed))
+                    {
+                    return;
+                    }
                 if (state != null && state.ordinal() >= ConnectionState.DEFUNCT.ordinal())
                     {
                     throw new IllegalStateException("state = " + m_state);
@@ -3882,6 +3897,15 @@ public abstract class AbstractSocketBus
             }
 
         /**
+         * Both delayed migration tasks must recheck ownership under the connection lock.
+         */
+        private boolean isReconnectCurrent(long lFailed, TransportEpoch epochFailed)
+            {
+            return m_nState == BusState.OPEN && m_state.ordinal() < ConnectionState.DEFUNCT.ordinal()
+                    && m_lTransportGeneration == lFailed && m_transportEpoch == epochFailed;
+            }
+
+        /**
          * Process a migration request on the current epoch owner lane.
          *
          * @param lTransportGeneration  the failed epoch or connect-attempt id
@@ -3969,9 +3993,7 @@ public abstract class AbstractSocketBus
                             Connection.this.lock();
                             try
                                 {
-                                if (m_state.ordinal() < ConnectionState.DEFUNCT.ordinal()
-                                        && m_lTransportGeneration == lTransportGeneration
-                                        && m_transportEpoch == epochFailed)
+                                if (isReconnectCurrent(lTransportGeneration, epochFailed))
                                     {
                                     prepareMigrationOnOwner(epochFailed);
 
@@ -3995,9 +4017,8 @@ public abstract class AbstractSocketBus
                                             }
                                         }
 
-                                    // replaces m_channel, so any subsequent exceptions on the old channel won't make it into this if block
-                                    // schedule task to ensure register and connect are processed sequentially
-                                    scheduleUnsafeTask(chanTask, () -> connect(), cMillisDelay);
+                                    // Unregister before reconnecting. Release or handoff can win between tasks.
+                                    scheduleUnsafeTask(chanTask, () -> connect(lTransportGeneration, epochFailed), cMillisDelay);
                                     }
                                 }
                             finally
