@@ -7317,8 +7317,15 @@ public abstract class PartitionedService
                 }
             else
                 {
-                // copy store to trash dir
-                mgrRecover.writeSafe(sGUID);
+                try
+                    {
+                    // Handle a diagnostic copy failure locally so recovery still excludes the store.
+                    SafePersistenceWrappers.unwrap(mgrRecover).writeSafe(sGUID);
+                    }
+                catch (RuntimeException eTrash)
+                    {
+                    sMsg += "; failed to copy persistent store to trash: " + Base.getDeepMessage(eTrash, ": ");
+                    }
                 }
         
             getPersistenceControl().onTransientException(sGUID);
