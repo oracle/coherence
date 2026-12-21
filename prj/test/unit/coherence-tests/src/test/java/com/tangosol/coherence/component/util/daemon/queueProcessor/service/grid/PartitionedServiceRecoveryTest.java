@@ -21,6 +21,9 @@ import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.persistence.SafePersistenceWrappers.SafePersistenceManager;
 import com.tangosol.persistence.bdb.BerkeleyDBManager;
 
+import com.tangosol.persistence.PersistenceManagerMBean;
+import com.tangosol.persistence.bdb.BerkeleyDBEnvironment;
+
 import com.tangosol.util.Binary;
 
 import java.io.File;
@@ -117,6 +120,30 @@ public class PartitionedServiceRecoveryTest
         verify(m_control).onTransientException(FAILED_STORE);
         assertFalse(m_control.isAllowed(FAILED_STORE));
         assertStoreRetained(m_active);
+        }
+
+    @Test
+    public void shouldCompleteRecoveryWhenStatusCannotBeWritten() throws IOException
+        {
+        File snapshots = m_folder.newFolder("snapshots");
+        assertTrue(new File(snapshots, "snap").createNewFile());
+        BerkeleyDBEnvironment env = mock(BerkeleyDBEnvironment.class);
+        when(env.getPersistenceSnapshotDirectory()).thenReturn(snapshots);
+        PartitionedService.PersistenceControl.SnapshotController controller =
+                mock(PartitionedService.PersistenceControl.SnapshotController.class);
+        when(controller.getService()).thenReturn(m_service);
+        when(controller.getState()).thenReturn(PartitionedService.PersistenceControl.SnapshotController.STATE_RECOVER_RECOVERING);
+        doReturn(env).when(m_control).getPersistenceEnvironment();
+        doCallRealMethod().when(controller).onRecoveryCompleted("snap", null, null);
+
+        controller.onRecoveryCompleted("snap", null, null);
+
+        verify(controller).checkResume();
+        verify(controller).addNotification(PersistenceManagerMBean.RECOVER_END, "Recovery Completed", "");
+        verify(controller).addNotification(PersistenceManagerMBean.RECOVER_SNAPSHOT_END,
+                "Successfully recovered snapshot \"snap\"", "");
+        verify(controller).reset();
+        verify(controller).sendMemberRecovered();
         }
 
     @Test
