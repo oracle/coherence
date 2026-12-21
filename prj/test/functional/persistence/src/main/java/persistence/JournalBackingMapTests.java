@@ -267,15 +267,17 @@ public class JournalBackingMapTests
 
             cache.addMapListener(listener, sKey, false);
 
-            cache.put(sKey, "value-one");
-            cache.put(sKey, "value-two");
-            cache.remove(sKey);
+            assertNull(cache.put(sKey, "one"));
+            assertEquals("one", cache.put(sKey, "two"));
+            cache.putAll(Map.of(sKey, "three", "other", "three"));
+            cache.invoke(sKey, Processors.put(AlwaysFilter.INSTANCE, "four"));
+            cache.invokeAll(Set.of(sKey, "other"), Processors.put(AlwaysFilter.INSTANCE, "five"));
+            assertEquals("five", cache.get("other"));
+            assertEquals("five", cache.remove(sKey));
 
-            Eventually.assertDeferred(() -> listEvents.size(), is(3));
-
-            assertEquals("insert:null:value-one", listEvents.get(0));
-            assertEquals("update:value-one:value-two", listEvents.get(1));
-            assertEquals("delete:value-two:null", listEvents.get(2));
+            Eventually.assertDeferred(() -> listEvents.size(), is(6));
+            assertEquals(List.of("insert:null:one", "update:one:two", "update:two:three",
+                    "update:three:four", "update:four:five", "delete:five:null"), listEvents);
             }
         finally
             {

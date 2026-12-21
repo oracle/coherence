@@ -8322,7 +8322,18 @@ public class Storage
                         }
                     else
                         {
-                        putPrimaryResource(binKey, binValueNew, cExpiry, /*fBlind*/ true, fSynthetic);
+                        if (cExpiry == CacheMap.EXPIRY_DEFAULT && !fSynthetic && isJournalQuery()
+                                && isJournalPartition(entry.getKeyPartition()))
+                            {
+                            Binary key = getCanonicalKey(binKey);
+                            ((ObservableSplittingBackingMap) getBackingMapInternal()).putAllWithOriginalValues(
+                                    Collections.singletonMap(key, binValueNew),
+                                    Collections.singletonMap(key, binValueOld));
+                            }
+                        else
+                            {
+                            putPrimaryResource(binKey, binValueNew, cExpiry, /*fBlind*/ true, fSynthetic);
+                            }
                         }
                     }
                 }
@@ -8349,8 +8360,9 @@ public class Storage
         // import java.util.Map;
         // import java.util.Set;
 
-        Map mapUpdates = new HashMap(colEntries.size());
-        Set setRemove  = null;
+        Map mapUpdates   = new HashMap(colEntries.size());
+        Map mapOriginals = isJournalQuery() ? new HashMap(colEntries.size()) : null;
+        Set setRemove    = null;
         for (Iterator iter = colEntries.iterator(); iter.hasNext();)
             {
             BinaryEntry entry = (BinaryEntry) iter.next();
@@ -8398,7 +8410,12 @@ public class Storage
                             }
                         else
                             {
-                            mapUpdates.put(getCanonicalKey(binKey), binValueNew);
+                            Binary key = getCanonicalKey(binKey);
+                            mapUpdates.put(key, binValueNew);
+                            if (mapOriginals != null && isJournalPartition(entry.getKeyPartition()))
+                                {
+                                mapOriginals.put(key, binValueOld);
+                                }
                             }
                         }
                     }
@@ -8411,7 +8428,21 @@ public class Storage
 
         if (!mapUpdates.isEmpty())
             {
-            putAllPrimaryResource(mapUpdates);
+            if (mapOriginals == null || mapOriginals.isEmpty())
+                {
+                putAllPrimaryResource(mapUpdates);
+                }
+            else
+                {
+                try
+                    {
+                    ((ObservableSplittingBackingMap) getBackingMapInternal()).putAllWithOriginalValues(mapUpdates, mapOriginals);
+                    }
+                catch (Throwable e)
+                    {
+                    throw new HeuristicCommitException(e);
+                    }
+                }
             }
 
         if (setRemove != null)
