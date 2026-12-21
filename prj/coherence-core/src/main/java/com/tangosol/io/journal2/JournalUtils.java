@@ -152,6 +152,26 @@ final class JournalUtils
     static void scanFile(File file, int nFileId, long ofStart, boolean fIncludeValue, JournalEntryVisitor visitor)
             throws IOException
         {
+        scanFile(file, nFileId, ofStart, fIncludeValue, false, visitor);
+        }
+
+    /**
+     * Scan a journal file, optionally failing on invalid complete records. Compaction
+     * must preserve the source file if a record cannot be evacuated. An incomplete
+     * final write is still reported to the visitor as a short tail.
+     *
+     * @param file           journal file
+     * @param nFileId        file id
+     * @param ofStart        starting offset
+     * @param fIncludeValue  whether to include STORE value bytes
+     * @param fRejectInvalid whether an invalid record should fail the scan
+     * @param visitor        entry visitor
+     *
+     * @throws IOException on an I/O or validation failure
+     */
+    static void scanFile(File file, int nFileId, long ofStart, boolean fIncludeValue,
+            boolean fRejectInvalid, JournalEntryVisitor visitor) throws IOException
+        {
         if (file == null)
             {
             throw new IllegalArgumentException("file cannot be null");
@@ -189,6 +209,10 @@ final class JournalUtils
                     }
                 long lEntryLen = readIntBE(abBuffer, ofBuffer) & 0xFFFFFFFFL;
 
+                if (fRejectInvalid && (lEntryLen < JournalEntry.MIN_ENTRY_SIZE || lEntryLen > Integer.MAX_VALUE))
+                    {
+                    throw new IOException("invalid journal entry length " + lEntryLen + " at file " + nFileId + " offset " + of);
+                    }
                 if (lEntryLen <= 0L || lEntryLen > Integer.MAX_VALUE)
                     {
                     visitor.visit(nFileId, of,
@@ -238,6 +262,10 @@ final class JournalUtils
                     cbBuffer = 0;
                     }
 
+                if (fRejectInvalid && !entry.isValid())
+                    {
+                    throw new IOException("invalid journal entry at file " + nFileId + " offset " + of);
+                    }
                 if (!visitor.visit(nFileId, of, entry))
                     {
                     break;

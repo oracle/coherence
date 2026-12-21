@@ -132,10 +132,12 @@ public class JournalCompactor
 
         try
             {
-            JournalUtils.scanFile(file, nFileId, 0L, (nScannedFileId, ofEntry, entry) ->
+            JournalUtils.scanFile(file, nFileId, 0L, false, true, (nScannedFileId, ofEntry, entry) ->
                 {
                 if (!entry.isValid())
                     {
+                    // scanFile has already rejected invalid complete entries.
+                    // Only an incomplete final write can reach this point.
                     return true;
                     }
 
