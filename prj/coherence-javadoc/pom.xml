@@ -144,6 +144,20 @@
       <scope>provided</scope>
     </dependency>
 
+    <!-- ASM for the unshaded sources processed by Javadoc -->
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm-commons</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm-tree</artifactId>
+    </dependency>
+
     <!-- grpc -->
     <dependency>
       <groupId>${coherence.group.id}</groupId>
