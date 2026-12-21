@@ -22,13 +22,16 @@ import com.oracle.bedrock.util.Capture;
 import com.oracle.bedrock.runtime.LocalPlatform;
 
 import com.oracle.coherence.common.base.Collector;
+
 import com.oracle.coherence.common.internal.net.socketbus.AbstractSocketBus;
 import com.oracle.coherence.common.internal.net.socketbus.BufferedSocketBus;
 import com.oracle.coherence.common.internal.net.socketbus.SocketBusDriver;
 import com.oracle.coherence.common.internal.net.socketbus.SocketMessageBus;
+
 import com.oracle.coherence.common.io.BufferSequence;
 import com.oracle.coherence.common.io.BufferSequenceInputStream;
 import com.oracle.coherence.common.io.SingleBufferSequence;
+
 import com.oracle.coherence.common.net.TcpSocketProvider;
 import com.oracle.coherence.common.net.exabus.EndPoint;
 import com.oracle.coherence.common.net.exabus.Event;
@@ -44,6 +47,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 
 import java.nio.ByteBuffer;
+
 import java.util.LinkedList;
 import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
@@ -66,6 +70,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.core.IsCollectionContaining.hasItem;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 
@@ -838,66 +843,84 @@ public class MessageBusTestTests
     public void testReceiptFlushPiggybacksDeferredApplicationData()
             throws Exception
         {
-        int      port1  = new Capture<>(m_platform.getAvailablePorts()).get();
-        int      port2  = new Capture<>(m_platform.getAvailablePorts()).get();
-        String[] asArg1 =
-                {
-                "-bind",           "tmb://" + m_hostAddress + ":" + port1,
-                "-peer",           "tmb://" + m_hostAddress + ":" + port2,
-                "-txThreads",      "1",
-                "-msgSize",        "65536",
-                "-cached",
-                "-txRate",         "1000000000",
-                "-txMaxBacklog",   "1m",
-                "-reportInterval", "1s"
-                };
-        String[] asArg2 =
-                {
-                "-bind",           "tmb://" + m_hostAddress + ":" + port2,
-                "-peer",           "tmb://" + m_hostAddress + ":" + port1,
-                "-reportInterval", "1s"
-                };
+        SocketBusDriver driver = new SocketBusDriver(new SocketBusDriver.DefaultDependencies()
+                .setMessageBusProtocol("tmb")
+                .setMemoryBusProtocol("trb")
+                .setSocketProvider(TcpSocketProvider.INSTANCE)
+                .setMaximumReceiptDelayMillis(100L)
+                .setReceiptRequestThreshold(1024L * 1024L)
+                .setDefaultAckTimeoutMillis(60000L)
+                .setHeartbeatMillis(0L));
+        driver.setDepot(SimpleDepot.getInstance());
 
-        OptionsByType optionsSender = OptionsByType.of(
-                SystemProperty.of("com.oracle.coherence.common.internal.net.socketbus.SocketBusDriver.ackTimeoutMillis", "3000"),
-                SystemProperty.of(AbstractSocketBus.class.getName() + ".trackReconnectAttempts", "true"));
-        OptionsByType optionsPeer = OptionsByType.of(
-                SystemProperty.of("com.oracle.coherence.common.internal.net.socketbus.SocketBusDriver.maxReceiptDelayMillis", "100"),
-                SystemProperty.of(BufferedSocketBus.class.getName() + ".trackReceiptFlushWithPendingData", "true"));
-
-        CapturingApplicationConsole console1     = new CapturingApplicationConsole();
-        CapturingApplicationConsole console2     = new CapturingApplicationConsole();
-        JavaApplication             application1 = startMessageBusTest(optionsSender, asArg1, console1);
-        JavaApplication             application2 = null;
+        ReceiptFlushBus       sender        = new ReceiptFlushBus(driver, m_hostAddress);
+        ReceiptFlushBus       peer          = null;
+        ReceiptFlushCollector senderEvents  = new ReceiptFlushCollector();
+        ReceiptFlushCollector peerEvents    = new ReceiptFlushCollector();
 
         try
             {
-            application2 = startMessageBusTest(optionsPeer, asArg2, console2);
-            JavaApplication applicationPeer = application2;
+            peer = new ReceiptFlushBus(driver, m_hostAddress);
+            sender.setEventCollector(senderEvents);
+            peer.setEventCollector(peerEvents);
+            sender.open();
+            peer.open();
 
-            Eventually.assertDeferred(
-                    () -> applicationPeer.invoke(BufferedSocketBus::getReceiptFlushesWithPendingDataForTesting),
-                    greaterThan(0L), within(30, TimeUnit.SECONDS));
+            EndPoint senderPoint = sender.getLocalEndPoint();
+            EndPoint peerPoint   = peer.getLocalEndPoint();
+            sender.connect(peerPoint);
 
-            long cReconnects = application1.invoke(AbstractSocketBus::getReconnectAttemptCountForTesting);
-            int  cLines1     = console1.getCapturedOutputLines().size();
-            int  cLines2     = console2.getCapturedOutputLines().size();
-            Eventually.assertDeferred(
-                    () -> console1.getCapturedOutputLines().size(),
-                    greaterThan(cLines1 + 5), within(15, TimeUnit.SECONDS));
-            Eventually.assertDeferred(
-                    () -> console2.getCapturedOutputLines().size(),
-                    greaterThan(cLines2 + 5), within(15, TimeUnit.SECONDS));
-            assertHealthyTrafficAfter(console1, cLines1);
-            assertHealthyTrafficAfter(console2, cLines2);
-            assertThat(application1.invoke(AbstractSocketBus::getReconnectAttemptCountForTesting), is(cReconnects));
+            // finish the handshake and drain its writes before staging the unflushed batch
+            sender.sendValue(peerPoint, 0);
+            peerEvents.awaitMessage(0);
+            senderEvents.awaitReceipt(0);
+
+            Object senderEpoch = sender.getEpoch(peerPoint);
+            Object peerEpoch   = peer.getEpoch(senderPoint);
+
+            // only the real receipt flush may advance this consumer-owned application batch
+            peer.stageUnflushedMessage(senderPoint, 1);
+            sender.sendValue(peerPoint, 2);
+            peerEvents.awaitMessage(2);
+            senderEvents.awaitMessage(1);
+            senderEvents.awaitReceipt(2);
+            peerEvents.awaitReceipt(1);
+            assertThat(peer.getPiggybackFlushCount(senderPoint), greaterThan(0L));
+
+            // keep both directions and receipt processing live after the deadline flush
+            for (int i = 3; i < 9; i += 2)
+                {
+                sender.sendValue(peerPoint, i);
+                peer.sendValue(senderPoint, i + 1);
+                peerEvents.awaitMessage(i);
+                senderEvents.awaitMessage(i + 1);
+                senderEvents.awaitReceipt(i);
+                peerEvents.awaitReceipt(i + 1);
+                }
+
+            assertSame("sender reconnected", senderEpoch, sender.getEpoch(peerPoint));
+            assertSame("peer reconnected", peerEpoch, peer.getEpoch(senderPoint));
+            senderEvents.assertHealthy();
+            peerEvents.assertHealthy();
+            }
+        catch (Throwable t)
+            {
+            System.err.println("receipt flush sender: " + sender + "; " + senderEvents);
+            System.err.println("receipt flush peer: " + peer + "; " + peerEvents);
+            throw t;
             }
         finally
             {
-            application1.close();
-            if (application2 != null)
+            try
                 {
-                application2.close();
+                sender.close();
+                }
+            finally
+                {
+                if (peer != null)
+                    {
+                    peer.close();
+                    }
                 }
             }
         }
@@ -1853,6 +1876,10 @@ public class MessageBusTestTests
         }
 
 
+    /**
+     * Stage a real application batch through existing connection APIs while inheriting receipt eligibility,
+     * scheduling and flushing. No producer, explicit flush or heartbeat can race the receipt deadline.
+     */
     private static class ReceiptFlushBus
             extends SocketMessageBus
         {
@@ -1880,6 +1907,25 @@ public class MessageBusTestTests
             ((ReceiptFlushConnection) ensureConnection(peer)).m_afterDrain = action;
             }
 
+        void stageUnflushedMessage(EndPoint peer, int nValue)
+                throws Exception
+            {
+            ReceiptFlushConnection connection = (ReceiptFlushConnection) ensureConnection(peer);
+            CompletableFuture<Boolean> staged = new CompletableFuture<>();
+            connection.stage(message(nValue), staged);
+            assertThat("application batch was not staged", staged.get(30, TimeUnit.SECONDS), is(true));
+            }
+
+        Object getEpoch(EndPoint peer)
+            {
+            return ((ReceiptFlushConnection) ensureConnection(peer)).epoch();
+            }
+
+        long getPiggybackFlushCount(EndPoint peer)
+            {
+            return ((ReceiptFlushConnection) ensureConnection(peer)).m_cPiggybackFlushes;
+            }
+
         private static BufferSequence message(int nValue)
             {
             return new SingleBufferSequence(null, ByteBuffer.allocate(4).putInt(nValue).flip());
@@ -1891,6 +1937,30 @@ public class MessageBusTestTests
             ReceiptFlushConnection(UrlEndPoint peer)
                 {
                 super(peer);
+                }
+
+            void stage(BufferSequence sequence, CompletableFuture<Boolean> staged)
+                {
+                invoke(() ->
+                    {
+                    try
+                        {
+                        assertTrue("connection is not ready", getReadyTransportEpoch() != null);
+                        assertTrue("previous application data is pending", !isFlushRequired());
+                        if (m_batchWriteUnflushed == null)
+                            {
+                            m_batchWriteUnflushed = new WriteBatch();
+                            }
+                        m_batchWriteUnflushed.append(ByteBuffer.allocate(getMessageHeaderSize()),
+                                false, sequence, sequence);
+                        staged.complete(isFlushRequired());
+                        }
+                    catch (Throwable t)
+                        {
+                        sequence.dispose();
+                        staged.completeExceptionally(t);
+                        }
+                    });
                 }
 
             @Override
@@ -1905,6 +1975,22 @@ public class MessageBusTestTests
                 return super.appendPendingReceiptMessages(batch);
                 }
 
+            @Override
+            protected void flushPendingReceipts()
+                {
+                if (isFlushRequired())
+                    {
+                    ++m_cPiggybackFlushes;
+                    }
+                super.flushPendingReceipts();
+                }
+
+            Object epoch()
+                {
+                return getTransportEpoch();
+                }
+
+            private volatile long     m_cPiggybackFlushes;
             private volatile Runnable m_afterDrain;
             }
         }
@@ -1958,6 +2044,12 @@ public class MessageBusTestTests
                 throws InterruptedException
             {
             assertThat("received message; " + this, f_messages.poll(30, TimeUnit.SECONDS), is(nValue));
+            }
+
+        void awaitReceipt(int nValue)
+                throws InterruptedException
+            {
+            assertThat("received receipt; " + this, f_receipts.poll(30, TimeUnit.SECONDS), is(nValue));
             }
 
         void assertHealthy()
