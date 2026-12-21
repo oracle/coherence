@@ -53,6 +53,7 @@ import com.tangosol.net.partition.PartitionAwareBackingMap;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.net.partition.PartitionSplittingBackingMap;
 import com.tangosol.net.partition.ReadWriteSplittingBackingMap;
+import com.tangosol.persistence.journal.JournalBackingMap;
 import com.tangosol.persistence.journal.PersistentBackingMap;
 import com.tangosol.net.security.LocalPermission;
 import com.tangosol.net.security.SecurityHelper;
@@ -91,15 +92,31 @@ import com.tangosol.util.Streamer;
 import com.tangosol.util.SubSet;
 import com.tangosol.util.ValueExtractor;
 import com.tangosol.util.WrapperObservableMap;
+import com.tangosol.util.aggregator.LongSum;
 import com.tangosol.util.comparator.EntryComparator;
 import com.tangosol.util.comparator.SafeComparator;
+import com.tangosol.util.extractor.AbstractExtractor;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.IndexAwareExtractor;
+import com.tangosol.util.extractor.KeyExtractor;
+import com.tangosol.util.extractor.PofExtractor;
+import com.tangosol.util.extractor.ReflectionExtractor;
+import com.tangosol.util.extractor.UniversalExtractor;
+import com.tangosol.util.filter.AllFilter;
 import com.tangosol.util.filter.AlwaysFilter;
+import com.tangosol.util.filter.AndFilter;
+import com.tangosol.util.filter.EqualsFilter;
+import com.tangosol.util.filter.ExtractorFilter;
 import com.tangosol.util.filter.FilterTrigger;
+import com.tangosol.util.filter.GreaterEqualsFilter;
+import com.tangosol.util.filter.GreaterFilter;
+import com.tangosol.util.filter.InFilter;
 import com.tangosol.util.filter.IndexAwareFilter;
+import com.tangosol.util.filter.LessEqualsFilter;
+import com.tangosol.util.filter.LessFilter;
 import com.tangosol.util.filter.LimitFilter;
 import com.tangosol.util.filter.NeverFilter;
+import com.tangosol.util.filter.NotEqualsFilter;
 import com.tangosol.util.filter.QueryRecorderFilter;
 import com.tangosol.util.filter.ScriptFilter;
 import com.tangosol.util.filter.WrapperQueryRecorderFilter;
@@ -2470,6 +2487,7 @@ public class Storage
         Map     mapPrime   = getBackingMapInternal();
         long    lBMVersion = -1L;
         com.tangosol.net.internal.StorageVersion version    = getVersion();
+        PartitionSet partsQuery = partMask;
 
         // a value of lIdxVersion == -1 means that nQueryType is QUERY_KEYS
         // therefore there is nothing that could have been missed.
@@ -2552,6 +2570,35 @@ public class Storage
 
                 cResults = iW;
                 }
+            }
+
+        // A journal put can be visible before the observable wrapper submits
+        // its event. Check for a writer before checking the version, including
+        // after a retry that may have replaced the response entries.
+        if (cResults > 0 && nQueryType == QUERY_ENTRIES && filter != null
+                && (!getEntryStatusMap().isEmpty() || lIdxVersion < version.getSubmittedVersion())
+                && isJournalPartition(partsQuery) && isJournalComparison(filter, false))
+            {
+            int nPart = partsQuery.first();
+            int cKept = 0;
+            for (int i = 0; i < cResults; i++)
+                {
+                BinaryEntry entry  = (BinaryEntry) aoResult[i];
+                Binary      binKey = entry.getBinaryKey();
+                if (getEntryStatusMap().containsKey(binKey) || version.isPartitionModified(lIdxVersion, nPart))
+                    {
+                    // Discard any converted value obtained from an index.
+                    entry = instantiateBinaryEntry(binKey, entry.getBinaryValue(), true);
+                    entry.updateOriginalBinaryValue(entry.getBinaryValue());
+                    entry.setForceExtract(true);
+                    if (!InvocableMapHelper.evaluateEntry(filter, entry))
+                        {
+                        continue;
+                        }
+                    }
+                aoResult[cKept++] = entry;
+                }
+            cResults = cKept;
             }
 
         return cResults;
@@ -3150,6 +3197,7 @@ public class Storage
         Map     mapPrime = getBackingInternalCache();
         int     cResults = 0;
         boolean fInvoke  = nQueryType == QUERY_INVOKE;
+        boolean fJournal = !fInvoke && isJournalPartition(partMask);
 
         PartitionedCache.InvocationContext ctxInvoke = fInvoke ? getService().getInvocationContext() : null;
 
@@ -3167,6 +3215,10 @@ public class Storage
                 BinaryEntry entry = fInvoke
                                     ? status.getBinaryEntry().setBinaryValue(binValue)
                                     : instantiateBinaryEntry(binKey, binValue, true);
+                if (fJournal)
+                    {
+                    entry.updateOriginalBinaryValue(binValue);
+                    }
 
                 // re-evaluate because the value may have changed since filtering (COH-1209, COH-3647)
                 if (filterOrig == null || InvocableMapHelper.evaluateEntry(filterOrig, entry))
@@ -3242,25 +3294,44 @@ public class Storage
         BinaryEntry tmpEntry = instantiateBinaryEntry(null, null, true);
         int         cResults = 0;
 
+        // A key-only comparison can reject a candidate before any payload
+        // access. Invocations also use QUERY_KEYS, but carry an index version.
+        boolean fJournal = !fInvoke && (nQueryType != QUERY_KEYS || lIdxVersion == -1L)
+                && isJournalPartition(partMask);
+        boolean fKeyOnly = fJournal && isJournalComparison(filter, true);
+
         // Note: for QUERY_INVOKE the keys are sorted to avoid a deadlock
         for (int i = 0, c = aoResult.length; i < c && cResults < cLimit; i++)
             {
             Binary binKey   = (Binary) aoResult[i];
-            Binary binValue = (Binary) mapPrime.get(binKey);
+            Binary binValue = fKeyOnly ? null : (Binary) mapPrime.get(binKey);
 
-            if (binValue != null) // must've expired; we can simply skip it
+            if (fKeyOnly ? mapPrime.containsKey(binKey) : binValue != null)
                 {
+                tmpEntry.reset(binKey, binValue);
+                if (fJournal)
+                    {
+                    if (fKeyOnly)
+                        {
+                        tmpEntry.setState(tmpEntry.getState() | BinaryEntry.ORIG_PRESENT);
+                        }
+                    else
+                        {
+                        tmpEntry.updateOriginalBinaryValue(binValue);
+                        }
+                    }
+
                 // we should only lock and re-evaluate entry if it matches the remaining filter,
                 // in order to prevent contention caused by locking all entries outside of index before filter
                 // evaluation, as described in COH-5727 (and verified by ContentionTests.testContention)
-                if (InvocableMapHelper.evaluateEntry(filter, tmpEntry.reset(binKey, binValue)))
+                if (InvocableMapHelper.evaluateEntry(filter, tmpEntry))
                     {
                     if (fKeys)
                         {
                         // If we are only querying for keys, index consistency isn't an issue, so we are all set
                         aoResult[cResults++] = binKey;
                         }
-                    else
+                    else if (!fKeyOnly || (binValue = (Binary) mapPrime.get(binKey)) != null)
                         {
                         // Otherwise, we need to lock the entry for invoke, or create a shallow copy in other cases
                         EntryStatus status = fInvoke
@@ -3270,6 +3341,11 @@ public class Storage
                         BinaryEntry entry = fInvoke
                                             ? status.getBinaryEntry().setBinaryValue(binValue)
                                             : instantiateBinaryEntry(binKey, binValue, true);
+
+                        if (fJournal)
+                            {
+                            entry.updateOriginalBinaryValue(binValue);
+                            }
 
                         // Note that because we already evaluated tmpEntry, we likely have, and can reuse,
                         // deserialized key and value, in order to avoid double deserialization
@@ -3318,6 +3394,25 @@ public class Storage
         // import com.tangosol.util.InvocableMap$StreamingAggregator as com.tangosol.util.InvocableMap.StreamingAggregator;
         // import com.tangosol.util.SimpleEnumerator;
 
+        // A normal query discards the entry used to evaluate the residual
+        // and merges only matching keys. Keep that path for unknown consumers
+        // and fully indexed filters, which can still select keys in parallel.
+        if (filter != null && agent.getClass() == LongSum.class && isJournalQuery() && isIndexed()
+                && isJournalExtractor(((LongSum) agent).getValueExtractor())
+                && isJournalComparison(filter, false) && hasUnindexedComparison(filter)
+                && hasJournalPartitions(partMask))
+            {
+            Span span = TracingHelper.getActiveSpan();
+            if (!TracingHelper.isNoop(span))
+                {
+                span.setMetadata("filter", filter.toString());
+                }
+            JournalAdvancer advancer = new JournalAdvancer();
+            _linkChild(advancer);
+            advancer.init(filter, agent, partMask);
+            return advancer;
+            }
+
         if (filter == null || !isIndexed())
             {
             Scanner scanner = (Scanner) _newChild("Scanner");
@@ -3325,6 +3420,10 @@ public class Storage
             scanner.setFilter(filter);
             scanner.setPartitions(partMask);
             scanner.setReuseAllowed(!agent.isRetainsEntries());
+            if (filter == null)
+                {
+                scanner.m_entryCovered = instantiateCoveredEntry(agent);
+                }
 
             return scanner;
             }
@@ -3344,6 +3443,10 @@ public class Storage
             advancer.setPresentOnly(true); // filter-based aggregation uses only "present" entries
             advancer.setReuseAllowed(!agent.isRetainsEntries());
             advancer.setCheckVersion(!agent.isAllowInconsistencies() && getQueryRetries() > 0);
+            if (result.isOptimized() && result.getFilterRemaining() == null)
+                {
+                advancer.m_entryCovered = instantiateCoveredEntry(agent);
+                }
             return advancer;
             }
         }
@@ -3370,6 +3473,7 @@ public class Storage
             // use the negative value as an indication that
             // the size could be way off
             advancer.setSize(-setKeys.size());
+            advancer.m_entryCovered = instantiateCoveredEntry(agent);
 
             // disallow read-through for read-only entries
             getService().getInvocationContext().setAllowReadThrough(false);
@@ -3380,6 +3484,116 @@ public class Storage
             }
 
         return advancer;
+        }
+
+    /**
+     * Only the built-in LongSum is known to consume exactly one extraction
+     * and never retain the entry. PRESENT_ONLY alone is not that contract.
+     */
+    private CoveredEntry instantiateCoveredEntry(InvocableMap.StreamingAggregator agent)
+        {
+        if (agent.getClass() != LongSum.class || !agent.isPresentOnly()
+                || agent.isRetainsEntries() || !isJournalQuery())
+            {
+            return null;
+            }
+
+        ValueExtractor extractor = ((LongSum) agent).getValueExtractor();
+        if (!getIndexExtractorMap().containsKey(extractor))
+            {
+            return null;
+            }
+
+        CoveredEntry entry = new CoveredEntry(extractor);
+        _linkChild(entry);
+        return entry;
+        }
+
+    private boolean isJournalQuery()
+        {
+        if (!isPersistentBackingMap() || getAccessAuthorizer() != null || mayWriteOnRead())
+            {
+            return false;
+            }
+        PartitionAwareBackingMap map = getPartitionAwareBackingMap();
+        return map != null && map.getClass() == ObservableSplittingBackingMap.class
+                && map == getBackingInternalCache() && map == getBackingMapInternal();
+        }
+
+    private boolean isJournalPartition(PartitionSet parts)
+        {
+        return isJournalQuery() && parts.cardinality() == 1 && isJournalPartition(parts.first());
+        }
+
+    private boolean isJournalPartition(int nPart)
+        {
+        Map map = getPartitionAwareBackingMap().getPartitionMap(nPart);
+        return map != null && map.getClass() == JournalBackingMap.class;
+        }
+
+    private boolean hasJournalPartitions(PartitionSet parts)
+        {
+        for (int nPart : parts)
+            {
+            if (!isJournalPartition(nPart))
+                {
+                return false;
+                }
+            }
+        return true;
+        }
+
+    private boolean hasUnindexedComparison(Filter filter)
+        {
+        if (filter instanceof AllFilter all)
+            {
+            for (Filter child : all.getFilters())
+                {
+                if (hasUnindexedComparison(child))
+                    {
+                    return true;
+                    }
+                }
+            return false;
+            }
+        return !getIndexExtractorMap().containsKey(((ExtractorFilter) filter).getValueExtractor());
+        }
+
+    /**
+     * Only admit built-in comparisons whose extractors cannot inspect or
+     * retain the entry. A custom extractor's target alone is not proof.
+     */
+    private static boolean isJournalComparison(Filter filter, boolean fKeyOnly)
+        {
+        Class<?> clz = filter.getClass();
+        if (clz == AndFilter.class || clz == AllFilter.class)
+            {
+            for (Filter child : ((AllFilter) filter).getFilters())
+                {
+                if (!isJournalComparison(child, fKeyOnly))
+                    {
+                    return false;
+                    }
+                }
+            return true;
+            }
+        if (clz != EqualsFilter.class && clz != NotEqualsFilter.class && clz != InFilter.class
+                && clz != LessFilter.class && clz != LessEqualsFilter.class
+                && clz != GreaterFilter.class && clz != GreaterEqualsFilter.class)
+            {
+            return false;
+            }
+
+        ValueExtractor extractor = ((ExtractorFilter) filter).getValueExtractor();
+        return isJournalExtractor(extractor)
+                && (!fKeyOnly || extractor.getTarget() == AbstractExtractor.KEY);
+        }
+
+    private static boolean isJournalExtractor(ValueExtractor extractor)
+        {
+        Class<?> clz = extractor.getClass();
+        return clz == KeyExtractor.class || clz == ReflectionExtractor.class
+                || clz == UniversalExtractor.class || clz == PofExtractor.class || clz == IdentityExtractor.class;
         }
 
     /**
@@ -12137,6 +12351,179 @@ public class Storage
         return null;
         }
 
+    /**
+     * One read-only entry per eligible stream, separate from the ordinary
+     * entries that can be deferred for predicate re-evaluation. Capture the
+     * checked scalar before calling the aggregator: a second lookup could
+     * see a different version or an index that has since been removed.
+     *
+     * @author Aleks Seovic  2026.12.19
+     * @since 27.01
+     */
+    private static class CoveredEntry
+            extends BinaryEntry
+        {
+        CoveredEntry(ValueExtractor extractor)
+            {
+            f_extractor = extractor;
+            ensureReadOnly();
+            }
+
+        /**
+         * Return true for a known absence or a covered value (including an
+         * indexed null). False requires normal eager initialization.
+         */
+        boolean prepare(Binary binKey, long lVersion)
+            {
+            Storage        storage = getStorage();
+            StorageVersion version = storage.getVersion();
+            // Explicit keys and scans have no earlier predicate snapshot.
+            if (lVersion == Long.MAX_VALUE)
+                {
+                lVersion = version.getCommittedVersion();
+                }
+
+            reset(binKey);
+            setVersionTrint(Trint.makeTrint14(lVersion));
+            m_oExtracted = MapIndex.NO_VALUE;
+
+            int            nPart   = storage.getManagerContext().getKeyPartition(binKey);
+            Map            mapPart = storage.getPartitionAwareBackingMap().getPartitionMap(nPart);
+            if (mapPart == null || mapPart.getClass() != JournalBackingMap.class)
+                {
+                return false;
+                }
+
+            Map      indexes = storage.getPartitionIndexMap(nPart);
+            MapIndex index   = (MapIndex) indexes.get(f_extractor);
+            if (index == null || index.getClass() != SimpleMapIndex.class
+                    || !((SimpleMapIndex) index).isForwardIndexSupported() || index.isPartial())
+                {
+                return false;
+                }
+
+            if (!mapPart.containsKey(binKey))
+                {
+                setState(getState() | ORIG_NONE);
+                return true;
+                }
+
+            setState(getState() | ORIG_PRESENT);
+            Object oValue = extractFromIndex(index);
+            // Also check the full version for pending writes and trint wrap.
+            if (oValue == MapIndex.NO_VALUE || indexes.get(f_extractor) != index
+                    || storage.getEntryStatusMap().containsKey(binKey)
+                    || version.isPartitionModified(lVersion, nPart))
+                {
+                // The eager fallback must extract from its own bytes, not
+                // retry the rejected lookup (especially on unversioned scans).
+                setForceExtract(true);
+                return false;
+                }
+
+            m_oExtracted = oValue;
+            return true;
+            }
+
+        @Override
+        public Object extract(ValueExtractor extractor)
+            {
+            return extractor == f_extractor && m_oExtracted != MapIndex.NO_VALUE && canExtractFromIndex()
+                   ? m_oExtracted : super.extract(extractor);
+            }
+
+        private final ValueExtractor f_extractor;
+        private Object m_oExtracted;
+        }
+
+    /**
+     * Keep the reduced predicate with its partition's candidate keys. Only
+     * the current entry needs to stay inflated between testing and summing.
+     *
+     * @author Aleks Seovic  2026.12.19
+     * @since 27.01
+     */
+    private static class JournalAdvancer
+            extends Advancer
+        {
+        void init(Filter filter, InvocableMap.StreamingAggregator agent, PartitionSet parts)
+            {
+            Storage storage = getStorage();
+            m_ldtStart = Base.getSafeTimeMillis();
+            m_parts    = parts;
+            m_cTotal   = storage.calculateSize(parts, false);
+            m_covered  = storage.instantiateCoveredEntry(agent);
+            setFilterOriginal(filter);
+            setVersion(storage.getVersion().getCommittedVersion());
+            setPresentOnly(true);
+            setReuseAllowed(true);
+            setCheckVersion(!agent.isAllowInconsistencies() && storage.getQueryRetries() > 0);
+            setSize(-m_cTotal);
+            }
+
+        @Override
+        protected Object advance()
+            {
+            Storage storage = getStorage();
+            if (m_parts == null)
+                {
+                return null;
+                }
+            while (true)
+                {
+                if (getIterator() != null)
+                    {
+                    Object entry = super.advance();
+                    if (entry != null)
+                        {
+                        ++m_cResults;
+                        return entry;
+                        }
+                    }
+
+                int nPart = m_parts.next(m_nNext);
+                if (nPart < 0)
+                    {
+                    storage.updateQueryStatistics(getFilterOriginal(), m_fOptimized, m_ldtStart,
+                            m_cTotal, m_cScanned, m_cResults, QUERY_AGGREGATE, m_parts);
+                    m_parts = null;
+                    return null;
+                    }
+                m_nNext = nPart + 1;
+
+                PartitionSet part   = new PartitionSet(m_parts.getPartitionCount(), nPart);
+                QueryResult  result = storage.applyIndex(getFilterOriginal(), part);
+                Object[]     keys   = result.getResults();
+                // applyIndex returns one key per candidate for these IndexAwareFilters
+                m_cScanned += keys.length;
+                m_fOptimized &= result.isOptimized();
+
+                Filter remaining = result.getFilterRemaining();
+                int    count     = result.getCount();
+                if (remaining != null && isJournalComparison(remaining, true))
+                    {
+                    // reduce keys before attempting a covered sum
+                    count = storage.createQueryResult(remaining, getFilterOriginal(), keys,
+                            QUERY_AGGREGATE, part, getVersion());
+                    remaining = null;
+                    }
+
+                setFilter(remaining);
+                setIterator(new SimpleEnumerator(keys, 0, count));
+                super.m_entryCovered = remaining == null ? m_covered : null;
+                }
+            }
+
+        private PartitionSet m_parts;
+        private CoveredEntry m_covered;
+        private long         m_ldtStart;
+        private int          m_nNext;
+        private int          m_cTotal;
+        private int          m_cScanned;
+        private int          m_cResults;
+        private boolean      m_fOptimized = true;
+        }
+
     // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache/Storage$Advancer
 
     /**
@@ -12156,6 +12543,8 @@ public class Storage
          * True if query should be reevaluated when storage version changed.
          */
         private boolean __m_CheckVersion;
+
+        private CoveredEntry m_entryCovered;
 
         /**
          * Property Count
@@ -12341,6 +12730,7 @@ public class Storage
             // the indexed attributes are "constants" - not changing for a given entry.
 
             boolean fInit    = storage.isPotentiallyEvicting() || isPresentOnly() || filter != null;
+            boolean fJournal = this instanceof JournalAdvancer;
             Map     mapPrime = storage.getBackingInternalCache();
 
             while (iterator.hasNext())
@@ -12358,6 +12748,15 @@ public class Storage
                     {
                     Binary binKey   = (Binary) oNext;
                     Binary binValue = null;
+
+                    if (m_entryCovered != null && m_entryCovered.prepare(binKey, lVersion))
+                        {
+                        if (m_entryCovered.isPresent())
+                            {
+                            return m_entryCovered;
+                            }
+                        continue;
+                        }
 
                     if (fInit)
                         {
@@ -12381,10 +12780,23 @@ public class Storage
                         entry.reset(binKey, binValue); // read-only is preserved
                         }
 
+                    boolean fPending = (fJournal || m_entryCovered != null)
+                            && storage.getEntryStatusMap().containsKey(binKey);
+                    if (fPending || (m_entryCovered != null && !m_entryCovered.canExtractFromIndex())
+                            || (fJournal && filter != null))
+                        {
+                        // Keep value residuals and the sum on the captured bytes.
+                        entry.setForceExtract(true);
+                        }
+
                     int nPart = entry.getKeyPartition();
+                    if (fJournal)
+                        {
+                        entry.updateOriginalBinaryValue(binValue);
+                        }
                     if (!isCheckVersion()
-                        || version.getCommittedVersion() <= lVersion
-                        || !version.isPartitionModified(lVersion, nPart))
+                        || (!fJournal && m_entryCovered == null && version.getCommittedVersion() <= lVersion)
+                        || (!fPending && !version.isPartitionModified(lVersion, nPart)))
                         {
                         entry.setVersionTrint(Trint.makeTrint14(lVersion));
 
@@ -12401,10 +12813,10 @@ public class Storage
                         }
                     else
                         {
-                        if (storage.getDeserializationAccelerator(nPart) != null)
+                        if (fJournal || m_entryCovered != null || storage.getDeserializationAccelerator(nPart) != null)
                             {
-                            // the cost of direct re-evaluation should be low,
-                            // but the forward index content could be stale
+                            // Recheck the original predicate against the same bytes
+                            // the aggregator will consume, never a suspect index.
                             entry.setForceExtract(true);
 
                             if (InvocableMapHelper.evaluateEntry(getFilterOriginal(), entry))
@@ -14185,31 +14597,44 @@ public class Storage
             // import com.tangosol.util.InvocableMapHelper;
             // import com.tangosol.util.MapIndex;
 
-            int nState = getState();
-            if ((nState & (VALUE_UPDATED | VALUE_REMOVED | VALUE_LOADED | VALUE_FORCE_EXTRACT)) == 0)
+            if (canExtractFromIndex())
                 {
                 MapIndex index = (MapIndex) getStorage()
                         .getPartitionIndexMap(getStorage().getManagerContext().getKeyPartition(getBinaryKey()))
                         .get(extractor);
                 if (index != null)
                     {
-                    Object oValue = index.get(getBinaryKey());
+                    Object oValue = extractFromIndex(index);
                     if (oValue != MapIndex.NO_VALUE)
                         {
-                        if (checkVersion())
-                            {
-                            checkAccess(ACCESS_READ);
-
-                            return oValue;
-                            }
-
-                        // cache the checkVersion() result
-                        setForceExtract(true);
+                        return oValue;
                         }
                     }
                 }
 
             return InvocableMapHelper.extractFromEntry(extractor, this);
+            }
+
+        final boolean canExtractFromIndex()
+            {
+            return (getState() & (VALUE_UPDATED | VALUE_REMOVED | VALUE_LOADED | VALUE_FORCE_EXTRACT)) == 0;
+            }
+
+        final Object extractFromIndex(MapIndex index)
+            {
+            Object oValue = index.get(getBinaryKey());
+            if (oValue != MapIndex.NO_VALUE)
+                {
+                if (checkVersion())
+                    {
+                    checkAccess(ACCESS_READ);
+                    return oValue;
+                    }
+
+                // cache the checkVersion() result
+                setForceExtract(true);
+                }
+            return MapIndex.NO_VALUE;
             }
 
         public static String formatState(int nState)
@@ -17547,6 +17972,8 @@ public class Storage
         {
         // ---- Fields declarations ----
 
+        private CoveredEntry m_entryCovered;
+
         /**
          * Property Count
          *
@@ -17725,6 +18152,15 @@ public class Storage
                         storage.getService().checkInterrupt();
                         }
 
+                    if (m_entryCovered != null && m_entryCovered.prepare(binKey, Long.MAX_VALUE))
+                        {
+                        if (m_entryCovered.isPresent())
+                            {
+                            return m_entryCovered;
+                            }
+                        continue;
+                        }
+
                     Binary binValue = (Binary) mapPrime.get(binKey);
                     if (binValue == null) // must've expired
                         {
@@ -17742,6 +18178,11 @@ public class Storage
                     else
                         {
                         entry.reset(binKey, binValue); // read-only is preserved
+                        }
+
+                    if (m_entryCovered != null && !m_entryCovered.canExtractFromIndex())
+                        {
+                        entry.setForceExtract(true);
                         }
 
                     if (filter == null || InvocableMapHelper.evaluateEntry(filter, entry))

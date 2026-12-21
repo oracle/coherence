@@ -36,9 +36,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.junit.Test;
 
@@ -858,6 +860,67 @@ public class JournalPersistentStoreTest
             {
             FileHelper.deleteDir(fileDir);
             }
+        }
+
+    /**
+     * Hold a read lock across selection, queue real background compaction
+     * ahead of a second reader and require the selected key to survive the
+     * move. A detached key must not depend on a physical record ticket.
+     */
+    @Test
+    public void testSelectedKeySurvivesQueuedCompaction()
+            throws Exception
+        {
+        JournalPersistenceManager.JournalPersistentStore store =
+                (JournalPersistenceManager.JournalPersistentStore) m_store;
+        store.ensureExtent(1L);
+        Binary key   = toKey(0);
+        Binary value = new Binary(new byte[512]);
+        store.store(1L, key, value, null);
+        for (int i = 1; i <= 8; i++)
+            {
+            store.store(1L, toKey(i), value, null);
+            }
+        store.getJournal().forceRotate();
+        for (int i = 1; i <= 8; i++)
+            {
+            store.erase(1L, toKey(i), null);
+            }
+
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(store);
+        map.setExtentId(1L);
+        File old = new File(extentDir(store.getDataDirectory(), 1L), "journal-000001.coh");
+        assertTrue(old.isFile());
+        Object state = getExtentState(store, 1L);
+        ReentrantReadWriteLock lock = (ReentrantReadWriteLock) getFieldValue(state, "f_lockExtent");
+        FutureTask<Binary> fetch;
+        lock.readLock().lock();
+        try
+            {
+            Binary selected = map.keySet().iterator().next();
+            assertEquals(key, selected);
+            assertTrue(map.containsKey(selected));
+            invokeMethod(state, "writeCheckpoint", new Class<?>[0]);
+            Eventually.assertDeferred(lock::hasQueuedThreads, is(true), within(5, TimeUnit.SECONDS));
+            fetch = new FutureTask<>(() ->
+                {
+                assertTrue(map.containsKey(selected));
+                assertEquals(Set.of(selected), map.keySet());
+                return map.get(selected);
+                });
+            Thread reader = new Thread(fetch, "JournalPersistentStoreTest-query");
+            reader.setDaemon(true);
+            reader.start();
+            Eventually.assertDeferred(() -> lock.hasQueuedThread(reader), is(true), within(5, TimeUnit.SECONDS));
+            }
+        finally
+            {
+            lock.readLock().unlock();
+            }
+        assertEquals(value, fetch.get(10, TimeUnit.SECONDS));
+        assertFalse("compaction should have retired the selected record's file", old.exists());
+        assertEquals(value, map.get(key));
         }
 
     /**
