@@ -23,6 +23,7 @@ import com.oracle.bedrock.testsupport.deferred.Eventually;
 
 import com.oracle.coherence.grpc.BinaryHelper;
 import com.oracle.coherence.grpc.messages.cache.v0.OptionalValue;
+import com.oracle.coherence.grpc.proxy.common.GrpcServerController;
 import com.oracle.coherence.grpc.services.cache.v0.NamedCacheServiceGrpc;
 import com.oracle.coherence.grpc.v0.Requests;
 
@@ -30,12 +31,11 @@ import com.oracle.coherence.testing.BedrockInvocationProperties;
 import com.oracle.coherence.testing.HybridTlsTestSupport;
 import com.oracle.coherence.testing.util.KeyTool;
 
-import com.tangosol.internal.net.service.grid.ProxyServiceDependencies;
-import com.tangosol.internal.net.service.peer.acceptor.GrpcAcceptorDependencies;
 import com.tangosol.io.pof.ConfigurablePofContext;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.DefaultCacheServer;
 import com.tangosol.net.ProxyService;
+import com.tangosol.net.grpc.GrpcAcceptorController;
 import com.tangosol.net.grpc.GrpcDependencies;
 
 import io.grpc.Grpc;
@@ -49,7 +49,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.Matchers.greaterThan;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,6 +69,7 @@ public class GrpcHybridTlsIT
 
         LocalPlatform platform = LocalPlatform.get();
         String sCluster = "HybridGrpc-" + System.nanoTime();
+        int nClusterPort = platform.getAvailablePorts().next();
         OptionsByType options = BedrockInvocationProperties.inherit(OptionsByType.of(
                 ClassName.of(DefaultCacheServer.class),
                 DisplayName.of("HybridGrpcProxy"),
@@ -77,7 +77,10 @@ public class GrpcHybridTlsIT
                 SystemProperty.of("coherence.localhost", "127.0.0.1"),
                 SystemProperty.of("coherence.ttl", "0"),
                 SystemProperty.of("coherence.wka", "127.0.0.1"),
-                SystemProperty.of("coherence.clusterport", platform.getAvailablePorts().next()),
+                SystemProperty.of("coherence.clusterport", nClusterPort),
+                // The shared test override uses these properties for discovery and member binding.
+                SystemProperty.of("test.multicast.port", nClusterPort),
+                SystemProperty.of("test.unicast.port", 0),
                 SystemProperty.of("coherence.cacheconfig", "coherence-config.xml"),
                 SystemProperty.of("coherence.grpc.enabled", "true"),
                 SystemProperty.of("coherence.grpc.server.address", "127.0.0.1"),
@@ -97,13 +100,30 @@ public class GrpcHybridTlsIT
              CoherenceClusterMember member = platform.launch(CoherenceCacheServer.class,
                      options.add(Console.of(console)).asArray()))
             {
-            Eventually.assertDeferred(() -> member.invoke(FindGrpcProxyPort.INSTANCE), greaterThan(0),
-                    Timeout.after(1, TimeUnit.MINUTES));
+            int nPort;
+            try
+                {
+                nPort = member.invoke(() ->
+                    {
+                    GrpcServerController controller = GrpcServerController.INSTANCE;
+                    controller.whenStarted().toCompletableFuture().get(1, TimeUnit.MINUTES);
+                    return controller.getPort();
+                    }, Timeout.after(1, TimeUnit.MINUTES));
+                }
+            catch (RuntimeException e)
+                {
+                // Include the member's startup log in the Failsafe report.
+                console.getCapturedOutputLines().forEach(System.err::println);
+                throw e;
+                }
+
+            assertTrue(nPort > 0, "The gRPC server must report its bound port");
+            int nActualClusterPort = member.invoke(() -> CacheFactory.getCluster().getDependencies().getGroupPort());
+            assertEquals(nClusterPort, nActualClusterPort, "Unexpected cluster discovery port");
 
             String sController = member.invoke(GrpcHybridTlsIT::getControllerName);
             assertEquals(System.getProperty("test.grpc.expectedController"), sController,
                     "Unexpected gRPC acceptor controller");
-            int nPort = member.invoke(FindGrpcProxyPort.INSTANCE);
             ManagedChannel channel = Grpc.newChannelBuilderForAddress("127.0.0.1", nPort,
                     TlsChannelCredentials.newBuilder().trustManager(ca.getCert()).build()).build();
             try
@@ -123,9 +143,7 @@ public class GrpcHybridTlsIT
     private static String getControllerName()
         {
         ProxyService service = (ProxyService) CacheFactory.getCluster().getService(GrpcDependencies.SCOPED_PROXY_SERVICE_NAME);
-        ProxyServiceDependencies deps = (ProxyServiceDependencies) service.getDependencies();
-        GrpcAcceptorDependencies acceptor = (GrpcAcceptorDependencies) deps.getAcceptorDependencies();
-        return acceptor.getController().getClass().getName();
+        return service.getResourceRegistry().getResource(GrpcAcceptorController.class).getClass().getName();
         }
 
     private static void assertCacheRoundTrip(ManagedChannel channel)
