@@ -10,6 +10,7 @@ import com.oracle.coherence.common.base.Logger;
 
 import com.oracle.coherence.persistence.ConcurrentAccessException;
 import com.oracle.coherence.persistence.FatalAccessException;
+import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
@@ -33,6 +34,8 @@ import java.io.InputStream;
 import java.io.IOException;
 import java.io.StreamCorruptedException;
 
+import java.nio.file.Files;
+
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Properties;
@@ -46,7 +49,10 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 /**
@@ -620,6 +626,72 @@ public abstract class AbstractPersistenceManagerTest
 
         // the live store is still the only copy
         assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+        }
+
+    @Test
+    public void testWriteSafeReportsFailedTrashCopy()
+            throws IOException
+        {
+        AbstractPersistenceManager manager = m_manager;
+
+        manager.open(TEST_STORE_ID, null);
+        assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+
+        // a file in place of the trash directory makes the copy fail
+        FileHelper.deleteDir(m_fileTrash);
+        assertTrue(m_fileTrash.createNewFile());
+        try
+            {
+            manager.writeSafe(TEST_STORE_ID);
+            fail("expected the failed trash copy to be reported");
+            }
+        catch (PersistenceException e)
+            {
+            assertTrue(e.getCause() instanceof IOException);
+            assertTrue(e.getMessage().contains(m_fileStore.getAbsolutePath()));
+            assertTrue(e.getMessage().contains(new File(m_fileTrash, TEST_STORE_ID).getAbsolutePath()));
+            assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+            assertFalse(new File(m_fileTrash, TEST_STORE_ID).exists());
+            }
+        finally
+            {
+            if (m_fileTrash.isFile())
+                {
+                m_fileTrash.delete();
+                }
+            }
+        }
+
+    @Test
+    public void testFailedTrashCopyCanBeRetried() throws IOException
+        {
+        m_manager.open(TEST_STORE_ID, null);
+        File target = new File(m_fileTrash, TEST_STORE_ID);
+        try (var files = mockStatic(FileHelper.class, CALLS_REAL_METHODS))
+            {
+            files.when(() -> FileHelper.copyDir(eq(m_fileStore), any(File.class))).thenAnswer(invocation ->
+                {
+                File destination = invocation.getArgument(1);
+                Files.createDirectories(destination.toPath());
+                Files.createFile(new File(destination, "partial").toPath());
+                throw new IOException("simulated write failure");
+                });
+            try
+                {
+                m_manager.writeSafe(TEST_STORE_ID);
+                fail("expected the interrupted copy to fail");
+                }
+            catch (PersistenceException expected)
+                {
+                assertEquals("simulated write failure", expected.getCause().getMessage());
+                }
+            }
+        assertFalse(target.exists());
+        assertArrayEquals(new String[0], m_fileTrash.list());
+        m_manager.writeSafe(TEST_STORE_ID);
+        assertTrue(new File(target, CachePersistenceHelper.META_FILENAME).isFile());
         assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
         }
 
