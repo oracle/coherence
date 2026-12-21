@@ -1999,11 +1999,12 @@ public class NamedTopicSubscriber<V>
                             Logger.finest(error);
                             try
                                 {
-                                Thread.sleep(retry);
+                                ReconnectRetry.sleep(retry);
                                 }
                             catch (InterruptedException e)
                                 {
-                                // ignored
+                                error = e;
+                                break;
                                 }
                             }
                         }
