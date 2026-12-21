@@ -315,6 +315,53 @@ public class JournalBackingMapTest
         }
 
     @Test
+    public void testBulkUpdatesUseOneTransactionWithoutLoadingOldValues()
+        {
+        PersistentStore<ReadBuffer> store = spy(m_store);
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(store);
+        map.setExtentId(1L);
+        Binary one = new Binary(new byte[] {1});
+        Binary two = new Binary(new byte[] {2});
+        map.put(one, two);
+        clearInvocations(store);
+
+        map.putAll(Map.of(one, one, two, two));
+
+        verify(store).begin();
+        verify(store).commit(any());
+        verify(store, never()).load(anyLong(), any());
+        assertEquals(one, map.get(one));
+        assertEquals(two, map.get(two));
+        }
+
+    @Test
+    public void testFailedBulkUpdateAbortsQueuedWrites()
+        {
+        PersistentStore<ReadBuffer> store = spy(m_store);
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(store);
+        map.setExtentId(1L);
+        Binary one = new Binary(new byte[] {1});
+        Binary two = new Binary(new byte[] {2});
+        map.put(one, two);
+        map.put(two, one);
+        clearInvocations(store);
+
+        Map<Binary, Binary> updates = new LinkedHashMap<>();
+        updates.put(one, one);
+        updates.put(two, two);
+        doThrow(new IllegalStateException("second write")).when(store).store(
+                org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(two), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> map.putAll(updates));
+        verify(store).abort(any());
+        verify(store, never()).commit(any());
+        assertEquals(two, map.get(one));
+        assertEquals(one, map.get(two));
+        }
+
+    @Test
     public void testCollectionViews()
         {
         JournalBackingMap map = new JournalBackingMap();

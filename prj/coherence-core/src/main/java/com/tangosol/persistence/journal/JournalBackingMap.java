@@ -97,6 +97,46 @@ public class JournalBackingMap
         return binPrev;
         }
 
+    /**
+     * Write the updates for this partition and extent in one synchronous batch.
+     * Unlike put, putAll does not return the previous values.
+     */
+    @Override
+    public void putAll(Map<? extends Binary, ? extends Binary> map)
+        {
+        if (map.isEmpty())
+            {
+            return;
+            }
+
+        PersistentStore<ReadBuffer> store = resolveStore(true);
+        if (store == null)
+            {
+            return;
+            }
+
+        long lExtentId = m_lExtentId;
+        store.ensureExtent(lExtentId);
+        ensureCacheMetadata(store);
+
+        Object token = store.begin();
+        try
+            {
+            for (Entry<? extends Binary, ? extends Binary> entry : map.entrySet())
+                {
+                store.store(lExtentId, entry.getKey(), entry.getValue(), token);
+                }
+            }
+        catch (RuntimeException | Error e)
+            {
+            store.abort(token);
+            throw e;
+            }
+
+        store.commit(token);
+        sealStore(store);
+        }
+
     @Override
     public Binary remove(Object key)
         {

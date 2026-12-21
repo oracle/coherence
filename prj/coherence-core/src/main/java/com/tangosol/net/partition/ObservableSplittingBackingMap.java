@@ -110,6 +110,38 @@ public class ObservableSplittingBackingMap
         }
 
 
+    /**
+    * Apply locked updates whose original values have already been read by storage.
+    * A missing original falls back to normal event preparation. The caller must
+    * retain the entry locks until this method returns.
+    *
+    * @param mapUpdates    the new values
+    * @param mapOriginals  the known original values, including null for inserts
+    */
+    public void putAllWithOriginalValues(Map mapUpdates, Map mapOriginals)
+        {
+        if (isEventFabricator())
+            {
+            for (Object o : mapUpdates.entrySet())
+                {
+                Map.Entry entry = (Map.Entry) o;
+                Object    key   = entry.getKey();
+                if (mapOriginals.containsKey(key))
+                    {
+                    Object old = mapOriginals.get(key);
+                    int    id  = old == null ? MapEvent.ENTRY_INSERTED : MapEvent.ENTRY_UPDATED;
+                    dispatchEvent(new CacheEvent(this, id, key, old, entry.getValue(), false));
+                    }
+                else
+                    {
+                    int id = getMap().containsKey(key) ? MapEvent.ENTRY_UPDATED : MapEvent.ENTRY_INSERTED;
+                    dispatchPendingEvent(key, id, entry.getValue(), false);
+                    }
+                }
+            }
+        getMap().putAll(mapUpdates);
+        }
+
     // ----- ObservableMap interface ----------------------------------------
 
     /**
