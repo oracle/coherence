@@ -29167,19 +29167,27 @@ public abstract class PartitionedService
                 
                 PersistenceEnvironment env = SafePersistenceWrappers.unwrap(
                         getService().getPersistenceControl().getPersistenceEnvironment());
-                if (partsFailed == null || partsFailed.isEmpty())
+                boolean fSuccess = partsFailed == null || partsFailed.isEmpty();
+                if (fSuccess)
                     {
                     sMessage = "Successfully recovered snapshot \"" + sSnapshot + '"';
                     sUserData = "";
                     _trace(sMessage, 3);
-                    CachePersistenceHelper.recordRecoveryStatus(env, sSnapshot, true, null);
                     }
                 else
                     {
                     sMessage  = "Failed to recover snapshot \"" + sSnapshot + '"';
                     sUserData = "failed partitions " + partsFailed;
                     _trace(sMessage + " because of " + sUserData, 2);
-                    CachePersistenceHelper.recordRecoveryStatus(env, sSnapshot, false, sUserData);
+                    }
+                
+                try
+                    {
+                    CachePersistenceHelper.recordRecoveryStatus(env, sSnapshot, fSuccess, fSuccess ? null : sUserData);
+                    }
+                catch (RuntimeException e)
+                    {
+                    _trace("Failed to record recovery status for snapshot \"" + sSnapshot + "\": " + Base.getDeepMessage(e, ": "), 2);
                     }
                 
                 // resume the service if it was previously suspended
