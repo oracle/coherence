@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -145,6 +145,11 @@ public class PagedTopicChannelPublisherConnector<V>
                 error = null;
                 break;
                 }
+            catch (InterruptedException e)
+                {
+                Thread.currentThread().interrupt();
+                throw Exceptions.ensureRuntimeException(e);
+                }
             catch (Throwable thrown)
                 {
                 error = thrown;
@@ -164,7 +169,8 @@ public class PagedTopicChannelPublisherConnector<V>
                     }
                 catch (InterruptedException e)
                     {
-                    // ignored
+                    Thread.currentThread().interrupt();
+                    throw Exceptions.ensureRuntimeException(e);
                     }
                 }
             }

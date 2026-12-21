@@ -2003,7 +2003,8 @@ public class NamedTopicSubscriber<V>
                                 }
                             catch (InterruptedException e)
                                 {
-                                // ignored
+                                Thread.currentThread().interrupt();
+                                throw Exceptions.ensureRuntimeException(e);
                                 }
                             }
                         }
