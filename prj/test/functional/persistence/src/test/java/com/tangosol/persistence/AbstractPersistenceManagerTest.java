@@ -8,6 +8,7 @@ package com.tangosol.persistence;
 
 import com.oracle.coherence.persistence.ConcurrentAccessException;
 import com.oracle.coherence.persistence.FatalAccessException;
+import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
@@ -608,6 +609,64 @@ public abstract class AbstractPersistenceManagerTest
 
         // the live store is still the only copy
         assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+        }
+
+    @Test
+    public void testWriteSafeReportsFailedTrashCopy()
+            throws IOException
+        {
+        AbstractPersistenceManager manager = m_manager;
+
+        manager.open(TEST_STORE_ID, null);
+        assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+
+        // a file in place of the trash directory makes the copy fail
+        FileHelper.deleteDir(m_fileTrash);
+        assertTrue(m_fileTrash.createNewFile());
+        try
+            {
+            manager.writeSafe(TEST_STORE_ID);
+            fail("expected the failed trash copy to be reported");
+            }
+        catch (PersistenceException e)
+            {
+            assertTrue(e.getCause() instanceof IOException);
+            assertTrue(e.getMessage().contains(m_fileStore.getAbsolutePath()));
+            assertTrue(e.getMessage().contains(new File(m_fileTrash, TEST_STORE_ID).getAbsolutePath()));
+            assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+            assertFalse(new File(m_fileTrash, TEST_STORE_ID).exists());
+            }
+        finally
+            {
+            if (m_fileTrash.isFile())
+                {
+                m_fileTrash.delete();
+                }
+            }
+        }
+
+    @Test
+    public void testFailedTrashCopyCanBeRetried() throws IOException
+        {
+        m_manager.open(TEST_STORE_ID, null);
+        File target = new File(m_fileTrash, TEST_STORE_ID);
+        assertTrue(target.createNewFile());
+        try
+            {
+            m_manager.writeSafe(TEST_STORE_ID);
+            fail("an occupied destination must not be treated as a completed copy");
+            }
+        catch (PersistenceException expected)
+            {
+            assertTrue(target.isFile());
+            assertArrayEquals(new String[] {TEST_STORE_ID}, m_fileTrash.list());
+            }
+
+        assertTrue(target.delete());
+        m_manager.writeSafe(TEST_STORE_ID);
+        assertTrue(new File(target, CachePersistenceHelper.META_FILENAME).isFile());
         assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
         }
 

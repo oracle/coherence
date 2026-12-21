@@ -50,6 +50,8 @@ import java.io.OutputStream;
 import java.io.StreamCorruptedException;
 
 import java.nio.channels.FileLock;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1552,28 +1554,41 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
             }
 
         /**
-         * Copy the store to trash if the meta.properties file exist.
+         * Copy an open store to the configured trash directory. Publish the
+         * copy after all files have been copied so a failed attempt can be retried.
          */
         public void copyToTrash()
             {
             lockWrite();
             try
                 {
-                File dirTrash = AbstractPersistenceManager.this.f_dirTrash;
-                if (dirTrash != null)
+                if (f_dirTrash == null || !isReady())
                     {
-                    dirTrash = ensureTrashDir();
+                    return;
+                    }
 
-                    File dirStore = new File(dirTrash, f_sId);
-                    if (!dirStore.exists() && isReady())
-                        {
-                        FileHelper.copyDir(f_dirStore, dirStore);
-                        }
+                File dirTrash = ensureTrashDir();
+                Path target   = new File(dirTrash, f_sId).toPath();
+                if (Files.isDirectory(target))
+                    {
+                    return;
+                    }
+
+                Path staging = Files.createTempDirectory(dirTrash.toPath(), ".copy-");
+                try
+                    {
+                    FileHelper.copyDir(f_dirStore, staging.toFile());
+                    Files.move(staging, target);
+                    }
+                finally
+                    {
+                    FileHelper.deleteDirSilent(staging.toFile());
                     }
                 }
-            catch (Throwable e)
+            catch (IOException | RuntimeException e)
                 {
-                // fall through
+                throw ensurePersistenceException(e, "Failed to copy persistent store from \"" + f_dirStore
+                        + "\" to \"" + new File(f_dirTrash, f_sId) + '\"');
                 }
             finally
                 {
