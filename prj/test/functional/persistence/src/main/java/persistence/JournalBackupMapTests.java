@@ -326,6 +326,72 @@ public class JournalBackupMapTests
         }
 
     @Test
+    public void testClearedEntriesStayAbsentAfterBackupPromotion()
+            throws Exception
+        {
+        File             dirRoot      = FileHelper.createTempDir();
+        String           sClusterName = createClusterName("promote-clear");
+        PropertySnapshot snapshot     = applyClientProperties(sClusterName);
+        try
+            {
+            File        dirSnapshot = new File(dirRoot, "snapshot");
+            File        dirTrash    = new File(dirRoot, "trash");
+            MemberState one         = startMember("JournalClear-1", sClusterName, new File(dirRoot, "active-1"),
+                    new File(dirRoot, "backup-1"), dirSnapshot, dirTrash);
+            MemberState two         = startMember("JournalClear-2", sClusterName, new File(dirRoot, "active-2"),
+                    new File(dirRoot, "backup-2"), dirSnapshot, dirTrash);
+
+            NamedCache<String, String> cache   = ensureFactory().ensureCache(CACHE_NAME, null);
+            DistributedCacheService    service = (DistributedCacheService) cache.getCacheService();
+            waitForClusterReady(service, cache, 2);
+
+            int          nPart = 0;
+            List<String> keys  = IntStream.range(0, 100_000).mapToObj(i -> "clear-" + i)
+                    .filter(key -> service.getKeyPartitioningStrategy().getKeyPartition(key) == nPart)
+                    .limit(4).toList();
+            assertEquals(4, keys.size());
+
+            String         sName     = service.getInfo().getServiceName();
+            long           lExtent   = waitForCacheExtentId(resolveServiceComponent(service), CACHE_NAME);
+            OwnershipState ownership = putAndWaitForBackupStoreEntry(memberStateMap(one, two), cache,
+                    service, keys.get(0), "cleared", lExtent);
+            MemberState    backup    = ownership.getBackup();
+            Member         memberBackup = service.getBackupOwner(nPart, 1);
+            assertEquals(backup.getMemberId(), memberBackup.getId());
+
+            Map<String, String> before = new HashMap<>();
+            for (String sKey : keys)
+                {
+                cache.put(sKey, "cleared");
+                before.put(sKey, "cleared");
+                }
+
+            RemoteCallable<Map<String, String>> readBackup = () -> readBackupEntries(sName, nPart, lExtent);
+            Eventually.assertDeferred(() -> backup.invoke(readBackup), is(before));
+
+            cache.clear();
+            assertEquals(Map.of(), cache.getAll(keys));
+
+            Eventually.assertDeferred(() -> backup.invoke(readBackup), is(Map.of()));
+            Map<String, String> stored = backup.invoke(readBackup);
+
+            stopCacheServer(ownership.getPrimary().getServerName(), false);
+            Eventually.assertDeferred(() -> service.getPartitionOwner(nPart), is(memberBackup));
+            Map<String, String> promoted = cache.getAll(keys);
+
+            assertEquals("backup store before promotion (promoted contents " + promoted + ')', Map.of(), stored);
+            assertEquals("promoted partition", Map.of(), promoted);
+            }
+        finally
+            {
+            stopAllApplications();
+            CacheFactory.shutdown();
+            snapshot.restore();
+            FileHelper.deleteDirSilent(dirRoot);
+            }
+        }
+
+    @Test
     public void testFullClusterRestartAfterBackupPromotion()
             throws Exception
         {
