@@ -7454,8 +7454,15 @@ public abstract class PartitionedService
                 }
             else
                 {
-                // copy store to trash dir
-                mgrRecover.writeSafe(sGUID);
+                // copy store to trash dir; a failed copy must not skip exclusion
+                try
+                    {
+                    mgrRecover.writeSafe(sGUID);
+                    }
+                catch (RuntimeException eTrash)
+                    {
+                    sMsg += "; failed to copy persistent store to trash: " + eTrash.getMessage();
+                    }
                 }
         
             getPersistenceControl().onTransientException(sGUID);

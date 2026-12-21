@@ -10,6 +10,7 @@ import com.oracle.coherence.common.base.Logger;
 
 import com.oracle.coherence.persistence.ConcurrentAccessException;
 import com.oracle.coherence.persistence.FatalAccessException;
+import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
@@ -621,6 +622,39 @@ public abstract class AbstractPersistenceManagerTest
         // the live store is still the only copy
         assertTrue(m_fileStore.isDirectory());
         assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+        }
+
+    @Test
+    public void testWriteSafeReportsFailedTrashCopy()
+            throws IOException
+        {
+        AbstractPersistenceManager manager = m_manager;
+
+        manager.open(TEST_STORE_ID, null);
+        assertTrue(m_fileStore.isDirectory());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+
+        // a file in place of the trash directory makes the copy fail
+        FileHelper.deleteDir(m_fileTrash);
+        assertTrue(m_fileTrash.createNewFile());
+        try
+            {
+            manager.writeSafe(TEST_STORE_ID);
+            fail("expected the failed trash copy to be reported");
+            }
+        catch (PersistenceException e)
+            {
+            assertTrue(m_fileStore.isDirectory());
+            assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+            assertFalse(new File(m_fileTrash, TEST_STORE_ID).exists());
+            }
+        finally
+            {
+            if (m_fileTrash.isFile())
+                {
+                m_fileTrash.delete();
+                }
+            }
         }
 
     @Test(expected = ConcurrentAccessException.class)

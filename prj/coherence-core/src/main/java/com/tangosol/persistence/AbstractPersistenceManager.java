@@ -1721,7 +1721,9 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                 }
             catch (Throwable e)
                 {
-                // fall through
+                // the live directory is the only copy until the copy completes
+                throw ensurePersistenceException(e, "Failed to copy persistent store \""
+                        + f_sId + "\" to the trash directory");
                 }
             finally
                 {
