@@ -17,15 +17,25 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.
 
 import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
+import com.tangosol.io.journal2.PartitionJournal;
+
+import com.tangosol.net.BackingMapManager;
+import com.tangosol.net.BackingMapManagerContext;
+import com.tangosol.net.DistributedCacheService;
+import com.tangosol.net.partition.PartitionSplittingBackingMap;
 
 import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.persistence.AbstractPersistenceManager.AbstractPersistentStore;
+import com.tangosol.persistence.SafePersistenceWrappers.SafePersistentStore;
 
 import com.tangosol.util.Binary;
+import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.LongArray;
 
 import java.io.File;
 import java.io.IOException;
+
+import java.lang.reflect.Field;
 
 import java.util.Arrays;
 import java.util.Collection;
@@ -33,20 +43,35 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThat;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -476,6 +501,281 @@ public class JournalBackingMapTest
         catch (IllegalStateException e)
             {
             assertTrue(e.getMessage().contains("setBackup"));
+            }
+        }
+
+    @Test
+    public void testMetadataDoesNotReadJournalValues()
+            throws Exception
+        {
+        Binary key = (Binary) ExternalizableHelper.decorateBinary(
+                ExternalizableHelper.toBinary("shared"), 37);
+        Binary value = ExternalizableHelper.toBinary(null);
+        m_store.store(1L, key, value, null);
+        m_store.ensureExtent(2L);
+        m_store.store(2L, key, new Binary(new byte[8192]), null);
+
+        // instrument the real extent, not just calls to PersistentStore.load
+        Field states = m_store.getClass().getDeclaredField("m_mapExtentState");
+        states.setAccessible(true);
+        Object state = ((Map<?, ?>) states.get(m_store)).get(1L);
+        Field field = state.getClass().getDeclaredField("m_journal");
+        field.setAccessible(true);
+        PartitionJournal journal = (PartitionJournal) field.get(state);
+        PartitionJournal probe   = spy(journal);
+        field.set(state, probe);
+        try
+            {
+            JournalBackingMap map = new JournalBackingMap();
+            map.setExtentId(1L);
+            map.setStore(m_store);
+            assertEquals(value, map.get(key));
+            verify(probe).read(anyLong());
+            clearInvocations(probe);
+
+            for (boolean fSafe : new boolean[] {false, true})
+                {
+                map.setStore(fSafe ? new SafePersistentStore<>(m_store) : m_store);
+                assertEquals(1, map.size());
+                assertFalse(map.isEmpty());
+                assertTrue(map.containsKey(key));
+                assertFalse(map.containsKey(null));
+                assertFalse(map.containsKey("shared"));
+                assertFalse(map.containsKey(new Binary(new byte[] {7})));
+                assertTrue(map.keySet().contains(key));
+                assertEquals(key, map.keySet().iterator().next());
+                assertArrayEquals(new Object[] {key}, map.keySet().toArray());
+                assertArrayEquals(new Binary[] {key}, map.keySet().toArray(new Binary[0]));
+                }
+
+            verify(probe, never()).read(anyLong());
+            verify(probe, never()).readStoreEntry(anyLong());
+            assertEquals(value, map.entrySet().iterator().next().getValue());
+            verify(probe).read(anyLong());
+            }
+        finally
+            {
+            field.set(state, journal);
+            }
+        }
+
+    @Test
+    public void testKeyViewTracksExtentAndStoreReplacement()
+        {
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+        Set<Binary> keys = map.keySet();
+        Binary key1 = new Binary(new byte[] {1});
+        Binary key2 = new Binary(new byte[] {2});
+        assertTrue(keys.isEmpty());
+        map.put(key1, key1);
+        map.put(key1, key2);
+        assertEquals(1, keys.size());
+        Iterator<Binary> iter = keys.iterator();
+        map.put(key2, key1);
+        assertEquals(key1, iter.next());
+        assertFalse(iter.hasNext());
+        assertEquals(Set.of(key1, key2), keys);
+        Object[] snapshot = keys.toArray();
+        snapshot[0] = "query result";
+        assertEquals(Set.of(key1, key2), keys);
+
+        m_manager.close("partition-0");
+        m_store = (AbstractPersistentStore) m_manager.open("partition-0", null);
+        map.setStore(m_store);
+        assertEquals(Set.of(key1, key2), keys);
+        m_store.truncateExtent(1L);
+        assertTrue(keys.isEmpty());
+        m_store.deleteExtent(1L);
+        assertFalse(keys.contains(key1));
+        assertEquals(0, keys.toArray().length);
+        assertFalse(m_store.containsExtent(1L));
+        m_store.ensureExtent(1L);
+        m_store.store(1L, key2, key1, null);
+        assertEquals(Set.of(key2), keys);
+        }
+
+    @Test
+    public void testKeyViewMutationsReachStore()
+        {
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+        Binary key1 = new Binary(new byte[] {1});
+        Binary key2 = new Binary(new byte[] {2});
+        Binary key3 = new Binary(new byte[] {3});
+        map.putAll(Map.of(key1, key1, key2, key2, key3, key3));
+        Set<Binary> keys = map.keySet();
+        assertThrows(UnsupportedOperationException.class, () -> keys.add(key1));
+        Iterator<Binary> iter = keys.iterator();
+        assertThrows(IllegalStateException.class, iter::remove);
+        Binary first = iter.next();
+        assertTrue(iter.hasNext());
+        iter.remove();
+        assertThrows(IllegalStateException.class, iter::remove);
+        assertNull(m_store.load(1L, first));
+        assertFalse(keys.remove(first));
+        map.put(first, first);
+        assertTrue(keys.removeAll(Set.of(key2)));
+        assertNull(m_store.load(1L, key2));
+        assertTrue(keys.retainAll(Set.of(key3)));
+        assertEquals(Set.of(key3), keys);
+        assertNull(m_store.load(1L, key1));
+        keys.clear();
+        assertTrue(keys.isEmpty());
+        assertNull(m_store.load(1L, key3));
+        }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testBlindRemovalThroughPartitionMap()
+        {
+        BackingMapManager        manager = mock(BackingMapManager.class);
+        BackingMapManagerContext context = mock(BackingMapManagerContext.class);
+        DistributedCacheService  service = mock(DistributedCacheService.class);
+        JournalBackingMap        map     = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+        Binary key = new Binary(new byte[] {9});
+        map.put(key, key);
+        when(manager.getContext()).thenReturn(context);
+        when(context.getCacheService()).thenReturn(service);
+        when(service.getPartitionCount()).thenReturn(17);
+        when(context.getKeyPartition(key)).thenReturn(3);
+        when(manager.instantiateBackingMap(anyString())).thenReturn(map);
+
+        PartitionSplittingBackingMap parts = new PartitionSplittingBackingMap(manager, "test");
+        parts.createPartition(3);
+        assertTrue(parts.keySet().remove(key));
+        assertFalse(parts.keySet().remove(key));
+        assertNull(m_store.load(1L, key));
+        }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testGenericStoreFallback()
+        {
+        Binary key = new Binary(new byte[] {1});
+        PersistentStore<ReadBuffer> store = mock(PersistentStore.class);
+        when(store.isOpen()).thenReturn(true);
+        when(store.containsExtent(1L)).thenReturn(true);
+        when(store.load(1L, key)).thenReturn(key);
+        doAnswer(invocation ->
+            {
+            PersistentStore.Visitor<ReadBuffer> visitor = invocation.getArgument(0);
+            // a generic store may offer every extent to the entry visitor
+            visitor.visit(2L, new Binary(new byte[] {2}), key);
+            visitor.visit(1L, key, key);
+            return null;
+            }).when(store).iterate(any());
+
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(new SafePersistentStore<>(store));
+        map.setExtentId(1L);
+        assertEquals(1, map.size());
+        assertFalse(map.isEmpty());
+        assertTrue(map.containsKey(key));
+        assertEquals(Set.of(key), map.keySet());
+        assertEquals(key, map.keySet().iterator().next());
+        verify(store).load(1L, key);
+        }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testReadMetadataReopensOnlyKnownStores()
+        {
+        Binary key = new Binary(new byte[] {1});
+        m_store.store(1L, key, key, null);
+        for (boolean fBackup : new boolean[] {false, true})
+            {
+            PartitionedCacheComponent service = mock(PartitionedCacheComponent.class);
+            PersistentStore<ReadBuffer> closed = mock(PersistentStore.class);
+            JournalBackingMap map = new JournalBackingMap();
+            map.setPartitionedCacheService(service);
+            map.setPartition(7);
+            map.setBackup(fBackup);
+            map.setExtentId(1L);
+            assertTrue(map.keySet().isEmpty());
+            verify(service, never()).ensureOpenPersistentStore(7);
+            verify(service, never()).ensureOpenBackupPersistentStore(7);
+            when(service.getPersistentStore(7)).thenReturn(closed);
+            when(service.getBackupPersistentStore(7)).thenReturn(closed);
+            when(service.ensureOpenPersistentStore(7)).thenReturn(m_store);
+            when(service.ensureOpenBackupPersistentStore(7)).thenReturn(m_store);
+            assertEquals(1, map.size());
+            assertTrue(map.containsKey(key));
+            assertArrayEquals(new Object[] {key}, map.keySet().toArray());
+            verify(service, times(fBackup ? 0 : 3)).ensureOpenPersistentStore(7);
+            verify(service, times(fBackup ? 3 : 0)).ensureOpenBackupPersistentStore(7);
+            }
+        }
+
+    @Test
+    public void testMetadataHonorsSafeStoreFailurePolicy()
+        {
+        JournalPersistenceManager.JournalPersistentStore store =
+                spy((JournalPersistenceManager.JournalPersistentStore) m_store);
+        RuntimeException failure = new IllegalStateException("metadata read failed");
+        doThrow(failure).when(store).iterate(any());
+        JournalBackingMap map = new JournalBackingMap();
+        map.setExtentId(1L);
+        map.setStore(new SafePersistentStore<ReadBuffer, Throwable>(store, cause ->
+            {
+            assertSame(failure, cause);
+            throw new IllegalArgumentException("handled", cause);
+            }));
+
+        assertSame(failure, assertThrows(IllegalArgumentException.class, map::size).getCause());
+        assertSame(failure, assertThrows(IllegalArgumentException.class, map::isEmpty).getCause());
+        assertSame(failure, assertThrows(IllegalArgumentException.class,
+                () -> map.containsKey(new Binary(new byte[] {1}))).getCause());
+        assertSame(failure, assertThrows(IllegalArgumentException.class,
+                () -> map.keySet().toArray()).getCause());
+        }
+
+    @Test
+    public void testConcurrentKeySnapshots()
+            throws Exception
+        {
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+        Binary stable = new Binary(new byte[] {1});
+        Binary moving = new Binary(new byte[] {1, 2});
+        map.put(stable, stable);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CountDownLatch  start    = new CountDownLatch(1);
+        try
+            {
+            Iterator<Binary> snapshot = map.keySet().iterator();
+            Future<?> writer = executor.submit(() ->
+                {
+                start.await();
+                for (int i = 0; i < 100; i++)
+                    {
+                    map.put(moving, stable);
+                    map.remove(moving);
+                    }
+                return null;
+                });
+            start.countDown();
+            for (int i = 0; i < 500; i++)
+                {
+                Binary[] keys = map.keySet().toArray(new Binary[0]);
+                assertTrue(keys.length == 1 || keys.length == 2);
+                assertEquals(keys.length == 1 ? Set.of(stable) : Set.of(stable, moving), Set.of(keys));
+                assertTrue(map.containsKey(stable));
+                }
+            writer.get(30, TimeUnit.SECONDS);
+            assertEquals(stable, snapshot.next());
+            assertFalse(snapshot.hasNext());
+            assertEquals(Set.of(stable), map.keySet());
+            }
+        finally
+            {
+            executor.shutdownNow();
             }
         }
 

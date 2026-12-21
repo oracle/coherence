@@ -27,6 +27,14 @@ import com.tangosol.net.NamedCache;
 import com.tangosol.net.partition.KeyPartitioningStrategy;
 
 import com.tangosol.util.Processors;
+import com.tangosol.util.aggregator.LongSum;
+import com.tangosol.util.extractor.IdentityExtractor;
+import com.tangosol.util.extractor.KeyExtractor;
+import com.tangosol.util.extractor.ReflectionExtractor;
+import com.tangosol.util.filter.AlwaysFilter;
+import com.tangosol.util.filter.EqualsFilter;
+import com.tangosol.util.filter.GreaterFilter;
+import com.tangosol.util.filter.LimitFilter;
 import com.tangosol.util.listener.SimpleMapListener;
 
 import java.io.File;
@@ -35,8 +43,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -95,6 +106,7 @@ public class JournalBackingMapTests
             cache.put("shared-key", "value-one");
             cacheTwo.put("shared-key", "value-two");
 
+            assertKeyQueries(cache, cacheTwo);
             assertEquals("value-1", cache.get("key-1"));
             assertEquals("value-2", cache.get("key-2"));
             assertEquals("value-3", cache.get("key-3"));
@@ -116,6 +128,7 @@ public class JournalBackingMapTests
             member = startMember("JournalBacking-2", cluster, props);
             waitForServiceReady(member, service, cache);
 
+            assertKeyQueries(cache, cacheTwo);
             assertEquals("value-1", cache.get("key-1"));
             assertEquals("value-2", cache.get("key-2"));
             assertEquals("value-3", cache.get("key-3"));
@@ -272,6 +285,57 @@ public class JournalBackingMapTests
             FileHelper.deleteDirSilent(fileActive);
             FileHelper.deleteDirSilent(fileSnapshot);
             FileHelper.deleteDirSilent(fileTrash);
+            }
+        }
+
+    private void assertKeyQueries(NamedCache<String, String> cache, NamedCache<String, String> cacheTwo)
+        {
+        Set<String> keys = Set.of("key-1", "key-2", "key-3", "shared-key");
+        assertEquals(4, cache.size());
+        assertEquals(keys, new HashSet<>(cache.keySet(AlwaysFilter.INSTANCE)));
+        assertEquals(Set.of("shared-key"), new HashSet<>(cacheTwo.keySet(AlwaysFilter.INSTANCE)));
+        IdentityExtractor<String> extractor = IdentityExtractor.INSTANCE;
+        ReflectionExtractor<String, Integer> length = new ReflectionExtractor<>("length");
+        cache.addIndex(extractor, false, null);
+        try
+            {
+            assertEquals(Set.of("key-2"), new HashSet<>(cache.keySet(new EqualsFilter<>(extractor, "value-2"))));
+            assertTrue(cache.keySet(new EqualsFilter<>(extractor, "value-two")).isEmpty());
+            assertEquals(Set.of("shared-key"), new HashSet<>(cache.keySet(new EqualsFilter<>(extractor, "value-one"))));
+            cache.addIndex(length, false, null);
+            try
+                {
+                assertEquals(Long.valueOf(7), cache.aggregate(new EqualsFilter<>(extractor, "value-2"), new LongSum<>(length)));
+                assertEquals(Long.valueOf(9), cache.aggregate(Set.of("shared-key", "missing"), new LongSum<>(length)));
+                assertEquals(Long.valueOf(30), cache.aggregate(AlwaysFilter.INSTANCE, new LongSum<>(length)));
+                }
+            finally
+                {
+                cache.removeIndex(length);
+                }
+            assertEquals(Long.valueOf(7), cache.aggregate(new EqualsFilter<>(extractor, "value-2"), new LongSum<>(length)));
+
+            GreaterFilter<String, String> range = new GreaterFilter<>(new KeyExtractor<>(), "key-1");
+            Set<String> matches = Set.of("key-2", "key-3", "shared-key");
+            assertEquals(matches, new HashSet<>(cache.keySet(range)));
+            assertEquals(Long.valueOf(23), cache.aggregate(range, new LongSum<>(length)));
+            assertEquals(Long.valueOf(9), cache.aggregate(new GreaterFilter<>(length, 7), new LongSum<>(length)));
+
+            List<Map.Entry<String, String>> entries = new ArrayList<>(cache.entrySet(range, null));
+            assertEquals(List.of(Map.entry("key-2", "value-2"), Map.entry("key-3", "value-3"),
+                    Map.entry("shared-key", "value-one")), entries);
+            LimitFilter<String> page = new LimitFilter<>(range, 2);
+            Set<String> paged = new HashSet<>(cache.keySet(page));
+            assertEquals(2, paged.size());
+            page.nextPage();
+            Set<String> last = cache.keySet(page);
+            assertEquals(1, last.size());
+            paged.addAll(last);
+            assertEquals(matches, paged);
+            }
+        finally
+            {
+            cache.removeIndex(extractor);
             }
         }
 

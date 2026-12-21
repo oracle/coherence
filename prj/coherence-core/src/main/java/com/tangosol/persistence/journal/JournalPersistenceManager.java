@@ -1509,6 +1509,15 @@ public class JournalPersistenceManager
         @Override
         protected void iterateInternal(Visitor<ReadBuffer> visitor)
             {
+            if (visitor instanceof JournalKeyMetadata request)
+                {
+                if (containsExtent(request.f_lExtentId))
+                    {
+                    getExtentState(request.f_lExtentId, "metadata").readKeyMetadata(request);
+                    }
+                return;
+                }
+
             ReadBuffer bufStart = visitor.visitFromKey();
             Binary     binStart = bufStart == null ? null : bufStart.toBinary();
 
@@ -2557,6 +2566,24 @@ public class JournalPersistenceManager
                 finally
                     {
                     f_lockExtentWrite.unlock();
+                    }
+                }
+
+            /**
+             * Answer a metadata request without retaining a ticket or reading a value.
+             *
+             * @param request  the single-extent request
+             */
+            private void readKeyMetadata(JournalKeyMetadata request)
+                {
+                f_lockExtentRead.lock();
+                try
+                    {
+                    request.read(m_tree);
+                    }
+                finally
+                    {
+                    f_lockExtentRead.unlock();
                     }
                 }
 

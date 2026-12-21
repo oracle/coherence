@@ -18,6 +18,8 @@ import com.tangosol.io.ReadBuffer;
 import com.tangosol.net.PartitionedService;
 
 import com.tangosol.persistence.CachePersistenceHelper;
+import com.tangosol.persistence.SafePersistenceWrappers;
+import com.tangosol.persistence.journal.JournalKeyMetadata.Operation;
 
 import com.tangosol.util.Binary;
 import com.tangosol.util.LongArray;
@@ -26,6 +28,7 @@ import com.tangosol.util.SparseArray;
 import java.util.AbstractMap;
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.AbstractSet;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -117,7 +120,26 @@ public class JournalBackingMap
     @Override
     public boolean containsKey(Object key)
         {
-        return get(key) != null;
+        if (!(key instanceof Binary binKey))
+            {
+            return false;
+            }
+
+        PersistentStore<ReadBuffer> store = resolveStoreForRead();
+        if (!isReadableStore(store))
+            {
+            return false;
+            }
+
+        // only probe the capability here; dispatch through the original wrapper
+        if (!(SafePersistenceWrappers.unwrap(store) instanceof JournalPersistenceManager.JournalPersistentStore))
+            {
+            return store.load(m_lExtentId, binKey) != null;
+            }
+
+        JournalKeyMetadata request = new JournalKeyMetadata(m_lExtentId, Operation.CONTAINS, binKey);
+        store.iterate(request);
+        return request.m_cKeys != 0;
         }
 
     @Override
@@ -129,13 +151,9 @@ public class JournalBackingMap
             return 0;
             }
 
-        int[] cEntries = new int[1];
-        iterateExtent(store, m_lExtentId, (lExtentId, key, value) ->
-            {
-            cEntries[0]++;
-            return true;
-            });
-        return cEntries[0];
+        JournalKeyMetadata request = new JournalKeyMetadata(m_lExtentId, Operation.SIZE);
+        store.iterate(request);
+        return request.m_cKeys;
         }
 
     @Override
@@ -147,13 +165,9 @@ public class JournalBackingMap
             return true;
             }
 
-        boolean[] fEmpty = new boolean[] {true};
-        iterateExtent(store, m_lExtentId, (lExtentId, key, value) ->
-            {
-            fEmpty[0] = false;
-            return false;
-            });
-        return fEmpty[0];
+        JournalKeyMetadata request = new JournalKeyMetadata(m_lExtentId, Operation.EMPTY);
+        store.iterate(request);
+        return request.m_cKeys == 0;
         }
 
     @Override
@@ -199,17 +213,37 @@ public class JournalBackingMap
             }
 
         @Override
+        public Object[] toArray()
+            {
+            PersistentStore<ReadBuffer> store = resolveStoreForRead();
+            if (!isReadableStore(store))
+                {
+                return JournalKeyMetadata.EMPTY_KEYS;
+                }
+
+            JournalKeyMetadata request = new JournalKeyMetadata(m_lExtentId, Operation.KEYS);
+            store.iterate(request);
+            return request.keys();
+            }
+
+        @Override
+        public <T> T[] toArray(T[] a)
+            {
+            return Arrays.asList(toArray()).toArray(a);
+            }
+
+        @Override
         public Iterator<Binary> iterator()
             {
-            Iterator<Entry<Binary, Binary>> iter = entrySet().iterator();
+            Object[] aoKeys = toArray();
             return new AbstractStableIterator<>()
                 {
                 @Override
                 protected void advance()
                     {
-                    if (iter.hasNext())
+                    if (m_iNext < aoKeys.length)
                         {
-                        setNext(iter.next().getKey());
+                        setNext((Binary) aoKeys[m_iNext++]);
                         }
                     }
 
@@ -218,6 +252,8 @@ public class JournalBackingMap
                     {
                     JournalBackingMap.this.remove(binKey);
                     }
+
+                private int m_iNext;
                 };
             }
         };
