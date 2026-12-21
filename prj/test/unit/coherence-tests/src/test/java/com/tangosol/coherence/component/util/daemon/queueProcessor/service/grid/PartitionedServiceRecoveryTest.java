@@ -7,15 +7,18 @@
 package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid;
 
 import com.oracle.coherence.persistence.FatalAccessException;
+import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
+import com.tangosol.coherence.Component;
 import com.tangosol.coherence.component.net.Member;
 
 import com.tangosol.io.ReadBuffer;
 import com.tangosol.net.internal.PartitionRecoverInfo;
 import com.tangosol.net.partition.PartitionSet;
 
+import com.tangosol.persistence.SafePersistenceWrappers.SafePersistenceManager;
 import com.tangosol.persistence.journal.JournalPersistenceManager;
 
 import com.tangosol.util.Binary;
@@ -33,10 +36,14 @@ import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -89,6 +96,28 @@ public class PartitionedServiceRecoveryTest
             {
             m_backup.release();
             }
+        }
+
+    @Test
+    public void shouldReportFailedDiagnosticCopyAndExcludeStore() throws IOException
+        {
+        createStore(m_active, FAILED_STORE);
+        m_active.open(FAILED_STORE, null);
+        Files.delete(m_dirTrash.toPath());
+        Files.createFile(m_dirTrash.toPath());
+        SafePersistenceManager manager = new SafePersistenceManager(m_active);
+        PersistenceException failure = new PersistenceException("store could not be recovered");
+        doCallRealMethod().when(m_service).onStoreOpenFailed(manager, PARTITION, FAILED_STORE, failure);
+
+        try (var trace = mockStatic(Component.class))
+            {
+            m_service.onStoreOpenFailed(manager, PARTITION, FAILED_STORE, failure);
+            trace.verify(() -> Component._trace(contains("failed to copy persistent store to trash"), eq(3)));
+            }
+
+        verify(m_control).onTransientException(FAILED_STORE);
+        assertFalse(m_control.isAllowed(FAILED_STORE));
+        assertStoreRetained(m_active);
         }
 
     @Test
