@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -165,7 +165,8 @@ public class NamedTopicPublisherChannel<V>
                         }
                     catch (InterruptedException e)
                         {
-                        // ignored
+                        Thread.currentThread().interrupt();
+                        throw Exceptions.ensureRuntimeException(e);
                         }
                     }
                 }
@@ -395,6 +396,7 @@ public class NamedTopicPublisherChannel<V>
                     catch (Exception e)
                         {
                         handleError(null, e);
+                        break;
                         }
                     m_connector.prepareOfferRetry(result.getRetryCookie())
                             .thenRun(() ->
