@@ -10,11 +10,24 @@ import com.oracle.coherence.common.base.Logger;
 
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
+import com.tangosol.io.pof.PortableObjectSerializer;
+import com.tangosol.io.pof.SimplePofContext;
+
+import com.tangosol.net.ConfigurableQuorumPolicy.MembershipQuorumPolicy.QuorumRule;
+import com.tangosol.net.ConfigurableQuorumPolicy.PartitionedCacheQuorumPolicy;
 import com.tangosol.net.Member;
+import com.tangosol.net.PartitionedService.PartitionRecoveryAction;
+import com.tangosol.net.internal.QuorumInfo;
 
 import com.tangosol.net.partition.PartitionSet;
 
+import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.UID;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 
 import java.util.Collections;
 import java.util.Date;
@@ -33,6 +46,144 @@ import static org.mockito.Mockito.*;
  */
 public class GUIDHelperTest
     {
+    @Test
+    public void testJournalRecoveryPrefersPopulatedBackup()
+        {
+        PersistentStoreInfo empty     = new PersistentStoreInfo("0-1-ff-1", true);
+        PersistentStoreInfo populated = new PersistentStoreInfo("1-1-ff-1", false);
+        PersistentStoreInfo untouched = new PersistentStoreInfo("2-1-ff-1", true);
+        PersistentStoreInfo[] active = GUIDHelper.getJournalRecoveryPrimaries(
+                new PersistentStoreInfo[] {empty, populated, untouched},
+                new PersistentStoreInfo[] {new PersistentStoreInfo(empty.getId(), false),
+                        new PersistentStoreInfo("1-2-ab-2", false), new PersistentStoreInfo("2-2-ab-2", true)});
+
+        assertEquals(2, active.length);
+        assertSame(populated, active[0]);
+        assertEquals(untouched.getId(), active[1].getId());
+        assertTrue(active[1].isEmptyPrimary());
+        }
+
+    @Test
+    public void testEmptyRemoteCopyCannotRecoverOrInvalidatePopulatedJournalStore()
+        {
+        Member emptyMember = getMockMember(1);
+        Member dataMember  = getMockMember(2);
+        String guid        = "0-2-ff-1";
+        GUIDHelper.GUIDResolver resolver = new GUIDHelper.GUIDResolver(1, true);
+
+        resolver.registerStoreInfo(emptyMember, new PersistentStoreInfo[] {new PersistentStoreInfo(guid, true)});
+        resolver.registerStoreInfo(dataMember, new PersistentStoreInfo[] {new PersistentStoreInfo(guid, false)});
+
+        assertTrue(resolver.resolve().get(dataMember).contains(0));
+        assertTrue(resolver.resolve().get(emptyMember).isEmpty());
+        assertTrue(resolver.getInvalidGUIDs().isEmpty());
+        }
+
+    @Test
+    public void testOnlyLastPrimaryCanConfirmEmptyJournalPartition()
+        {
+        GUIDHelper.GUIDResolver resolver = new GUIDHelper.GUIDResolver(5);
+        PartitionSet all = new PartitionSet(5);
+        all.fill();
+        resolver.registerStoreInfo(getMockMember(1), new PersistentStoreInfo[] {
+                PersistentStoreInfo.emptyPrimary("0-2-ff-1"),
+                new PersistentStoreInfo("1-2-ff-1", true),
+                PersistentStoreInfo.emptyPrimary("2-1-ff-1"),
+                PersistentStoreInfo.emptyPrimary("3-2-ff-2"),
+                new PersistentStoreInfo("4-2-ff-1", false)});
+
+        PartitionSet ambiguous = new PartitionSet(5);
+        for (int i = 0; i < 4; i++)
+            {
+            ambiguous.add(i);
+            }
+        assertEquals(ambiguous, resolver.getUnconfirmedEmptyPartitions(all, null));
+
+        QuorumInfo quorum = mock(QuorumInfo.class);
+        when(quorum.getOwners()).thenReturn(new int[] {1, 1, 1, 1, 1});
+        when(quorum.getVersions()).thenReturn(new int[] {2, 2, 2, 2, 2});
+        ambiguous.remove(0);
+        assertEquals(ambiguous, resolver.getUnconfirmedEmptyPartitions(all, quorum));
+
+        resolver.registerStoreInfo(getMockMember(2), new PersistentStoreInfo[] {
+                new PersistentStoreInfo("1-3-ab-2", false)});
+        ambiguous.remove(1);
+        assertEquals(ambiguous, resolver.getUnconfirmedEmptyPartitions(all, quorum));
+        }
+
+    @Test
+    public void testBackupOnlyInventoryIsDistinctFromFreshDeployment()
+        {
+        GUIDHelper.GUIDResolver resolver = new GUIDHelper.GUIDResolver(1);
+        PartitionSet all = new PartitionSet(1);
+        all.fill();
+        assertTrue(resolver.getUnresolvedPartitions().isFull());
+        assertTrue(resolver.getUnconfirmedEmptyPartitions(all, null).isEmpty());
+
+        resolver.registerStoreInfo(getMockMember(1),
+                new PersistentStoreInfo[] {new PersistentStoreInfo("0-1-ff-1", true)});
+        assertTrue(resolver.getUnresolvedPartitions().isEmpty());
+        assertEquals(all, resolver.getUnconfirmedEmptyPartitions(all, null));
+        }
+
+    @Test
+    public void testExplicitQuorumCannotAuthorizeAnEmptyJournalPlaceholder()
+        {
+        var policy = new PartitionedCacheQuorumPolicy(new QuorumRule[] {
+                new QuorumRule(PartitionedCacheQuorumPolicy.MASK_RECOVER, 2)}, null)
+            {
+            boolean allows(PartitionRecoveryAction action)
+                {
+                return checkRecoveryMembership(action) == null;
+                }
+            };
+
+        PartitionSet all = new PartitionSet(1);
+        all.fill();
+        GUIDHelper.GUIDResolver resolver = new GUIDHelper.GUIDResolver(1, true);
+        PartitionRecoveryAction action = new PartitionRecoveryAction(all, resolver, null);
+
+        assertTrue("fresh deployment", policy.allows(action));
+        Member one = getMockMember(1);
+        Member two = getMockMember(2);
+        resolver.registerStoreInfo(one, new PersistentStoreInfo[] {new PersistentStoreInfo("0-1-ff-1", true)});
+        resolver.registerStoreInfo(two, new PersistentStoreInfo[] {PersistentStoreInfo.emptyPrimary("0-1-ab-2")});
+        assertFalse("two reports without ownership evidence", policy.allows(action));
+        resolver.registerStoreInfo(two, new PersistentStoreInfo[] {new PersistentStoreInfo("0-2-ab-2", false)});
+        assertTrue("populated copy available", policy.allows(action));
+        }
+
+    @Test
+    public void testEmptyPrimaryWireCompatibility() throws Exception
+        {
+        String              id   = "0-2-ff-1";
+        PersistentStoreInfo info = PersistentStoreInfo.emptyPrimary(id);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        info.writeExternal(out);
+        DataInputStream oldReader = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+        assertEquals(id, oldReader.readUTF());
+        assertTrue(oldReader.readBoolean());
+        assertEquals(-1, oldReader.read());
+
+        PersistentStoreInfo copy = new PersistentStoreInfo();
+        copy.readExternal(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+        assertTrue(copy.isEmptyPrimary());
+
+        bytes.reset();
+        out.writeUTF(id);
+        out.writeBoolean(true);
+        copy.readExternal(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+        assertTrue(copy.isEmpty());
+        assertFalse(copy.isEmptyPrimary());
+
+        SimplePofContext pof = new SimplePofContext();
+        pof.registerUserType(1000, PersistentStoreInfo.class, new PortableObjectSerializer(1000));
+        PersistentStoreInfo pofCopy = ExternalizableHelper.fromBinary(ExternalizableHelper.toBinary(info, pof), pof);
+        assertEquals(id, pofCopy.getId());
+        assertTrue(pofCopy.isEmptyPrimary());
+        }
+
     @Test
     public void testGenerateGUID()
         {

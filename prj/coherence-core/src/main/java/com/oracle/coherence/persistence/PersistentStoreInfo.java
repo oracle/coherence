@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -46,6 +46,24 @@ public class PersistentStoreInfo
         m_fEmpty = fEmpty;
         }
 
+    /**
+     * Identify an empty store in the active manager's inventory. An empty
+     * backup directory may survive redistribution and cannot provide the
+     * same ownership evidence during journal recovery.
+     *
+     * @param sId  the store identifier
+     *
+     * @return an empty primary store descriptor
+     *
+     * @since 27.01
+     */
+    public static PersistentStoreInfo emptyPrimary(String sId)
+        {
+        PersistentStoreInfo info = new PersistentStoreInfo(sId, true);
+        info.m_fEmptyPrimary = true;
+        return info;
+        }
+
     // ----- accessors -------------------------------------------------------
 
     /**
@@ -69,6 +87,18 @@ public class PersistentStoreInfo
         }
 
 
+    /**
+     * Return whether this empty store was reported by the active manager.
+     *
+     * @return true if the member identified this as an empty primary store
+     *
+     * @since 27.01
+     */
+    public boolean isEmptyPrimary()
+        {
+        return m_fEmptyPrimary;
+        }
+
     // ----- ExternalizableLite interface -----------------------------------
 
     @Override
@@ -76,7 +106,9 @@ public class PersistentStoreInfo
             throws IOException
         {
         m_sId    = in.readUTF();
-        m_fEmpty = in.readBoolean();
+        int nState = in.readUnsignedByte();
+        m_fEmpty        = nState != 0;
+        m_fEmptyPrimary = nState == EMPTY_PRIMARY;
         }
 
     @Override
@@ -84,7 +116,9 @@ public class PersistentStoreInfo
             throws IOException
         {
         out.writeUTF(m_sId);
-        out.writeBoolean(m_fEmpty);
+        // Earlier readers consume this byte with DataInput.readBoolean(),
+        // which treats every nonzero value as an empty store.
+        out.writeByte(m_fEmptyPrimary ? EMPTY_PRIMARY : m_fEmpty ? 1 : 0);
         }
 
     // ----- PofSerializer interface -----------------------------------
@@ -94,7 +128,8 @@ public class PersistentStoreInfo
             throws IOException
         {
         m_sId    = in.readString(0);
-        m_fEmpty = in.readBoolean(1);
+        m_fEmpty        = in.readBoolean(1);
+        m_fEmptyPrimary = m_fEmpty && in.readBoolean(2);
         }
 
     @Override
@@ -103,6 +138,10 @@ public class PersistentStoreInfo
         {
         out.writeString(0, m_sId);
         out.writeBoolean(1, m_fEmpty);
+        if (m_fEmptyPrimary)
+            {
+            out.writeBoolean(2, true);
+            }
         }
 
     // ----- Comparable interface -------------------------------------------
@@ -137,4 +176,10 @@ public class PersistentStoreInfo
      * The flag indicating if the store is empty.
      */
     private boolean m_fEmpty;
+
+    /** True if the empty store is known to come from the active manager. */
+    private boolean m_fEmptyPrimary;
+
+    /** ExternalizableLite state identifying an empty primary store. */
+    private static final int EMPTY_PRIMARY = 2;
     }

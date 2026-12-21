@@ -38,7 +38,9 @@ import com.tangosol.net.NamedCache;
 import com.tangosol.net.management.MBeanServerProxy;
 import com.tangosol.net.management.Registry;
 
+import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.persistence.GUIDHelper;
+import com.tangosol.persistence.journal.JournalPersistenceManager;
 import com.tangosol.persistence.journal.JournalPersistenceMBeanRegistry;
 
 import com.tangosol.util.Processors;
@@ -455,6 +457,100 @@ public class JournalBackupMapTests
             FileHelper.deleteDirSilent(fileBackupTwo);
             FileHelper.deleteDirSilent(fileSnapshot);
             FileHelper.deleteDirSilent(fileTrash);
+            }
+        }
+
+    @Test
+    public void testColdRecoveryWithMetadataOnlyActiveAndPopulatedBackup()
+            throws Exception
+        {
+        File             root     = FileHelper.createTempDir();
+        String           cluster  = createClusterName("cold-empty-active");
+        PropertySnapshot snapshot = applyClientProperties(cluster);
+        try
+            {
+            File snapshots = new File(root, "snapshot");
+            File trash     = new File(root, "trash");
+            MemberState one = startMember("JournalCold-1", cluster, new File(root, "active-1"),
+                    new File(root, "backup-1"), snapshots, trash);
+            MemberState two = startMember("JournalCold-2", cluster, new File(root, "active-2"),
+                    new File(root, "backup-2"), snapshots, trash);
+            NamedCache<String, String> cache = ensureFactory().ensureCache(CACHE_NAME, null);
+            DistributedCacheService service = (DistributedCacheService) cache.getCacheService();
+            waitForClusterReady(service, cache, 2);
+
+            String serviceName = service.getInfo().getServiceName();
+            long extent = waitForCacheExtentId(resolveServiceComponent(service), CACHE_NAME);
+            String key = "cold-backup-key";
+            String value = "acknowledged";
+            OwnershipState ownership = putAndWaitForBackupStoreEntry(memberStateMap(one, two), cache, service,
+                    key, value, extent);
+            int part = ownership.getPartition();
+            MemberState backup = ownership.getBackup();
+            String guid = backup.invoke(() -> resolveServiceComponent(
+                    (DistributedCacheService) CacheFactory.getService(serviceName)).getBackupPersistentStore(part).getId());
+
+            // Stop the backup first so its on-disk image precedes any promotion.
+            stopCacheServer(backup.getServerName(), false);
+            stopCacheServer(ownership.getPrimary().getServerName(), false);
+            CacheFactory.shutdown();
+
+            File backupRoot = persistenceRoot(backup.getBackupDirectory(), cluster, serviceName);
+            JournalPersistenceManager manager = new JournalPersistenceManager(backupRoot, null, null);
+            try
+                {
+                int[] entries = {0};
+                manager.open(guid, null).iterate((id, storedKey, storedValue) ->
+                    {
+                    if (id == extent)
+                        {
+                        entries[0]++;
+                        }
+                    return true;
+                    });
+                assertEquals("on-disk backup must contain the acknowledged entry", 1, entries[0]);
+                }
+            finally
+                {
+                manager.release();
+                }
+
+            // Leave the backup as the sole populated copy of the selected partition.
+            // Only the backup holder has a local active placeholder with its GUID.
+            for (File directory : List.of(one.getActiveDirectory(), two.getActiveDirectory(),
+                    ownership.getPrimary().getBackupDirectory()))
+                {
+                File storeRoot = persistenceRoot(directory, cluster, serviceName);
+                if (Files.notExists(storeRoot.toPath()))
+                    {
+                    continue;
+                    }
+                File[] stores = storeRoot.listFiles(file -> GUIDHelper.validateGUID(file.getName())
+                        && GUIDHelper.getPartition(file.getName()) == part);
+                assertNotNull(stores);
+                for (File store : stores)
+                    {
+                    FileHelper.deleteDir(store);
+                    }
+                }
+            File activeRoot = persistenceRoot(backup.getActiveDirectory(), cluster, serviceName);
+            File shell = new File(activeRoot, guid);
+            assertTrue(shell.mkdir());
+            Files.copy(new File(new File(backupRoot, guid), CachePersistenceHelper.META_FILENAME).toPath(),
+                    new File(shell, CachePersistenceHelper.META_FILENAME).toPath());
+
+            backup.restart();
+            ownership.getPrimary().restart();
+            NamedCache<String, String> recovered = ensureFactory().ensureCache(CACHE_NAME, null);
+            waitForClusterReady((DistributedCacheService) recovered.getCacheService(), recovered, 2);
+            assertEquals(value, recovered.get(key));
+            }
+        finally
+            {
+            stopAllApplications();
+            CacheFactory.shutdown();
+            snapshot.restore();
+            FileHelper.deleteDirSilent(root);
             }
         }
 

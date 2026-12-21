@@ -11,6 +11,8 @@ import com.oracle.coherence.common.base.Logger;
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
 import com.tangosol.net.Member;
+
+import com.tangosol.net.internal.QuorumInfo;
 import com.tangosol.net.partition.PartitionSet;
 
 import com.tangosol.util.Base;
@@ -21,6 +23,7 @@ import com.tangosol.util.NullImplementation;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -141,6 +144,38 @@ public class GUIDHelper
                 }
             }
         return null;
+        }
+
+    /**
+     * Select the local primary stores eligible for journal recovery. A
+     * populated backup takes precedence over an empty active directory.
+     * Keep other empty primaries identifiable so the senior can compare their
+     * GUIDs with the last recorded ownership. Empty backups are still reported
+     * as history, so a member with only placeholders cannot look brand-new.
+     *
+     * @param aActive  the active store inventory
+     * @param aBackup  the backup store inventory
+     *
+     * @return the eligible primary stores
+     *
+     * @since 27.01
+     */
+    public static PersistentStoreInfo[] getJournalRecoveryPrimaries(PersistentStoreInfo[] aActive,
+            PersistentStoreInfo[] aBackup)
+        {
+        Set<Integer> partsBackup = new HashSet<>();
+        for (PersistentStoreInfo store : aBackup)
+            {
+            if (!store.isEmpty())
+                {
+                partsBackup.add(getPartition(store.getId()));
+                }
+            }
+
+        return Arrays.stream(aActive)
+                .filter(store -> !store.isEmpty() || !partsBackup.contains(getPartition(store.getId())))
+                .map(store -> store.isEmpty() ? PersistentStoreInfo.emptyPrimary(store.getId()) : store)
+                .toArray(PersistentStoreInfo[]::new);
         }
 
     /**
@@ -507,8 +542,36 @@ public class GUIDHelper
          */
         public GUIDResolver(int cPartitions)
             {
-            m_cPartitions  = cPartitions;
-            f_mapStoreInfo = new HashMap<>();
+            this(cPartitions, false);
+            }
+
+        /**
+         * Construct a resolver for a recovery inventory. Journal backups may
+         * have a local empty directory with the same GUID as a populated store
+         * on another member.
+         *
+         * @param cPartitions      the partition count
+         * @param fJournalBackups  whether the inventory includes journal backups
+         *
+         * @since 27.01
+         */
+        public GUIDResolver(int cPartitions, boolean fJournalBackups)
+            {
+            m_cPartitions      = cPartitions;
+            f_fJournalBackups  = fJournalBackups;
+            f_mapStoreInfo     = new HashMap<>();
+            }
+
+        /**
+         * Return whether this resolver handles journal backups.
+         *
+         * @return true if the inventory includes journal backups
+         *
+         * @since 27.01
+         */
+        public boolean hasJournalBackups()
+            {
+            return f_fJournalBackups;
             }
 
         // ----- GUIDResolver methods ---------------------------------------
@@ -524,6 +587,52 @@ public class GUIDHelper
             f_mapStoreInfo.put(member, aInfo);
 
             m_mapResolved = null; // reset the resolved map
+            }
+
+        /**
+         * Return partitions whose only candidates are empty and for which no
+         * candidate matches the primary and ownership version recorded at the
+         * last stable distribution. A directory from a backup manager or an
+         * older member that omitted the store role cannot supply that evidence.
+         *
+         * @param parts   the partitions to check
+         * @param quorum  the last known ownership, or null if unavailable
+         *
+         * @return the partitions without evidence of a recoverable empty store
+         *
+         * @since 27.01
+         */
+        public PartitionSet getUnconfirmedEmptyPartitions(PartitionSet parts, QuorumInfo quorum)
+            {
+            PartitionSet unconfirmed = new PartitionSet(parts.getPartitionCount());
+            for (PersistentStoreInfo store : getNewestStoreInfos(parts))
+                {
+                if (store.isEmpty())
+                    {
+                    unconfirmed.add(getPartition(store.getId()));
+                    }
+                }
+
+            if (!unconfirmed.isEmpty() && quorum != null && quorum.getOwners() != null && quorum.getVersions() != null)
+                {
+                int[] owners   = quorum.getOwners();
+                int[] versions = quorum.getVersions();
+                for (PersistentStoreInfo[] stores : f_mapStoreInfo.values())
+                    {
+                    for (PersistentStoreInfo store : stores)
+                        {
+                        String id   = store.getId();
+                        int    part = getPartition(id);
+                        if (store.isEmptyPrimary() && part < owners.length && part < versions.length
+                                && part < parts.getPartitionCount() && owners[part] != 0 && versions[part] > 0
+                                && owners[part] == getMemberId(id) && versions[part] == getVersion(id))
+                            {
+                            unconfirmed.remove(part);
+                            }
+                        }
+                    }
+                }
+            return unconfirmed;
             }
 
         /**
@@ -692,8 +801,28 @@ public class GUIDHelper
             Map<Member, PartitionSet> mapOwnershipRecover = new HashMap<>();
 
             Collection<PersistentStoreInfo> colStoreInfo = new ImmutableMultiList(f_mapStoreInfo.values());
+            // A journal GUID identifies the partition generation, not the physical
+            // copy on a particular member. Never use an empty copy of a GUID for
+            // which data exists, or schedule that GUID for deletion.
+            Set<String> setPopulated = Collections.emptySet();
+            if (hasJournalBackups())
+                {
+                setPopulated = new HashSet<>();
+                for (PersistentStoreInfo info : colStoreInfo)
+                    {
+                    if (!info.isEmpty())
+                        {
+                        setPopulated.add(info.getId());
+                        }
+                    }
+                }
+
             for (PersistentStoreInfo info : colStoreInfo)
                 {
+                if (info.isEmpty() && setPopulated.contains(info.getId()))
+                    {
+                    continue;
+                    }
                 String  sGUID      = info.getId();
                 int     iPartition = getPartition(sGUID);
                 if (iPartition >= cPartitions)
@@ -747,7 +876,8 @@ public class GUIDHelper
                     // and version is insufficient: local journal managers can
                     // contain distinct GUIDs, including an empty store created
                     // before the partition's first mutation.
-                    if (!setPrevGUIDs.contains(storeInfo.getId()) &&
+                    if (!(storeInfo.isEmpty() && setPopulated.contains(storeInfo.getId())) &&
+                        !setPrevGUIDs.contains(storeInfo.getId()) &&
                         infoNewest != null &&
                         equals(storeInfo.getId(), infoNewest.getId()))
                         {
@@ -821,6 +951,9 @@ public class GUIDHelper
          * The partition-count.
          */
         protected int m_cPartitions;
+
+        /** Whether the inventory includes journal backups. */
+        private final boolean f_fJournalBackups;
 
         /**
          * The resolved list of the newest stores, indexed by partition-id.

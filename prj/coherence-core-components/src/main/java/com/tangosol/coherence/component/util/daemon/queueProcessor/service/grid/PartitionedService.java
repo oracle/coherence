@@ -79,6 +79,7 @@ import com.tangosol.persistence.AbstractPersistenceManager;
 import com.tangosol.persistence.AbstractSnapshotArchiver;
 import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.persistence.GUIDHelper;
+import com.tangosol.persistence.journal.JournalPersistenceManager;
 import com.tangosol.persistence.PersistenceManagerMBean;
 import com.tangosol.persistence.SafePersistenceWrappers;
 import com.tangosol.persistence.Snapshot;
@@ -5685,8 +5686,14 @@ public abstract class PartitionedService
                 PartitionSet          partsGlobal  = com.tangosol.persistence.CachePersistenceHelper.getGlobalPartitions(this);
                 PersistentStoreInfo[] aStoreInfo   = ctrl.listRecoveryStores(mgr);
                 
-                // if backups are persisted, add those, but only if there is no primary persisted
-                PersistentStoreInfo[] aBackupStoreInfoAll = backupMgr != null ? ctrl.listRecoveryStores(backupMgr) : null;
+                PersistentStoreInfo[] aBackupStoreInfoAll = backupMgr == null ? null : ctrl.listRecoveryStores(backupMgr);
+                if (sSnapshot == null && aBackupStoreInfoAll != null &&
+                        SafePersistenceWrappers.unwrap(backupMgr) instanceof JournalPersistenceManager)
+                    {
+                    aStoreInfo = GUIDHelper.getJournalRecoveryPrimaries(aStoreInfo, aBackupStoreInfoAll);
+                    }
+
+                // Add backups only for partitions without a usable primary.
                 PersistentStoreInfo[] aBackupStoreInfo    = null;
                 
                 if (aBackupStoreInfoAll != null)
@@ -6966,6 +6973,10 @@ public abstract class PartitionedService
                 {
                 Arrays.sort(aBackupStores, PersistentStoreInfo::compareTo);
                 aPrimaryStores = ctrl.listRecoveryStores(mgrRecover);
+                if (!fSnapshot && SafePersistenceWrappers.unwrap(backupMgr) instanceof JournalPersistenceManager)
+                    {
+                    aPrimaryStores = GUIDHelper.getJournalRecoveryPrimaries(aPrimaryStores, aBackupStores);
+                    }
                 Arrays.sort(aPrimaryStores, PersistentStoreInfo::compareTo);
                 }
             
@@ -18777,7 +18788,12 @@ public abstract class PartitionedService
             com.tangosol.persistence.GUIDHelper.GUIDResolver resolver = __m_PersistentIdResolver;
             if (resolver == null)
                 {
-                resolver = new com.tangosol.persistence.GUIDHelper.GUIDResolver(((PartitionedService) getService()).getPartitionCount());
+                PartitionedService service = (PartitionedService) getService();
+                PersistenceManager backupMgr = getSnapshotToRecover() == null && service.isActivePersistence()
+                        ? service.getPersistenceControl().getBackupManager() : null;
+                boolean fJournalBackups = backupMgr != null &&
+                        SafePersistenceWrappers.unwrap(backupMgr) instanceof JournalPersistenceManager;
+                resolver = new com.tangosol.persistence.GUIDHelper.GUIDResolver(service.getPartitionCount(), fJournalBackups);
                 setPersistentIdResolver(resolver);
                 }
             
