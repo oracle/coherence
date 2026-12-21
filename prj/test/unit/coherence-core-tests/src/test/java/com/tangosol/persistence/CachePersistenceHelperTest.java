@@ -8,6 +8,7 @@ package com.tangosol.persistence;
 
 import com.oracle.coherence.common.base.Collector;
 import com.oracle.coherence.persistence.OfflinePersistenceInfo;
+import com.oracle.coherence.persistence.PersistenceEnvironment;
 import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistenceManager;
 import com.oracle.coherence.persistence.PersistentStore;
@@ -321,6 +322,90 @@ public class CachePersistenceHelperTest
                 () -> CachePersistenceHelper.getSnapshotRecoveryStatus(env, ""));
         assertThrows(IllegalArgumentException.class,
                 () -> CachePersistenceHelper.getSnapshotRecoveryStatus(env, null));
+        }
+
+    @Test
+    public void testRecordRecoveryStatusReportsFailedWrite()
+            throws IOException
+        {
+        File fileActive   = FileHelper.createTempDir();
+        File fileTrash    = FileHelper.createTempDir();
+        File fileSnapshot = new File(m_file, "snapshot-not-a-directory");
+        assertTrue(fileSnapshot.createNewFile());
+        try
+            {
+            BerkeleyDBEnvironment env = new BerkeleyDBEnvironment(fileActive, fileSnapshot, fileTrash);
+            try
+                {
+                CachePersistenceHelper.recordRecoveryStatus(env, "snap", true, null);
+                fail("expected the failed recovery status write to be reported");
+                }
+            catch (PersistenceException e)
+                {
+                assertTrue(e.getCause() instanceof IOException);
+                }
+            }
+        finally
+            {
+            deleteDir(fileActive);
+            deleteDir(fileTrash);
+            fileSnapshot.delete();
+            }
+        }
+
+    @Test
+    public void testRecordRecoveryStatusKeepsPreviousStatusWhenStoreFails()
+            throws Exception
+        {
+        File fileActive   = FileHelper.createTempDir();
+        File fileTrash    = FileHelper.createTempDir();
+        File fileSnapshot = FileHelper.ensureDir(new File(m_file, "snapshots"));
+        File dirSnap      = FileHelper.ensureDir(new File(fileSnapshot, "snap"));
+        try
+            {
+            BerkeleyDBEnvironment env = new BerkeleyDBEnvironment(fileActive, fileSnapshot, fileTrash);
+            CachePersistenceHelper.recordRecoveryStatus(env, "snap", true, null);
+            assertEquals(CachePersistenceHelper.RECOVERY_STATUS_SUCCESS,
+                    CachePersistenceHelper.getSnapshotRecoveryStatus(env, "snap"));
+
+            Properties propFail = new Properties()
+                {
+                @Override
+                public void store(OutputStream out, String sComments)
+                        throws IOException
+                    {
+                    out.write(1);
+                    throw new IOException("disk full");
+                    }
+
+                private static final long serialVersionUID = 1L;
+                };
+
+            try
+                {
+                CachePersistenceHelper.writeRecoveryProperties(dirSnap, propFail);
+                fail("expected IOException");
+                }
+            catch (IOException e)
+                {
+                assertTrue(e.getMessage().contains("disk full"));
+                }
+
+            assertEquals(CachePersistenceHelper.RECOVERY_STATUS_SUCCESS,
+                    CachePersistenceHelper.getSnapshotRecoveryStatus(env, "snap"));
+            assertArrayEquals(new String[] {CachePersistenceHelper.RECOVERY_META_FILENAME}, dirSnap.list());
+            }
+        finally
+            {
+            deleteDir(fileActive);
+            deleteDir(fileTrash);
+            }
+        }
+
+    @Test
+    public void testRecordRecoveryStatusIgnoresNonBerkeleyEnvironment()
+        {
+        CachePersistenceHelper.recordRecoveryStatus(mock(PersistenceEnvironment.class), "snap", true, null);
         }
 
     @Test

@@ -70,10 +70,8 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -2013,32 +2011,53 @@ public class CachePersistenceHelper
         Properties props = new Properties();
         props.setProperty(RECOVERY_META_VERSION, "0");
         props.setProperty(RECOVERY_META_STATUS_PROPERTY,
-                          bRecoverySuccess 
-                          ? RECOVERY_STATUS_SUCCESS 
+                          bRecoverySuccess
+                          ? RECOVERY_STATUS_SUCCESS
                           : String.format("%s: %s", RECOVERY_STATUS_FAILURE, sReason));
-        Writer writer = null;
         try
             {
-            File propsFile = dirSnapshots.toPath().resolve(sSnapshot).resolve(RECOVERY_META_FILENAME).toFile();
-            writer = new FileWriter(propsFile);
-            props.store(writer, RECOVERY_META_HEADER);
+            writeRecoveryProperties(new File(dirSnapshots, sSnapshot), props);
             }
         catch (IOException e)
             {
-            Logger.fine(String.format("Cannot write properties file %s for snapshot '%s'", RECOVERY_META_FILENAME, sSnapshot));
+            throw ensurePersistenceException(e, "Cannot write " + RECOVERY_META_FILENAME
+                    + " for snapshot '" + sSnapshot + "'");
+            }
+        }
+
+    /**
+     * Replace the recovery status file without truncating a previous status
+     * when the new contents cannot be stored.
+     *
+     * @param dirSnapshot  the snapshot directory
+     * @param props        the status properties to store
+     *
+     * @throws IOException on error writing or replacing the status file
+     */
+    static void writeRecoveryProperties(File dirSnapshot, Properties props)
+            throws IOException
+        {
+        File fileMeta = new File(dirSnapshot, RECOVERY_META_FILENAME);
+        File fileTemp = File.createTempFile(RECOVERY_META_FILENAME, ".tmp", dirSnapshot);
+        try
+            {
+            try (FileOutputStream out = new FileOutputStream(fileTemp))
+                {
+                props.store(out, RECOVERY_META_HEADER);
+                }
+            try
+                {
+                Files.move(fileTemp.toPath(), fileMeta.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                }
+            catch (AtomicMoveNotSupportedException e)
+                {
+                Files.move(fileTemp.toPath(), fileMeta.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
             }
         finally
             {
-            if (writer != null)
-                {
-                try
-                    {
-                    writer.close();
-                    }
-                catch (IOException ignored)
-                    {
-                    }
-                }
+            fileTemp.delete();
             }
         }
 

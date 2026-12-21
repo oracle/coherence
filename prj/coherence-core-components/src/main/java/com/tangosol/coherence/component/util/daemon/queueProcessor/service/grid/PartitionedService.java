@@ -30414,14 +30414,14 @@ public abstract class PartitionedService
                     sMessage = "Successfully recovered snapshot \"" + sSnapshot + '"';
                     sUserData = "";
                     _trace(sMessage, 3);
-                    CachePersistenceHelper.recordRecoveryStatus(env, sSnapshot, true, null);
+                    recordRecoveryStatus(env, sSnapshot, true, null);
                     }
                 else
                     {
                     sMessage  = "Failed to recover snapshot \"" + sSnapshot + '"';
                     sUserData = "failed partitions " + partsFailed;
                     _trace(sMessage + " because of " + sUserData, 2);
-                    CachePersistenceHelper.recordRecoveryStatus(env, sSnapshot, false, sUserData);
+                    recordRecoveryStatus(env, sSnapshot, false, sUserData);
                     }
                 
                 // resume the service if it was previously suspended
@@ -30435,6 +30435,22 @@ public abstract class PartitionedService
                 
                 reset();
                 sendMemberRecovered();
+                }
+
+            /**
+             * Record snapshot recovery status without stopping recovery completion.
+             */
+            private void recordRecoveryStatus(PersistenceEnvironment env, String sSnapshot,
+                    boolean fSuccess, String sReason)
+                {
+                try
+                    {
+                    CachePersistenceHelper.recordRecoveryStatus(env, sSnapshot, fSuccess, sReason);
+                    }
+                catch (RuntimeException e)
+                    {
+                    _trace("Failed to record recovery status for snapshot \"" + sSnapshot + "\": " + e, 2);
+                    }
                 }
             
             /**
