@@ -4293,7 +4293,7 @@ public abstract class AbstractSocketBus
         /**
          * Our peer's identity.  Note this must not be changed once set to a non-zero value.
          */
-        protected long m_lIdentityPeer;
+        protected volatile long m_lIdentityPeer;
 
         /**
          * Atomically published current physical transport.
@@ -4753,6 +4753,21 @@ public abstract class AbstractSocketBus
             }
 
         /**
+         * Leave the losing socket open until the peer switches to our socket.
+         */
+        private int abandonSimultaneousConnect(EndPoint peer)
+            {
+            getLogger().log(makeRecord(Level.FINER,
+                    "{0} wins simultaneous connect with {1}, abandoning {2}",
+                    getLocalEndPoint(), peer, getChannel().socket()));
+
+            m_phase = HandshakePhase.ABANDON;
+            m_headerIn.clear().limit(2); // some read space > accept size
+            m_headerOut.clear().flip();  // no accept byte
+            return OP_READ;
+            }
+
+        /**
          * Evaluate the introduction.
          *
          * @return the new interest set
@@ -4919,6 +4934,17 @@ public abstract class AbstractSocketBus
                             m_lTransportGeneration = epoch.f_lId;
                             break;
                             }
+
+                        // A reply to our winning initial dial proves the peer learned our ID.
+                        // Its delayed simultaneous dial is not a half-open retry.
+                        Connection.TransportEpoch epoch = connOld.getTransportEpoch();
+                        if (epoch != null && epoch.f_fOutbound && epoch.f_lId == 1L &&
+                            (epoch.m_phase == TransportPhase.HANDSHAKING || epoch.m_phase == TransportPhase.READY) &&
+                            comparePeerSeniority(peer, uuidPeer) < 0)
+                            {
+                            return abandonSimultaneousConnect(peer);
+                            }
+
                         // else; we lost the connection when we were half connected, i.e. we had learned our peer's ID,
                         // but it had not learned ours. Since it didn't know ours it could only do a CONNECT_NEW, but
                         // since we'd managed to learn its ID, we do have sufficient info to migrate.
@@ -5186,20 +5212,7 @@ public abstract class AbstractSocketBus
                                     final EndPoint self = getLocalEndPoint();
                                     if (comparePeerSeniority(peer, uuidPeer) < 0)
                                         {
-                                        // this bus wins; don't accept the
-                                        // peer's connection, our initiated
-                                        // connection will eventually get
-                                        // accepted by them, and cause them
-                                        // to close this losing channel.
-
-                                        getLogger().log(makeRecord(Level.FINER,
-                                                "{0} wins simultaneous connect with {1}, abandoning {2}",
-                                                self, peer, getChannel().socket()));
-
-                                        m_phase = HandshakePhase.ABANDON;
-                                        m_headerIn.clear().limit(2); // some read space > accept size
-                                        m_headerOut.clear().flip(); // no accept byte
-                                        return OP_READ;
+                                        return abandonSimultaneousConnect(peer);
                                         }
                                     else
                                         {
