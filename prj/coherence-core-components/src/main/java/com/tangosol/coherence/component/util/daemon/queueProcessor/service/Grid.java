@@ -26,6 +26,7 @@ import com.tangosol.coherence.component.net.memberSet.actualMemberSet.serviceMem
 import com.tangosol.coherence.component.net.message.DiscoveryMessage;
 import com.tangosol.coherence.component.net.message.RequestMessage;
 import com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheRequest;
+import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.partialRequest.FilterRequest;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.ClusterService;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.io.SerializationRole;
@@ -67,6 +68,7 @@ import com.tangosol.internal.tracing.TracingHelper;
 import com.tangosol.internal.util.MessagePublisher;
 import com.tangosol.internal.util.NullMessagePublisher;
 import com.tangosol.internal.util.VersionHelper;
+import com.tangosol.io.ReadBuffer.BufferInput;
 import com.tangosol.io.SizeEstimatingBufferOutput;
 import com.tangosol.io.WrapperBufferInput;
 import com.tangosol.io.WrapperBufferOutput;
@@ -119,6 +121,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntPredicate;
@@ -243,6 +246,19 @@ public abstract class Grid
     protected static final String PROP_SENIOR_METADATA_PROOF_REQUIRED =
             "coherence.security.peer.senior-metadata-proof.required";
 
+    /**
+     * System property controlling the minimum encoded message size eligible
+     * for worker-side deserialization.
+     */
+    protected static final String PROP_DESERIALIZATION_THRESHOLD =
+            "coherence.service.deserialization.threshold";
+
+    /**
+     * Default minimum encoded request size for worker-side deserialization.
+     * Set the property to zero to keep all requests on the original path.
+     */
+    protected static final String DEFAULT_DESERIALIZATION_THRESHOLD = "8K";
+
     /** Maximum time a pre-join compatibility placeholder may defer required proof. */
     protected static final long SENIOR_METADATA_CAPABILITY_PENDING_MILLIS = 30_000L;
 
@@ -336,6 +352,25 @@ public abstract class Grid
      * to throttle the MemberWelcome protocol.
      */
     private transient com.tangosol.coherence.component.net.MemberSet __m_DepartingMembers;
+
+    /**
+     * Property DeserializationThreshold
+     *
+     * The minimum encoded message size eligible for worker-side
+     * deserialization, or zero to disable the optimization.
+     */
+    private int __m_DeserializationThreshold;
+
+    /**
+     * Worker-side deserialization tasks that may still own incoming buffers.
+     */
+    private final Set<DeserializeMessageTask> m_setPendingDeserializationTasks = ConcurrentHashMap.newKeySet();
+
+    /** Guard registration and fallback publication against the final drain. */
+    private volatile boolean m_fDeserializationClosed;
+
+    /** Receive preprocessing may run concurrently on multiple workers. */
+    private final AtomicLong m_cReceived = new AtomicLong();
     
     /**
      * Property InWait
@@ -1064,60 +1099,211 @@ public abstract class Grid
         listActions.add(continuation);
         }
     
-    public boolean deserializeMessage(com.tangosol.coherence.component.net.Message msg)
+    /**
+     * Consume an incoming message. True means the caller should dispatch it
+     * now. False means either rejection or transfer to a decode worker.
+     */
+    public boolean deserializeMessage(Message msg)
         {
-        // import com.tangosol.io.ReadBuffer$BufferInput as com.tangosol.io.ReadBuffer.BufferInput;
-        // import com.tangosol.io.WrapperBufferInput$VersionAwareBufferInput as com.tangosol.io.WrapperBufferInput.VersionAwareBufferInput;
-        
-        if (!validateMessage(msg))
-            {
-            return false;
-            }
-        
+        DeserializeMessageTask task = null;
         try
             {
-            // construct a stream to read the message contents
-            com.tangosol.io.ReadBuffer.BufferInput input = msg.getReadBuffer().getBufferInput();
-        
-            // skip the service id & message type (needed for the "bus" transport)
+            if (!validateMessage(msg))
+                {
+                return false;
+                }
+
+            BufferInput input = msg.getReadBuffer().getBufferInput();
             input.readShort(); // service id
             input.readShort(); // message type
-        
+
             boolean fWrapped = isProtocolFiltered();
             if (fWrapped)
                 {
                 input = wrapStream(input, msg);
                 }
-            if (!(input instanceof com.tangosol.io.WrapperBufferInput.VersionAwareBufferInput))
+            if (!(input instanceof WrapperBufferInput.VersionAwareBufferInput))
                 {
-                input = new com.tangosol.io.WrapperBufferInput.VersionAwareBufferInput(input, getContextClassLoader(), msg);
+                input = new WrapperBufferInput.VersionAwareBufferInput(input, getContextClassLoader(), msg);
                 }
-        
-            // read the message contents
+
             try (SerializationRole.Scope ignored = SerializationRole.setAndClose(SerializationRole.CLUSTER))
                 {
                 msg.readInternal(input);
-                msg.read(input);
-                readRequestExtensions(msg, input);
-                readSeniorMetadataExtensions(msg, input);
+                if (!fWrapped && shouldOffloadDeserialization(msg))
+                    {
+                    FilterRequest request = (FilterRequest) msg;
+                    request.readHeader(input);
+
+                    // A smaller follower may already be on the wire. Decode
+                    // every ordered request on its original receive path.
+                    if (!request.isAsyncOperation())
+                        {
+                        task = new DeserializeMessageTask(this, request, input);
+                        }
+                    else
+                        {
+                        request.readBody(input);
+                        }
+                    }
+                else
+                    {
+                    msg.read(input);
+                    }
+
+                if (task == null)
+                    {
+                    readRequestExtensions(msg, input);
+                    readSeniorMetadataExtensions(msg, input);
+                    }
                 }
-        
+
             if (fWrapped)
                 {
                 input.close();
                 }
-        
-            return true;
             }
         catch (Throwable e)
             {
+            task = null;
             return onMessageReadException(e, msg);
             }
         finally
             {
-            msg.setDeserializationRequired(false);
-            msg.releaseIncoming();
+            if (task == null)
+                {
+                releaseIncomingMessage(msg);
+                }
             }
+
+        if (task != null)
+            {
+            offloadDeserialization(task);
+            return false;
+            }
+        return true;
+        }
+
+    /**
+     * Only bus events have a retained input. Do not assemble packet buffers
+     * again just to measure their length. Match exact audited types so new
+     * request subclasses cannot silently opt in.
+     */
+    protected boolean shouldOffloadDeserialization(Message msg)
+        {
+        int cbThreshold = getDeserializationThreshold();
+        if (cbThreshold <= 0 || !(msg instanceof FilterRequest) ||
+                !msg.isDeserializationRequired() || msg.getBufferController() == null)
+            {
+            return false;
+            }
+
+        Class<?> type = msg.getClass();
+        return (type == PartitionedCache.QueryRequest.class ||
+                type == PartitionedCache.PartitionedQueryRequest.class ||
+                type == PartitionedCache.InvokeFilterRequest.class ||
+                type == PartitionedCache.AggregateFilterRequest.class)
+                && msg.getReadBuffer().length() >= cbThreshold
+                && getDaemonPool().isStarted();
+        }
+
+    /**
+     * Finish reading the retained input on a worker. Revalidate after the
+     * queue wait and re-establish the thread-local serialization role.
+     */
+    protected boolean deserializeFilterBody(FilterRequest request, BufferInput input)
+        {
+        try
+            {
+            if (!validateMessage(request))
+                {
+                return false;
+                }
+
+            try (SerializationRole.Scope ignored = SerializationRole.setAndClose(SerializationRole.CLUSTER))
+                {
+                request.readBody(input);
+                readRequestExtensions(request, input);
+                readSeniorMetadataExtensions(request, input);
+                }
+            return true;
+            }
+        catch (Throwable e)
+            {
+            return onMessageReadException(e, request);
+            }
+        }
+
+    /**
+     * Registration can race shutdown when a bus collector reads the prefix.
+     * Never hold the registration lock during submission or user code.
+     */
+    protected void offloadDeserialization(DeserializeMessageTask task)
+        {
+        synchronized (m_setPendingDeserializationTasks)
+            {
+            if (!m_fDeserializationClosed)
+                {
+                m_setPendingDeserializationTasks.add(task);
+                }
+            }
+
+        if (m_fDeserializationClosed)
+            {
+            task.runCanceled(false);
+            return;
+            }
+
+        try
+            {
+            getDaemonPool().add(task);
+            }
+        catch (RuntimeException | Error e)
+            {
+            task.runCanceled(false);
+            throw e;
+            }
+        }
+
+    protected void cancelPendingDeserializationTasks()
+        {
+        synchronized (m_setPendingDeserializationTasks)
+            {
+            m_fDeserializationClosed = true;
+            }
+
+        for (DeserializeMessageTask task : m_setPendingDeserializationTasks)
+            {
+            task.runCanceled(false);
+            }
+        }
+
+    /**
+     * Preprocessing is protected by the partitioned service's preprocessing
+     * gate. If it declines, serialize queue admission with the final drain
+     * and explicitly signal the consumer, even for a partial batch on VDP.
+     */
+    protected void enqueueDeserializedMessage(Message msg)
+        {
+        Grid.ReceiveQueue queue = (Grid.ReceiveQueue) getQueue();
+        if (queue.isPreprocessingEnabled() && msg.preprocess())
+            {
+            return;
+            }
+
+        synchronized (m_setPendingDeserializationTasks)
+            {
+            if (!m_fDeserializationClosed)
+                {
+                queue.addDecoded(msg);
+                }
+            }
+        }
+
+    protected void releaseIncomingMessage(Message msg)
+        {
+        msg.setDeserializationRequired(false);
+        msg.releaseIncoming();
         }
     
     public void dispatchMemberEvent(com.tangosol.coherence.component.net.Member member, int nEvent)
@@ -1618,6 +1804,18 @@ public abstract class Grid
     public com.tangosol.coherence.component.net.MemberSet getDepartingMembers()
         {
         return __m_DepartingMembers;
+        }
+
+    // Accessor for the property "DeserializationThreshold"
+    /**
+     * Return the minimum encoded message size eligible for worker-side
+     * deserialization.
+     *
+     * @return the threshold in bytes, or zero if offloading is disabled
+     */
+    protected int getDeserializationThreshold()
+        {
+        return __m_DeserializationThreshold;
         }
     
     // Declared at the super level
@@ -3237,6 +3435,8 @@ public abstract class Grid
         // import Component.Net.MessageHandler;
         // import Component.Util.Queue as com.tangosol.coherence.component.util.Queue;
         
+        cancelPendingDeserializationTasks();
+
         super.onExit();
         
         MessageHandler handler = getMessageHandler();
@@ -3257,7 +3457,7 @@ public abstract class Grid
         
             if (msg.isDeserializationRequired())
                 {
-                msg.releaseIncoming();
+                releaseIncomingMessage(msg);
                 }
             }
         }
@@ -3285,6 +3485,10 @@ public abstract class Grid
         // import java.util.Map$Entry as java.util.Map.Entry;
         
         super.onInit();
+
+        setDeserializationThreshold((int) Math.min(Integer.MAX_VALUE,
+                Config.getMemorySize(PROP_DESERIALIZATION_THRESHOLD,
+                        DEFAULT_DESERIALIZATION_THRESHOLD).getByteCount()));
         
         setCompletedRequestSUIDs(new ConcurrentHashMap(/*initialCapacity*/  16,
                                                        /*loadFactor*/       0.75f,
@@ -3386,7 +3590,7 @@ public abstract class Grid
                     MemberSet.readBarrier(memberFrom.getId());
                     }
         
-                setStatsReceived(getStatsReceived() + 1L);
+                m_cReceived.incrementAndGet();
         
                 boolean fTracing = msg instanceof RequestMessage && TracingHelper.isEnabled();
                 Span    span     = null;
@@ -6370,6 +6574,18 @@ public abstract class Grid
         {
         __m_DepartingMembers = setMembers;
         }
+
+    // Accessor for the property "DeserializationThreshold"
+    /**
+     * Set the minimum encoded message size eligible for worker-side
+     * deserialization.
+     *
+     * @param cbThreshold  the threshold in bytes, or zero to disable
+     */
+    protected void setDeserializationThreshold(int cbThreshold)
+        {
+        __m_DeserializationThreshold = Math.max(0, cbThreshold);
+        }
     
     // Accessor for the property "InWait"
     /**
@@ -6682,9 +6898,16 @@ public abstract class Grid
      * Setter for property StatsReceived.<p>
     * Statistics: total number of received messages.
      */
+    @Override
     public void setStatsReceived(long cMsgs)
         {
-        super.setStatsReceived(cMsgs);
+        m_cReceived.set(cMsgs);
+        }
+
+    @Override
+    public long getStatsReceived()
+        {
+        return m_cReceived.get();
         }
     
     // Accessor for the property "StatsSent"
@@ -7240,6 +7463,118 @@ public abstract class Grid
             : streamWrap instanceof com.tangosol.io.WriteBuffer.BufferOutput
                 ? (com.tangosol.io.WriteBuffer.BufferOutput) streamWrap // filter returned BufferOutput
                 : new WrapperBufferOutput(new DataOutputStream(streamWrap)); // filter returned BufferOutput
+        }
+
+    /**
+     * An unassociated worker task that owns an incoming message until it is
+     * either deserialized or canceled before execution.
+     */
+    protected static class DeserializeMessageTask
+            implements Runnable, PriorityTask
+        {
+        /** Task is queued and owns the serialized incoming message. */
+        private static final int STATE_QUEUED = 0;
+
+        /** Task is running and its worker owns the serialized message. */
+        private static final int STATE_RUNNING = 1;
+
+        /** Task has completed and no longer owns incoming buffers. */
+        private static final int STATE_COMPLETED = 2;
+
+        /** Task was canceled before execution and released its buffers. */
+        private static final int STATE_CANCELED = 3;
+
+        /** The receiving service. */
+        private final Grid f_service;
+
+        /** The input is positioned just before the filter. */
+        private final FilterRequest f_request;
+        private final BufferInput   f_input;
+
+        /** Exclusive ownership of the retained input. */
+        private final AtomicInteger f_state = new AtomicInteger(STATE_QUEUED);
+
+        protected DeserializeMessageTask(Grid service, FilterRequest request, BufferInput input)
+            {
+            f_service = service;
+            f_request = request;
+            f_input   = input;
+            }
+
+        @Override
+        public int getSchedulingPriority()
+            {
+            return SCHEDULE_STANDARD;
+            }
+
+        @Override
+        public long getExecutionTimeoutMillis()
+            {
+            return TIMEOUT_DEFAULT;
+            }
+
+        @Override
+        public long getRequestTimeoutMillis()
+            {
+            return TIMEOUT_DEFAULT;
+            }
+
+        @Override
+        public void run()
+            {
+            if (!f_state.compareAndSet(STATE_QUEUED, STATE_RUNNING))
+                {
+                return;
+                }
+
+            try
+                {
+                boolean fDecoded;
+                try
+                    {
+                    // A stopped pool can run add() inline on the caller.
+                    fDecoded = !f_service.m_fDeserializationClosed
+                            && f_service.getDaemonPool().isStarted()
+                            && f_service.deserializeFilterBody(f_request, f_input);
+                    }
+                finally
+                    {
+                    f_service.releaseIncomingMessage(f_request);
+                    }
+
+                if (fDecoded && !f_service.m_fDeserializationClosed
+                        && f_service.getDaemonPool().isStarted()
+                        && f_state.compareAndSet(STATE_RUNNING, STATE_COMPLETED))
+                    {
+                    f_service.enqueueDeserializedMessage(f_request);
+                    }
+                }
+            finally
+                {
+                f_service.m_setPendingDeserializationTasks.remove(this);
+                }
+            }
+
+        @Override
+        public void runCanceled(boolean fAbandoned)
+            {
+            if (f_state.compareAndSet(STATE_QUEUED, STATE_CANCELED))
+                {
+                try
+                    {
+                    f_service.releaseIncomingMessage(f_request);
+                    }
+                finally
+                    {
+                    f_service.m_setPendingDeserializationTasks.remove(this);
+                    }
+                }
+            else
+                {
+                // Running workers alone release their input, even if abandoned.
+                f_state.compareAndSet(STATE_RUNNING, STATE_CANCELED);
+                }
+            }
         }
 
     // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid$Acknowledgement
@@ -16629,6 +16964,13 @@ public abstract class Grid
             // import Component.Net.Message;
             
             return (isPreprocessingEnabled() && ((Message) oElement).preprocess()) || super.add(oElement);
+            }
+
+        /** Preprocessing was already attempted by the decode worker. */
+        private void addDecoded(Message msg)
+            {
+            super.add(msg);
+            flush();
             }
         
         // Accessor for the property "PreprocessingEnabled"

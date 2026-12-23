@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1669,8 +1669,9 @@ public class MessageHandler
 
                         if (cWorkers <= 0 && (service.isAcceptingOthers() || service == getService()))
                             {
-                            // we deserialize on a transport thread if the service doesn't have a daemon pool,
-                            // to avoid deserialization on the service thread
+                            // A zero legacy count can also mean a default or min/max pool.
+                            // The shared decoder can hand off an unordered filter body
+                            // to the running pool without moving ordered traffic to another queue.
                             if (service.deserializeMessage(msg))
                                 {
                                 // COH-28112: execute request on a transport thread
