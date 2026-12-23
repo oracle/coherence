@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1050,6 +1050,10 @@ public class NamedCacheProxy
          * up resources held by this proxy, such as listeners and locks.
          */
         private NamedCacheProxy __m_Proxy;
+
+        /** Listener and lock registrations owned by the closing channel. */
+        private MapListenerProxy __m_Listener;
+        private Map<?, ?>        __m_LockMap;
         
         // Default constructor
         public CleanupTask()
@@ -1144,29 +1148,16 @@ public class NamedCacheProxy
         // From interface: java.lang.Runnable
         public void run()
             {
-            // import Component.Net.Extend.Proxy.MapListenerProxy;
-            // import com.tangosol.net.messaging.Channel;
-            // import com.tangosol.net.NamedCache;
-            // import java.util.Iterator;
-            // import java.util.Map;
-            
-            NamedCacheProxy  proxy         = (NamedCacheProxy) getProxy();
-            NamedCache       cache         = proxy.getNamedCache();
-            Channel          channel       = proxy.getChannel();
-            MapListenerProxy proxyListener = (MapListenerProxy) channel.getAttribute(NamedCacheProxy.ATTR_LISTENER);
-            
-            Map mapLock = (Map) channel.getAttribute(NamedCacheProxy.ATTR_LOCK_MAP);
-            
-            
+            NamedCacheProxy proxy = getProxy();
+            NamedCache      cache = proxy.getNamedCache();
+
             try
                 {
-                 // release all listeners
-                proxyListener.removeListener(proxy);
-            
-                // release all locks
-                for (Iterator iter = mapLock.keySet().iterator(); iter.hasNext(); )
+                __m_Listener.removeListener(proxy);
+
+                for (Object oKey : __m_LockMap.keySet())
                     {
-                    cache.unlock(iter.next());
+                    cache.unlock(oKey);
                     }
                 }
             catch (RuntimeException e)
@@ -1182,9 +1173,13 @@ public class NamedCacheProxy
         * Proxy instance for which this cleanup task runs, in order to clean up
         * resources held by this proxy, such as listeners and locks.
          */
-        public void setProxy(NamedCacheProxy pool)
+        public void setProxy(NamedCacheProxy proxy)
             {
-            __m_Proxy = pool;
+            // capture the registrations before unregisterChannel clears the channel attributes
+            Channel channel = proxy.getChannel();
+            __m_Proxy    = proxy;
+            __m_Listener = (MapListenerProxy) channel.getAttribute(ATTR_LISTENER);
+            __m_LockMap  = (Map<?, ?>) channel.getAttribute(ATTR_LOCK_MAP);
             }
         }
 
