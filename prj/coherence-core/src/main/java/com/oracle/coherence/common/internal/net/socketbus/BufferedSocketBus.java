@@ -765,6 +765,15 @@ public abstract class BufferedSocketBus
                         {
                         removeFlushable(this);
                         }
+
+                    // A direct drain can leave no queued bytes to drive processWrites(). A later
+                    // writable callback may find the writer busy and drop write interest. Recheck
+                    // here on the READY owner, while the completed pass still holds the ticket.
+                    if (m_fBacklog && f_cbQueued.get() == 0 && isValid()
+                            && isCurrentTransportEpoch(epoch, TransportPhase.READY))
+                        {
+                        checkBacklogNormal();
+                        }
                     }
                 else if (!fFlushPending)
                     {
@@ -1814,6 +1823,18 @@ public abstract class BufferedSocketBus
             }
 
         /**
+         * Recheck a backlogged connection on the owning selection lane with the writer ticket held.
+         */
+        private void checkBacklogNormal()
+            {
+            if (getBacklogSignalBytes() < getBacklogSignalNormalThreshold())
+                {
+                m_fBacklog = false;
+                emitEvent(new SimpleEvent(Event.Type.BACKLOG_NORMAL, getPeer()));
+                }
+            }
+
+        /**
          * Return the outbound backlog that should drive sender-side backlog signaling.
          *
          * @return backlog bytes used for BACKLOG_EXCESSIVE/NORMAL emission
@@ -2334,18 +2355,11 @@ public abstract class BufferedSocketBus
                     }
 
                     // change backlog status if necessary
-                    long cbSignal          = getBacklogSignalBytes();
-                    long cbSignalExcessive = getBacklogSignalExcessiveThreshold();
-                    long cbSignalNormal    = getBacklogSignalNormalThreshold();
                     if (fBacklog)
                         {
-                        if (cbSignal < cbSignalNormal)
-                            {
-                            m_fBacklog = false;
-                            emitEvent(new SimpleEvent(Event.Type.BACKLOG_NORMAL, getPeer()));
-                            }
+                        checkBacklogNormal();
                         }
-                    else if (cbSignal > cbSignalExcessive)
+                    else if (getBacklogSignalBytes() > getBacklogSignalExcessiveThreshold())
                         {
                         m_fBacklog = true;
                         emitEvent(new SimpleEvent(Event.Type.BACKLOG_EXCESSIVE, getPeer()));
