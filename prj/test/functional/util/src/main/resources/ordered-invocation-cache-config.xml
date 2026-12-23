@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <caching-schemes>
+    <invocation-scheme>
+      <service-name>OrderedInvocation</service-name>
+      <thread-count>2</thread-count>
+      <autostart>true</autostart>
+    </invocation-scheme>
+  </caching-schemes>
+</cache-config>

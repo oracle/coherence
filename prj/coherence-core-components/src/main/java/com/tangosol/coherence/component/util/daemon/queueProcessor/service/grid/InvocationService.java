@@ -506,17 +506,26 @@ public class InvocationService
      */
     public void sendResponse(InvocationService.InvocationRequest msgRequest, InvocationService.InvocationResponse msgResponse)
         {
+        msgResponse.respondTo(msgRequest);
+        sendResponse(msgResponse);
+        }
+
+    /**
+     * Send an addressed response, preserving its destination if serialization fails.
+     */
+    private void sendResponse(InvocationService.InvocationResponse msgResponse)
+        {
         try
             {
-            msgResponse.respondTo(msgRequest);
             send(msgResponse);
             }
         catch (Exception e)
             {
-            msgResponse = (InvocationService.InvocationResponse) msgResponse.cloneMessage();
-            msgResponse.setException(e);
-            msgResponse.respondTo(msgRequest);
-            send(msgResponse);
+            InvocationService.InvocationResponse msgFailure = (InvocationService.InvocationResponse) msgResponse.cloneMessage();
+            msgFailure.setException(e);
+            msgFailure.setToMemberSet(msgResponse.getToMemberSet());
+            msgFailure.setToPollId(msgResponse.getToPollId());
+            send(msgFailure);
             }
         }
     
@@ -1268,7 +1277,7 @@ public class InvocationService
                             if (msg instanceof InvocationService.InvocationResponse)
                                 {
                                 waProcess.remove(lProcessId);
-                                service.sendResponse(this, (InvocationService.InvocationResponse) msg);
+                                service.sendResponse((InvocationService.InvocationResponse) msg);
                                 }
                             else
                                 {
@@ -1278,8 +1287,9 @@ public class InvocationService
                         }
                     else
                         {
-                        // defer sending ...
                         _assert(lProcessId > waProcess.getFirstIndex());
+                        // preserve this request's poll before a different request drains the window
+                        msgResponse.respondTo(this);
                         waProcess.set(lProcessId, msgResponse);
                         }
                     }
