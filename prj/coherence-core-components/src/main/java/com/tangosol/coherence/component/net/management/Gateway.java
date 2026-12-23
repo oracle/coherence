@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1481,7 +1481,7 @@ public class Gateway
         }
     
     /**
-     * Query for local MBean names matching the name pattern and oprional filter.
+     * Query for local MBean names matching the name pattern and optional filter.
      */
     public java.util.Set queryLocalNames(String sPattern, com.tangosol.util.Filter filter)
         {
@@ -1491,7 +1491,8 @@ public class Gateway
         try
             {
             ObjectName oname = sPattern == null ? null : getObjectName(sPattern);
-            return queryNames(oname, filter);
+            // Remote.queryNames routes local patterns back to this method.
+            return queryLocalNames(oname, filter);
             }
         catch (MalformedObjectNameException e)
             {
@@ -1500,8 +1501,7 @@ public class Gateway
         }
     
     /**
-     * Query for local MBean names matching the ObjectName pattern and oprional
-    * filter.
+     * Query for local MBean names matching the ObjectName pattern and optional filter.
      */
     public java.util.Set queryLocalNames(javax.management.ObjectName oname, com.tangosol.util.Filter filter)
         {
@@ -1512,6 +1512,11 @@ public class Gateway
         // import javax.management.MalformedObjectNameException;
         // import javax.management.ObjectName;
         
+        if (oname == null && filter == null)
+            {
+            return new HashSet(getLocalModels().keySet());
+            }
+
         Set setNames = new HashSet();
         
         for (Iterator iter = getLocalModels().keySet().iterator(); iter.hasNext();)
@@ -1519,14 +1524,13 @@ public class Gateway
             String sName = (String) iter.next();
             try
                 {
-                if (oname == null || oname.apply(getObjectName(sName)))
+                ObjectName candidate = getObjectName(sName);
+                if ((oname == null || oname.apply(candidate)) &&
+                        (filter == null || filter.evaluate(candidate)))
                     {
-                    if (filter == null || filter.evaluate(oname))
-                        {
-                        setNames.add(sName);
-                        }
+                    setNames.add(sName);
                     }
-                }        
+                }
             catch (MalformedObjectNameException e)
                 {
                 throw ensureRuntimeException(e, sName, null);

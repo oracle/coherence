@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import javax.management.MBeanAttributeInfo;
 import javax.management.MBeanInfo;
+import javax.management.MalformedObjectNameException;
+import javax.management.ObjectName;
 
 /**
  * The base component for the Coherence Management framework implementation.
@@ -590,15 +592,24 @@ public class Remote
      */
     protected boolean isLocalPattern(String sPattern)
         {
-        // import com.tangosol.net.management.Registry;
-        
-        // currently we only support PropertyListPattern (see ObjectName.isPropertyListPattern)
-        // e.g.: ...nodeId=<local-id>,*
-        
-        int cChars = sPattern == null ? 0 : sPattern.length();
-        
-        return cChars > 0 && sPattern.charAt(cChars - 1) == '*' &&
-                sPattern.contains(Registry.KEY_NODE_ID + getCluster().getLocalMember().getId() + ",");
+        // Only unqualified property-list patterns for this node can be
+        // resolved against the local models, which have no JMX domain.
+        if (sPattern == null || !sPattern.endsWith(",*") || !sPattern.contains(Registry.KEY_NODE_ID))
+            {
+            return false;
+            }
+
+        try
+            {
+            ObjectName name = getObjectName(sPattern);
+            return name.getDomain().isEmpty() && name.isPropertyListPattern()
+                    && String.valueOf(getCluster().getLocalMember().getId()).equals(name.getKeyProperty("nodeId"));
+            }
+        catch (MalformedObjectNameException e)
+            {
+            // Let the management server handle patterns we cannot resolve.
+            return false;
+            }
         }
     
     // Declared at the super level
@@ -693,7 +704,7 @@ public class Remote
     // Declared at the super level
     public java.util.Set queryNames(javax.management.ObjectName oname, com.tangosol.util.Filter filter)
         {
-        return queryNames(oname.getCanonicalName(), filter);
+        return queryNames(oname == null ? null : oname.getCanonicalName(), filter);
         }
     
     // Declared at the super level
