@@ -23,6 +23,7 @@ import com.tangosol.net.topic.TopicException;
 import java.util.Arrays;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
@@ -97,7 +98,11 @@ public class ReconnectRetryTest
         when(connector.getSubscriberGroupId()).thenReturn(SubscriberGroupId.withName("group"));
         PagedTopicDependencies deps = dependencies();
         when(connector.getTopicDependencies()).thenReturn(deps);
-        when(topic.getService().isSuspended()).thenReturn(true);
+        // construction can start a reconnect task that also calls these mocks
+        AtomicBoolean suspended = new AtomicBoolean(true);
+        when(topic.getService().isSuspended()).thenAnswer(invocation -> suspended.get());
+        doThrow(new IllegalStateException("disconnected"), new TopicException("unexpected retry"))
+                .when(connector).ensureConnected();
         NamedTopicSubscriber subscriber = new NamedTopicSubscriber(topic, connector, new Subscriber.Option[0])
             {
             @Override protected void registerMBean() {}
@@ -105,9 +110,7 @@ public class ReconnectRetryTest
             };
         try
             {
-            when(topic.getService().isSuspended()).thenReturn(false);
-            doThrow(new IllegalStateException("disconnected"), new TopicException("unexpected retry"))
-                .when(connector).ensureConnected();
+            suspended.set(false);
             interruptDuringReconnect(NamedTopicSubscriber.class, () ->
                     assertInterrupted(assertThrows(RuntimeException.class, subscriber::ensureConnected)));
             verify(connector).ensureConnected();
