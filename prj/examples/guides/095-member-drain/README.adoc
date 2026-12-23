@@ -21,7 +21,7 @@ leaves the member running and excluded from new final placement.
 
 == Prerequisites
 
-Use Java 21 or later and a Coherence build containing the local member drain API.
+Use Java 21 or later and Coherence 27.01 or later.
 The example uses one synchronous backup. It needs two eligible storage
 survivors in addition to the member being removed.
 
@@ -105,4 +105,104 @@ For the Java and REST recovery procedures, see
 SIGKILL and external termination deadlines can still kill a held JVM. For safe
 Operator scale-in, drain before initiating Pod deletion. This example demonstrates
 planned removal of one member. Shutting down an entire cluster requires a
-separate plan.
+separate procedure.
+
+[[aws-scale-in]]
+== Remove One Instance from an Amazon EC2 Auto Scaling Group
+
+Use link:https://github.com/oracle/coherence/blob/main/prj/examples/guides/095-member-drain/aws_scale_in.py[aws_scale_in.py]
+from a controller outside the target VM. The example drains one member
+*before* asking Amazon EC2 Auto Scaling to terminate that instance.
+It uses Management over REST, so it works without Kubernetes or a custom
+Java shutdown hook. You can skip the local three-terminal exercise.
+
+=== Prepare the Group and the Cluster
+
+* Use a test group of three healthy On-Demand instances with a minimum size
+  of two, one capacity unit per instance and no mixed instances policy.
+  For this exercise use one Availability Zone, or a group where you already
+  control zone rebalancing and have suspended `AZRebalance`. AWS can
+  link:https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_TerminateInstanceInAutoScalingGroup.html[terminate other instances to rebalance zones]
+  after a manual reduction.
+* Give one controller exclusive control of planned removals. Prevent competing
+  scaling policies, scheduled actions, instance refreshes, independent drain
+  commands and automatic JVM restarts during the operation. Configure health
+  checks so that losing readiness during a drain does not trigger replacement.
+  A termination lifecycle hook cannot veto a termination in progress.
+* Run one storage JVM per instance. Set `-Dcoherence.member` to that instance's
+  EC2 instance ID at startup and use its primary private IPv4 address for
+  Coherence unicast. Use one synchronous backup and ensure the survivors can
+  retain the required placement and load. Include the matching `coherence-json`
+  module and provide a private, writable HTTPS management endpoint for the
+  cluster. It must remain reachable during drain. Use Basic authentication
+  over TLS with a management account authorized to read members and start drains.
+* Configure the AWS SDK credential provider chain with a role that allows
+  `autoscaling:DescribeAutoScalingGroups` and `ec2:DescribeInstances`.
+  For execution, grant `autoscaling:TerminateInstanceInAutoScalingGroup`
+  only for the intended group. Use temporary credentials.
+
+=== Preview the Target
+
+Use Python 3.11 or later and Bash in this example directory. Replace the
+sample identifiers, management host and certificate paths. Supply
+`--cert client.pem --key client.key` as well if the endpoint requires
+mutual TLS. The script prompts for the management password.
+
+[source,bash]
+----
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install 'boto3>=1.35,<2'
+python -m unittest -v test_aws_scale_in
+target=(
+  --region us-east-1
+  --group-arn 'arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:12345678-1234-1234-1234-123456789012:autoScalingGroupName/orders'
+  --instance i-0123456789abcdef0
+  --cluster orders
+  --endpoint https://management.example.com:30000
+  --ca /secure/management/ca.pem
+  --user scale-controller
+  --timeout 300
+)
+python aws_scale_in.py "${target[@]}"
+----
+
+The tests simulate both services and need no credentials. The preview reads
+AWS and Coherence, matches the group ARN, instance ID, private IP address
+and member identity, and prints the target UID. Verify these values. The
+preview leaves the group size and partition ownership unchanged.
+
+=== Drain and Remove the Instance
+
+WARNING: The next command can terminate the selected EC2 instance and reduce
+the group's desired capacity by one. Run it only on the intended test group.
+
+[source,bash]
+----
+python aws_scale_in.py "${target[@]}" --execute
+----
+
+Save the output. The script prints a request UUID before admission and an
+operation path after admission. It checks the group membership, VM address,
+member identity, operation ID, attempt and current readiness again before
+calling `TerminateInstanceInAutoScalingGroup` with
+`ShouldDecrementDesiredCapacity=True`. A successful request prints an AWS
+activity ID. Wait for the activity to succeed, the instance to leave and
+the surviving services to recover before another reduction.
+
+=== Handle an Interrupted Scale-In
+
+If the drain blocks, times out or loses contact, the script exits without
+requesting termination. Exiting the script does not cancel the drain. Read
+the member's current drain status, verify the target UID and operation ID,
+and <<docs/core/08_safe_member_drain.adoc#recover-drain,resume or cancel>>
+the retained operation. If the admission response was lost, use the original
+request UUID, target UID and timeout to resolve the request. To repeat the
+exercise, wait for cancellation and normal placement to resume first.
+
+A failure *after* the script prints `Requesting removal` can leave the AWS
+outcome unknown. Check the scaling activity and group membership before
+retrying or changing the drain. The Coherence check and AWS request are
+separate operations. Keep exclusive control through recovery. For unattended
+operation, persist the request and operation IDs and reconcile both systems
+after a controller restart.

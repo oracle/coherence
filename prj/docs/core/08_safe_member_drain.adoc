@@ -15,6 +15,7 @@ based on who decides when the process can stop.
 * If Coherence manages the process lifetime, <<drain-on-shutdown,configure drain on shutdown>>.
 * If your application decides when to stop, <<local-drain,start a drain in Java>>.
 * If an external controller removes the member, <<rest-drain,use the management REST API>> or <<jmx-drain,use JMX>>.
+* For a managed deployment, see <<ec2-scale-in,Amazon EC2 Auto Scaling>> or <<operator-scale-in,Coherence Operator>>.
 
 The examples require Java 21 or later and a build containing the drain API
 marked `@since 27.01`. Check your distribution for support before deploying.
@@ -436,43 +437,89 @@ Unless you opt into `withDrainOnShutdown`, shutdown skips evacuation. Configure 
 start drain, observe a current successful result, and then terminate the target.
 An external force-kill before completion remains outside this workflow.
 
-== Plan Kubernetes Scale-In
+[[ec2-scale-in]]
+== Scale In an Amazon EC2 Auto Scaling Group
 
-Using this core API with Coherence Operator requires a controller integration;
-this enhancement does not by itself change the Operator's current scaling behavior.
-The integration should drain the chosen member *before* reducing the StatefulSet
-replica count or issuing a Pod deletion:
+Start the drain while the selected instance is still in service. For example,
+a controller can map the EC2 instance ID and private address to a Coherence
+member, start a drain over HTTPS and wait for `DRAINED`. Immediately before
+requesting termination, verify the group, instance, member UID, operation ID
+and current `readyToStop` value. Request removal of that specific instance
+with a corresponding decrease in desired capacity. A generic capacity
+reduction lets Amazon EC2 Auto Scaling choose a different instance.
 
-. Select the next Pod that the StatefulSet will remove and retain its Pod UID
-  and the Coherence member UID. Persist a request token before sending admission.
-. Read `GET /members/{member}/drain` through the selected management endpoint.
-  Start with the observed UID in `expectedTargetUid` and save the returned
-  operation ID. A successful admission response starts processing. Wait for evacuation.
-. Reconcile that operation until current status is `DRAINED` and `readyToStop`
-  is true for the same member and Pod incarnation. Keep the actual replica count
-  unchanged while blocked, timed out, or unreachable. Publish the blocker to the
-  Coherence resource status; resume or cancel explicitly.
-. Re-read the Pod and operation before applying the one-replica decrement.
-  Wait for that Pod to disappear and for surviving members to recover before
-  considering the next removal.
+A termination lifecycle hook can delay termination. Both `CONTINUE` and
+`ABANDON` allow termination to proceed. If a blocked drain must keep the
+instance alive, make the decision before Amazon EC2 Auto Scaling starts
+termination. See the
+link:https://docs.aws.amazon.com/autoscaling/ec2/userguide/adding-lifecycle-hooks.html[AWS lifecycle hook documentation]
+and the <<examples/guides/095-member-drain/README.adoc#aws-scale-in,EC2 scale-in example>>.
 
-The draining Pod becomes unready intentionally. An active-drain reconciliation
-must therefore continue independently of a generic “all Pods Ready” gate.
-Contact the selected Pod directly, or use an endpoint that includes unready
-members; a normal ready-only Service can stop routing to it during drain.
-Keep liveness distinct so the drain itself does not trigger a restart.
+[[operator-scale-in]]
+== Scale In with Coherence Operator
 
-A `preStop` hook is useful as a fallback for a Pod deletion already underway,
-but it cannot veto termination. Kubernetes counts the hook within the termination
-grace period and can force-kill the container when that period expires. A drain
-started only inside `preStop` therefore cannot promise to keep a timed-out target
-alive. For controller-initiated scale-in, retain the Pod outside that countdown
-until evacuation succeeds. See
-link:https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination-flow[Kubernetes Pod termination flow].
+With Coherence Operator 3.7.0 or later, enable `spec.scaling.drain` on each
+storage role before reducing its replica count. Use Coherence 27.01 or later
+on every cluster member. Install the matching custom resource definition
+and RBAC rules, including permission to manage Kubernetes Leases.
 
-Do not suspend the affected services before a normal member drain; suspension
-can prevent the transfers needed to complete it. Full-cluster shutdown and
-scaling below the required replica count need a separate shutdown policy.
-Do not silently fall back from a required drain to a StatusHA-only removal when
-the runtime does not support the protocol. Force deletion, node loss and external
-termination before completion remain independent failures.
+Configure writable Management over REST with HTTPS on each Pod. Allow the
+Operator to reach the management port directly on unready Pods. Use the Pod
+name as the Coherence member name and the Pod IP as its unicast address.
+Keep liveness independent of readiness. A draining member becomes unready
+while it continues to serve its replicas.
+
+The following fragment of a `Coherence` resource uses the Secrets and
+certificate name from the
+link:https://github.com/oracle/coherence-operator/tree/main/examples/097_safe_scale_in[Safe Scale-In example].
+Follow the example to create the Secrets and configure the server first.
+
+[source,yaml]
+----
+spec:
+  scaling:
+    policy: ParallelUpSafeDown
+    drain:
+      timeout: 5m
+      clientCertificateSecret: management-client
+      basicAuth:
+        username: {name: management-auth, key: username}
+        password: {name: management-auth, key: password}
+      tls:
+        caSecret: {name: management-ca, key: ca.pem}
+        serverName: management.example
+----
+
+Choose `Safe` or `ParallelUpSafeDown`. Wait for a healthy deployment, then
+change the replica count on the `Coherence` resource with `kubectl scale`
+or a Horizontal Pod Autoscaler. For the three-member example, run these
+commands in the example namespace.
+
+[source,bash]
+----
+kubectl scale coherence safe-storage --current-replicas=3 --replicas=2
+kubectl get coherence safe-storage -w \
+  -o 'custom-columns=DESIRED:.spec.replicas,OBSERVED:.status.observedReplicas,POD:.status.drain.pod,PHASE:.status.drain.phase,STATE:.status.drain.state'
+----
+
+The Operator drains the highest-ordinal Pod. It verifies `DRAINED` and
+`readyToStop` for the same operation, member, container and Pod before
+reducing the StatefulSet by one. It waits for Pod removal and survivor
+recovery before starting the next removal. A Lease serializes reductions
+across participating roles in the same namespace and cluster.
+
+When the observed count reaches two and the drain fields clear, stop the
+watch. With one backup, reducing these two storage members to one would
+leave no eligible backup owner. The Operator keeps both Pods running.
+Inspect the `ScaleInBlocked` condition and events with
+`kubectl describe coherence safe-storage`. Restore the previous desired count
+to withdraw a pending removal. If an autoscaler manages the count, adjust
+its minimum first. For a timeout, correct the blocker and follow the
+link:https://github.com/oracle/coherence-operator/blob/main/docs/scaling/010_overview.adoc#safe-scale-in[Operator recovery instructions].
+Let the Operator manage retries and cancellation.
+
+Direct StatefulSet changes, Pod deletion, eviction, rolling upgrades and
+node failures bypass this procedure. A `preStop` hook runs inside the
+termination grace period and cannot prevent a forced stop.
+Use a separate procedure for full-cluster shutdown. Suspending services
+during a normal drain can prevent the transfers it needs.
