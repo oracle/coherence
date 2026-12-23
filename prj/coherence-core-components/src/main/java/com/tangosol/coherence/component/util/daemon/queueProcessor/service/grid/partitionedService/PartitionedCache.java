@@ -15504,13 +15504,13 @@ public class PartitionedCache
                 + ", Aggregator=" + getAggregator() + ", Filter=" + getFilter();
             }
         
-        // Declared at the super level
-        public void read(com.tangosol.io.ReadBuffer.BufferInput input)
+        @Override
+        public void readBody(ReadBuffer.BufferInput input)
                 throws java.io.IOException
             {
             // import com.tangosol.util.Binary;
             
-            super.read(input);
+            super.readBody(input);
             
             if (getReadException() == null)
                 {
@@ -28501,14 +28501,14 @@ public class PartitionedCache
             return __m_ProcessorBinary;
             }
         
-        // Declared at the super level
-        public void read(com.tangosol.io.ReadBuffer.BufferInput input)
+        @Override
+        public void readBody(ReadBuffer.BufferInput input)
                 throws java.io.IOException
             {
             // import com.tangosol.net.internal.PartitionVersions;
             // import com.tangosol.util.Binary;
             
-            super.read(input);
+            super.readBody(input);
             
             if (getReadException() == null)
                 {
@@ -37645,11 +37645,11 @@ public class PartitionedCache
             return __m_KeysOnly;
             }
         
-        // Declared at the super level
-        public void read(com.tangosol.io.ReadBuffer.BufferInput input)
+        @Override
+        public void readBody(ReadBuffer.BufferInput input)
                 throws java.io.IOException
             {
-            super.read(input);
+            super.readBody(input);
 
             if (getReadException() == null)
                 {
@@ -37954,11 +37954,11 @@ public class PartitionedCache
             return msg;
             }
 
-        // Declared at the super level
-        public void read(com.tangosol.io.ReadBuffer.BufferInput input)
+        @Override
+        public void readBody(ReadBuffer.BufferInput input)
                 throws java.io.IOException
             {
-            super.read(input);
+            super.readBody(input);
 
             if (getReadException() == null)
                 {
