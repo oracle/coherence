@@ -453,7 +453,13 @@ A termination lifecycle hook can delay termination. Both `CONTINUE` and
 instance alive, make the decision before Amazon EC2 Auto Scaling starts
 termination. See the
 link:https://docs.aws.amazon.com/autoscaling/ec2/userguide/adding-lifecycle-hooks.html[AWS lifecycle hook documentation]
-and the <<examples/guides/095-member-drain/README.adoc#aws-scale-in,EC2 scale-in example>>.
+and the
+ifdef::env-github[]
+link:../../examples/guides/095-member-drain/README.adoc#aws-scale-in[EC2 scale-in example].
+endif::[]
+ifndef::env-github[]
+<<examples/guides/095-member-drain/README.adoc#aws-scale-in,EC2 scale-in example>>.
+endif::[]
 
 [[operator-scale-in]]
 == Scale In with Coherence Operator
