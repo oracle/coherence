@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,6 +10,7 @@
 
 package com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.partialRequest;
 
+import com.tangosol.io.ReadBuffer.BufferInput;
 import com.tangosol.util.Base;
 import com.tangosol.util.Filter;
 import java.io.IOException;
@@ -172,14 +173,30 @@ public class FilterRequest
         return __m_Filter;
         }
     
-    // Declared at the super level
-    public void read(com.tangosol.io.ReadBuffer.BufferInput input)
-            throws java.io.IOException
+    @Override
+    public void read(BufferInput input)
+            throws IOException
         {
-        // import com.tangosol.util.Base;
-        // import com.tangosol.util.Filter;
-        
+        readHeader(input);
+        readBody(input);
+        }
+
+    /**
+     * Read through the order id and partition mask before deciding which
+     * thread can deserialize the filter. This is the existing wire prefix.
+     */
+    public final void readHeader(BufferInput input)
+            throws IOException
+        {
         super.read(input);
+        }
+
+    /**
+     * Read the filter and the concrete request's remaining fields.
+     */
+    public void readBody(BufferInput input)
+            throws IOException
+        {
         
         try
             {
