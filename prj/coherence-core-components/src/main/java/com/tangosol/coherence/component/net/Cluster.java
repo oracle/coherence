@@ -786,7 +786,7 @@ public class Cluster
         // Member because it is used to announce this Member's intention
         // to join the cluster in the period before the cluster time
         // adjustment has been made)
-        Member member = daemonClusterService.instantiateMember();
+        Member member = daemonClusterService.instantiateLocalMember();
         member.configure(config, config.computeLocalAddress(),
                 udpsocketUnicast.getPort(),
                 channelTcpRing == null ? 0 : channelTcpRing.socket().getLocalPort(),
@@ -1858,11 +1858,11 @@ public class Cluster
     /**
      * @see com.tangosol.net.Cluster
      */
-    public com.tangosol.net.Member getLocalMember()
+    public com.tangosol.net.LocalMember getLocalMember()
         {
-        return getClusterService().getClusterMemberSet().getThisMember();
+        return (LocalMember) getClusterService().getClusterMemberSet().getThisMember();
         }
-    
+
     // From interface: com.tangosol.net.Cluster
     // Accessor for the property "Management"
     /**
@@ -4013,6 +4013,7 @@ public class Cluster
             __mapChildren.put("ServiceJoinRequest", Cluster.ClusterService.ServiceJoinRequest.get_CLASS());
             __mapChildren.put("ServiceLeaving", Cluster.ClusterService.ServiceLeaving.get_CLASS());
             __mapChildren.put("ServiceLeft", Cluster.ClusterService.ServiceLeft.get_CLASS());
+            __mapChildren.put("DrainRequest", com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.ClusterService.DrainRequest.class);
             __mapChildren.put("ServiceQuiescenceRequest", Cluster.ClusterService.ServiceQuiescenceRequest.get_CLASS());
             __mapChildren.put("ServiceRegister", Cluster.ClusterService.ServiceRegister.get_CLASS());
             __mapChildren.put("ServiceRegisterRequest", Cluster.ClusterService.ServiceRegisterRequest.get_CLASS());
@@ -28747,6 +28748,8 @@ public class Cluster
             
             try
                 {
+                // bootstrap cleanup leaves a pre-existing cluster running
+                com.tangosol.internal.net.CoherenceLifecycle.onJvmShutdown();
                 Cluster cluster = (Cluster) get_Module();
                 if (cluster.getState() == Cluster.STATE_RUNNING)
                     {

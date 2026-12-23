@@ -1555,6 +1555,11 @@ public class ServiceMBean
                 });
             }
         
+        mapInfo.put("getDrainStatus()", new Object[]
+            {
+            "Return this service's progress in the local member's explicit drain.",
+            "getDrainStatus", "Ljava/util/Map;", new String[] {}, new String[] {}, null,
+            });
         return mapInfo;
         }
 
@@ -2873,6 +2878,16 @@ public class ServiceMBean
      * Stop the service. This is a controlled shut-down, and is preferred to the
     * 'stop' method.
      */
+    /**
+     * Return the local service drain observation.
+     * @return drain identity, state and service progress
+     * @since 27.01
+     */
+    public java.util.Map getDrainStatus()
+        {
+        return null;
+        }
+
     public void shutdown()
         {
         }

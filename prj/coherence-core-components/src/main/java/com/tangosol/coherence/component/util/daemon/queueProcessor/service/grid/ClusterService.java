@@ -123,12 +123,36 @@ import java.util.Set;
  * 54   NotifyTcmpTimeout
  * 55   NotifyIpTimeout
  * 56   WitnessRequest
+ * 58   DrainRequest (member-drain protocol 1)
  * 57   ServiceQuiescenceRequest
  */
 @SuppressWarnings({"deprecation", "rawtypes", "unused", "unchecked", "ConstantConditions", "DuplicatedCode", "ForLoopReplaceableByForEach", "IfCanBeSwitch", "RedundantArrayCreation", "RedundantSuppression", "SameParameterValue", "TryFinallyCanBeTryWithResources", "TryWithIdenticalCatches", "UnnecessaryBoxing", "UnnecessaryUnboxing", "UnusedAssignment"})
 public class ClusterService
         extends    com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid
     {
+    /** Drain state is scoped to this ClusterService incarnation. */
+    private transient com.tangosol.coherence.component.util.MemberDrainCoordinator m_memberDrainCoordinator;
+
+    public synchronized com.tangosol.coherence.component.util.MemberDrainCoordinator getMemberDrainCoordinator()
+        {
+        if (m_memberDrainCoordinator == null)
+            {
+            m_memberDrainCoordinator = new com.tangosol.coherence.component.util.MemberDrainCoordinator(this);
+            }
+        return m_memberDrainCoordinator;
+        }
+
+    @Override
+    public com.tangosol.util.ObservableMap getThisMemberConfigMap()
+        {
+        com.tangosol.util.ObservableMap map = super.getThisMemberConfigMap();
+        if (map != null)
+            {
+            map.putIfAbsent(com.tangosol.coherence.component.util.MemberDrainCoordinator.CAPABILITY, Integer.valueOf(1));
+            }
+        return map;
+        }
+
     // ---- Fields declarations ----
     
     /**
@@ -739,6 +763,7 @@ public class ClusterService
         __mapChildren.put("ServiceJoinRequest", ClusterService.ServiceJoinRequest.get_CLASS());
         __mapChildren.put("ServiceLeaving", ClusterService.ServiceLeaving.get_CLASS());
         __mapChildren.put("ServiceLeft", ClusterService.ServiceLeft.get_CLASS());
+        __mapChildren.put("DrainRequest", ClusterService.DrainRequest.class);
         __mapChildren.put("ServiceQuiescenceRequest", ClusterService.ServiceQuiescenceRequest.get_CLASS());
         __mapChildren.put("ServiceRegister", ClusterService.ServiceRegister.get_CLASS());
         __mapChildren.put("ServiceRegisterRequest", ClusterService.ServiceRegisterRequest.get_CLASS());
@@ -1385,8 +1410,13 @@ public class ClusterService
             // make sure there is no old info
             info.setServiceJoinTime(memberThis.getId(), 0L);
         
-            // we must store the service to receive any messages for it
-            setService(nServiceId, service);
+            // fence cached service references and automatic restarts at the actual join
+            synchronized (getMemberDrainCoordinator())
+                {
+                getMemberDrainCoordinator().checkServiceStart(service);
+                // we must store the service to receive any messages for it
+                setService(nServiceId, service);
+                }
         
             PermissionInfo piRequest = null;
             Security       security  = service.getServiceId() > Cluster.MAX_SYSTEM_SERVICE
@@ -2805,7 +2835,8 @@ public class ClusterService
         // Note: failure to load form the MANIFEST will result in the version being 'n/a'
         
         String sVersion = Coherence.VERSION_INTERNAL;
-        return sVersion == null || sVersion.isEmpty() || "n/a".equals(sVersion) ? VERSION : sVersion;
+        return (sVersion == null || sVersion.isEmpty() || "n/a".equals(sVersion) ? VERSION : sVersion)
+            + com.tangosol.coherence.component.util.MemberDrainCoordinator.VERSION_SUFFIX;
         }
     
     /**
@@ -3139,6 +3170,14 @@ public class ClusterService
         // don't call super
         }
     
+    /** Create the actual local identity for this join, including the founding member. */
+    public com.tangosol.coherence.component.net.LocalMember instantiateLocalMember()
+        {
+        var member = new com.tangosol.coherence.component.net.LocalMember(getMemberDrainCoordinator());
+        member.initCommSupport();
+        return member;
+        }
+
     public com.tangosol.coherence.component.net.Member instantiateMember()
         {
         // import Component.Net.Member;
@@ -3430,6 +3469,11 @@ public class ClusterService
      */
     protected void onExit()
         {
+        if (m_memberDrainCoordinator != null)
+            {
+            m_memberDrainCoordinator.close();
+            }
+
         getTcpRing().close();
         super.onExit();
         }
@@ -4302,7 +4346,7 @@ public class ClusterService
             msg.setFromMember(getRequestMember());
             msg.setAttemptCounter(cAttempts);
             msg.setAttemptLimit(cLimit);
-            msg.setServiceVersion(VERSION_BARRIER);
+            msg.setServiceVersion(VERSION_BARRIER + com.tangosol.coherence.component.util.MemberDrainCoordinator.VERSION_SUFFIX);
             msg.setMaxPacketSize(getMaximumPacketLength());
             msg.setWkaEnabled(isWkaEnabled());
             send(msg);
@@ -5624,6 +5668,8 @@ public class ClusterService
                     setMember.setServiceVersion(nMemberId, getServiceVersion());
                     setMember.setServiceJoinTime(nMemberId, member.getTimestamp());
                     setMember.setServiceEndPointName(nMemberId, "");
+                    getThisMemberConfigMap().addMapListener(
+                            (Grid.MemberConfigListener) _findChild("MemberConfigListener"));
         
                     initializeSUID();
         
@@ -8082,7 +8128,7 @@ public class ClusterService
                             // Note: since we're NATing we can't actualy rebind the socket since we don't
                             // know which of our local IPs is associated with the NAT; so we just change
                             // our advertized address to match the NAT and continue to listen on wildcard
-                            Member memberAnnounce = service.instantiateMember();
+                            Member memberAnnounce = service.instantiateLocalMember();
                             memberAnnounce.configure(config,
                                 addrSrc,
                                 memberThis.getPort(),
@@ -8730,7 +8776,7 @@ public class ClusterService
                                 // could mean NAT, or it could mean that we auto-selected the wrong local NIC.  In either
                                 // case we should switch NICs so long as the NIC was auto-selected
             
-                                Member memberAnnounceNew = service.instantiateMember();
+                                Member memberAnnounceNew = service.instantiateLocalMember();
                                 memberAnnounceNew.configure(config,
                                     addrExt,
                                     memberAnnounce.getPort(),
@@ -8820,7 +8866,7 @@ public class ClusterService
             
                             // create the ThisMember and set up the Service to request
                             // a Member id
-                            Member memberThis = service.instantiateMember();                
+                            Member memberThis = service.instantiateLocalMember();
                             memberThis.configure(memberAnnounce, cThisSentMillis); // this member's timestamp is the time at which the senior replied
                             service.setRequestMember(memberThis);
                             service.setState(ClusterService.STATE_JOINING);
@@ -10482,6 +10528,8 @@ public class ClusterService
                             int nRejectReason;
             
                             if (!service.isVersionCompatible(sVersionNew)
+                                  || (service.getMemberDrainCoordinator().hasRetainedIntent()
+                                      && !sVersionNew.contains(com.tangosol.coherence.component.util.MemberDrainCoordinator.VERSION_SUFFIX))
                                   || cbPacketNew == 0 || isReadError())
                                 {
                                 // protocol version mismatch either detected explicitly,
@@ -12769,6 +12817,11 @@ public class ClusterService
                         // as of Coherence 12.2.1.1.0, the real ClusterService version is only
                         // sent during the NewMemberWelcomeRequest-NewMemberWelcome exchange
             
+                        if (anServiceId[i] == 0)
+                            {
+                            setMember.updateMemberConfigMap(nMemberId, aMapServiceConfig[i]);
+                            }
+
                         String sVersion = asServiceVersion[i];
                         setMember.setServiceVersion(nMemberId, sVersion);                    
             
@@ -13812,6 +13865,12 @@ public class ClusterService
             else
                 {
                 setMembers.setServiceVersion(nMemberId, sVersion);
+                if (sVersion.contains(com.tangosol.coherence.component.util.MemberDrainCoordinator.VERSION_SUFFIX))
+                    {
+                    setMembers.ensureMemberConfigMap(nMemberId).put(
+                            com.tangosol.coherence.component.util.MemberDrainCoordinator.CAPABILITY, Integer.valueOf(1));
+                    }
+
                 }
             
             if (service.isVersionOlder(sVersion))
@@ -19389,6 +19448,92 @@ public class ClusterService
             output.writeShort(getServiceId());
             output.writeLong(getServiceJoinTime());
             output.writeShort(getMemberLeftId()); // added in 14.1.2
+            }
+        }
+
+    /**
+     * Version-one drain RPC. Sent only after every member advertises support.
+     *
+     * @since 27.01
+     */
+    public static class DrainRequest
+            extends com.tangosol.coherence.component.net.message.RequestMessage
+        {
+        public DrainRequest()
+            {
+            this(null, null, true);
+            }
+
+        public DrainRequest(String name, com.tangosol.coherence.Component parent, boolean init)
+            {
+            super(name, parent, false);
+            if (init)
+                {
+                __init();
+                }
+            }
+
+        public void __init()
+            {
+            super.__initPrivate();
+            setMessageType(58);
+            _addChild(new Poll("Poll", this, true), "Poll");
+            set_Constructed(true);
+            }
+
+        protected java.util.Map get_ChildClasses()
+            {
+            return java.util.Map.of("Poll", Poll.class);
+            }
+
+        public static Class get_CLASS() { return DrainRequest.class; }
+        public java.util.Map getPayload() { return m_payload; }
+        public void setPayload(java.util.Map payload) { m_payload = payload; }
+
+        public void onReceived()
+            {
+            ((ClusterService) getService()).getMemberDrainCoordinator().receive(this);
+            }
+
+        public void read(com.tangosol.io.ReadBuffer.BufferInput input) throws java.io.IOException
+            {
+            super.read(input);
+            if (input.readInt() != 1)
+                {
+                throw new java.io.IOException("Unsupported member-drain wire version");
+                }
+            m_payload = (java.util.Map) com.tangosol.util.ExternalizableHelper.readObject(input);
+            }
+
+        public void write(com.tangosol.io.WriteBuffer.BufferOutput output) throws java.io.IOException
+            {
+            super.write(output);
+            output.writeInt(1);
+            com.tangosol.util.ExternalizableHelper.writeObject(output, m_payload);
+            }
+
+        private java.util.Map m_payload;
+
+        public static class Poll extends com.tangosol.coherence.component.net.Poll
+            {
+            public Poll() { this(null, null, true); }
+            public Poll(String name, com.tangosol.coherence.Component parent, boolean init)
+                {
+                super(name, parent, false);
+                if (init)
+                    {
+                    super.__initPrivate();
+                    setResult(new java.util.LinkedHashMap());
+                    set_Constructed(true);
+                    }
+                }
+            public static Class get_CLASS() { return Poll.class; }
+            public void onResponse(com.tangosol.coherence.component.net.Message message)
+                {
+                ((java.util.Map) getResult()).put(message.getFromMember().getUid32().toString(),
+                        ((com.tangosol.coherence.component.net.message.responseMessage.SimpleResponse) message).getValue());
+                super.onResponse(message);
+                }
             }
         }
 

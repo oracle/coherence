@@ -1,0 +1,92 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+-->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>drain-probe</cache-name>
+      <scheme-name>drain-probe</scheme-name>
+    </cache-mapping>
+    <cache-mapping>
+      <cache-name>drain-other</cache-name>
+      <scheme-name>other</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <topic-scheme-mapping>
+    <topic-mapping>
+      <topic-name>drain-topic</topic-name>
+      <scheme-name>drain-topic</scheme-name>
+    </topic-mapping>
+  </topic-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>drain-probe</scheme-name>
+      <service-name>DrainProbe</service-name>
+      <serializer>java</serializer>
+      <thread-count>2</thread-count>
+      <local-storage system-property="coherence.distributed.localstorage">true</local-storage>
+      <partition-count system-property="drain.partitions">257</partition-count>
+      <backup-count system-property="drain.backups">1</backup-count>
+      <backup-storage>
+        <type>custom</type>
+        <class-name>partition.MemberDrainProcess$GatedBackupMap</class-name>
+      </backup-storage>
+      <partition-assignment-strategy>
+        <instance>
+          <class-name system-property="drain.strategy">com.tangosol.net.partition.SimpleAssignmentStrategy</class-name>
+        </instance>
+      </partition-assignment-strategy>
+      <partition-listener>
+        <class-name>partition.MemberDrainProcess$TransferGate</class-name>
+      </partition-listener>
+      <request-timeout>10s</request-timeout>
+      <guardian-timeout>3m</guardian-timeout>
+      <backing-map-scheme>
+        <local-scheme />
+      </backing-map-scheme>
+      <partitioned-quorum-policy-scheme>
+        <class-name>partition.MemberDrainProcess$DrainQuorumPolicy</class-name>
+      </partitioned-quorum-policy-scheme>
+      <autostart>true</autostart>
+      <async-backup system-property="drain.async">false</async-backup>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>other</scheme-name>
+      <service-name>DrainOther</service-name>
+      <serializer>java</serializer>
+      <thread-count>2</thread-count>
+      <local-storage system-property="coherence.distributed.localstorage">true</local-storage>
+      <partition-count system-property="drain.partitions">257</partition-count>
+      <backup-count system-property="drain.backups">1</backup-count>
+      <partition-assignment-strategy>
+        <instance>
+          <class-name system-property="drain.strategy">com.tangosol.net.partition.SimpleAssignmentStrategy</class-name>
+        </instance>
+      </partition-assignment-strategy>
+      <request-timeout>10s</request-timeout>
+      <guardian-timeout>3m</guardian-timeout>
+      <backing-map-scheme>
+        <local-scheme />
+      </backing-map-scheme>
+      <partitioned-quorum-policy-scheme>
+        <class-name>partition.MemberDrainProcess$DrainQuorumPolicy</class-name>
+      </partitioned-quorum-policy-scheme>
+      <autostart>true</autostart>
+      <async-backup system-property="drain.async">false</async-backup>
+    </distributed-scheme>
+    <paged-topic-scheme>
+      <scheme-name>drain-topic</scheme-name>
+      <service-name>DrainTopic</service-name>
+      <serializer>java</serializer>
+      <local-storage system-property="coherence.distributed.localstorage">true</local-storage>
+      <partition-count system-property="drain.partitions">257</partition-count>
+      <backup-count system-property="drain.backups">1</backup-count>
+      <autostart>false</autostart>
+      <retain-consumed>true</retain-consumed>
+    </paged-topic-scheme>
+  </caching-schemes>
+</cache-config>

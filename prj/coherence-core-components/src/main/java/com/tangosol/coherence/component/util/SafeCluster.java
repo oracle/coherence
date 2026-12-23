@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -894,12 +894,12 @@ public class SafeCluster
     
     // From interface: com.tangosol.net.Cluster
     // From interface: com.tangosol.net.OperationalContext
-    public com.tangosol.net.Member getLocalMember()
+    public com.tangosol.net.LocalMember getLocalMember()
         {
         // import Component.Net.Cluster;
         
         Cluster cluster = getInternalCluster();
-        return cluster == null ? getSurrogateMember() : cluster.getLocalMember();
+        return cluster == null ? (com.tangosol.net.LocalMember) getSurrogateMember() : cluster.getLocalMember();
         }
     
     // Accessor for the property "LocalServices"
@@ -1087,7 +1087,7 @@ public class SafeCluster
         if (member == null)
             {
             ClusterDependencies deps = ensureDependencies();
-            member = new Member();
+            member = new com.tangosol.coherence.component.net.LocalMember();
             member.configure(deps.getMemberIdentity(), deps.getLocalAddress());
         
             setSurrogateMember(member);

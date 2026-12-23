@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -71,6 +71,18 @@ public class CoherenceProducer
 
     protected CoherenceConfiguration createConfiguration(BeanManager beanManager)
         {
+        return createConfigurationBuilder(beanManager, false).named(Coherence.DEFAULT_NAME).build();
+        }
+
+    /**
+     * Select an explicit replacement or assemble sessions and interceptors.
+     *
+     * @param beanManager  the CDI bean manager
+     * @param server       whether to reject ambiguous server replacements
+     * @return the builder before final naming and construction
+     */
+    protected CoherenceConfiguration.Builder createConfigurationBuilder(BeanManager beanManager, boolean server)
+        {
         CoherenceExtension                            extension        = beanManager.getExtension(CoherenceExtension.class);
         List<EventObserverSupport.EventHandler<?, ?>> listInterceptors = extension.getInterceptors();
 
@@ -93,7 +105,7 @@ public class CoherenceProducer
                 .select(CoherenceConfiguration.Builder.class, NamedLiteral.of(Coherence.DEFAULT_NAME));
 
         CoherenceConfiguration.Builder builder;
-        if (instance.isResolvable())
+        if (instance.isResolvable() || server && instance.isAmbiguous())
             {
             // There is a CoherenceConfiguration.Builder bean so use that as the builder.
             builder = instance.get();
@@ -116,7 +128,18 @@ public class CoherenceProducer
                 }
             }
 
-        // build the configuration - ensuring the correct name is set
-        return builder.named(Coherence.DEFAULT_NAME).build();
+        return builder;
+        }
+
+    /**
+     * Publish a server to this container before starting it.
+     *
+     * @param manager  the CDI bean manager
+     * @param config   the final configuration
+     * @return the started member
+     */
+    protected Coherence startServer(BeanManager manager, CoherenceConfiguration config)
+        {
+        return manager.getExtension(CoherenceExtension.class).lifecycle().start(config);
         }
     }

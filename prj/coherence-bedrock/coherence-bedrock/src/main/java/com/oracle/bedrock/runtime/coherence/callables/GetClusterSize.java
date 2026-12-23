@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.oracle.bedrock.runtime.coherence.callables;
@@ -16,10 +16,9 @@ public class GetClusterSize
     @Override
     public Integer call() throws Exception
         {
-        // attempt to get the cluster
         com.tangosol.net.Cluster cluster = CacheFactory.getCluster();
 
-        // when there's no cluster or we're not yet a member there's no result
-        return cluster == null || cluster.getLocalMember().getId() <= 0 ? -1 : cluster.getMemberSet().size();
+        // this callable also runs on older members where getLocalMember() has a different return type
+        return cluster == null || !cluster.isRunning() ? -1 : cluster.getMemberSet().size();
         }
     }

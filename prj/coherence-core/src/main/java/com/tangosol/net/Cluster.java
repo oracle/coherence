@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.net;
@@ -155,15 +155,16 @@ public interface Cluster
     public Set<Member> getMemberSet();
 
     /**
-    * Returns a Member object representing the local (i.e. this JVM)
-    * member of the cluster.
+    * Return the member of this cluster in the current JVM. Use
+    * {@link LocalMember#drain(java.time.Duration)} to evacuate its storage
+    * before planned removal.
     *
     * @return the local cluster member
     *
     * @exception IllegalStateException thrown if the cluster service
     *            is not running or has stopped
     */
-    public Member getLocalMember();
+    public LocalMember getLocalMember();
 
     /**
     * Returns the current "cluster time", which is analogous to the

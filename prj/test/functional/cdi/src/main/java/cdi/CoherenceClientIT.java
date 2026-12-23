@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -47,6 +47,8 @@ class CoherenceClientIT
         Coherence coherence = CoherenceExtension.ensureCoherence(m_beanManager);
         assertThat(coherence.getMode(), is(Coherence.Mode.Client));
 
+        assertThat(coherence.getConfiguration().getDrainTimeout().isEmpty(), is(true));
+        assertThat(coherence.getConfiguration().isShutdownHookEnabled(), is(true));
         assertThat(coherence.hasSession("ClientSession"), is(true));
         assertThat(coherence.hasSession("ServerSession"), is(true));
         }
@@ -57,6 +59,10 @@ class CoherenceClientIT
     public static class ClientSessionBean
             implements SessionInitializer
         {
+        void unexpected(@jakarta.enterprise.event.Observes com.tangosol.net.CoherenceConfiguration.Builder builder)
+            {
+            throw new AssertionError("Server configuration event delivered to a client");
+            }
         }
 
     @ApplicationScoped

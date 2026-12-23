@@ -172,6 +172,45 @@ public abstract class PartitionedService
         extends    com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid
         implements com.tangosol.net.PartitionedService
     {
+    /** Live replicas remain visible; drain only changes final eligibility. */
+    public java.util.Set<com.tangosol.net.Member> getOwnershipDrainingMembers()
+        {
+        if (getCluster() == null || getServiceMemberSet() == null)
+            {
+            return java.util.Collections.emptySet();
+            }
+        java.util.Set<String> excluded = ((com.tangosol.coherence.component.net.Cluster) getCluster())
+                .getClusterService().getMemberDrainCoordinator().excludedUids();
+        java.util.Set<com.tangosol.net.Member> members = new java.util.HashSet<>();
+        for (Object object : getOwnershipEnabledMembers())
+            {
+            Member member = (Member) object;
+            if (excluded.contains(member.getUid32().toString()))
+                {
+                members.add(member);
+                }
+            }
+        return members;
+        }
+
+    String getMemberDrainVersion()
+        {
+        return getCluster() == null ? null : ((com.tangosol.coherence.component.net.Cluster) getCluster())
+                .getClusterService().getMemberDrainCoordinator().getPlacementVersion();
+        }
+
+    public boolean isMemberDrainAllowed()
+        {
+        return ((com.tangosol.coherence.component.net.Cluster) getCluster()).getClusterService()
+                .getMemberDrainCoordinator().isEvacuationAllowed(getServiceName());
+        }
+
+    public int getMemberDrainStrength()
+        {
+        return ((com.tangosol.coherence.component.net.Cluster) getCluster()).getClusterService()
+                .getMemberDrainCoordinator().requiredStrength(getServiceName());
+        }
+
     // ---- Fields declarations ----
     
     /**
@@ -12202,6 +12241,10 @@ public abstract class PartitionedService
          * processed.
          */
         private com.tangosol.coherence.component.net.Member __m_LastCoordinator;
+
+        // deferred suggestions and pending transfers may outlive the analysis that produced them
+        private String m_sAnalysisVersion;
+        private String m_sPendingVersion;
         
         /**
          * Property LastStorageSize
@@ -12427,14 +12470,16 @@ public abstract class PartitionedService
                 PartitionedService.CentralDistribution.DistributionManager manager = getDistributionManager();
             
                 ldtNextAnalysis = getAnalysisNextMillis();
-            
-                if (ldtNow >= ldtNextAnalysis)
+                String sVersion = service.getMemberDrainVersion();
+
+                if (ldtNow >= ldtNextAnalysis || !java.util.Objects.equals(sVersion, m_sAnalysisVersion))
                     {
                     // A sufficiently long time has passed since the last distribution;
                     // discard any remaining deferred suggestions and analyze again
                     try
                         {
                         manager.reset();
+                        m_sAnalysisVersion = sVersion;
                         manager.setOwnershipMembers(setOwners);
                         manager.setOwnershipLeavingMembers(setLeaving);
             
@@ -12466,20 +12511,22 @@ public abstract class PartitionedService
                 // Note: we do not reset() the manager, as it may contain deferred suggestions
                 //       necessary to maintain the backup-strength during the transfer process
                 Map mapUpdate = manager.getSafeSuggestions();
-                if (mapUpdate != null && !mapUpdate.isEmpty())
+                if (mapUpdate != null && !mapUpdate.isEmpty()
+                        && java.util.Objects.equals(sVersion, service.getMemberDrainVersion()))
                     {
                     // send the update to the other ownership members
                     PartitionedService.DistributionPlanUpdate msgUpdate = (PartitionedService.DistributionPlanUpdate)
                         service.instantiateMessage("DistributionPlanUpdate");
             
                     msgUpdate.setUpdateMap(mapUpdate);
+                    msgUpdate.m_sDrainVersion = sVersion;
                     msgUpdate.setToMemberSet(service.getOwnershipOtherMemberSet(null));
                     msgUpdate.setTargetStrength(getTargetStrength());
             
                     service.post(msgUpdate);
             
                     // and process them locally
-                    processUpdate(mapUpdate);
+                    applyPlan(mapUpdate, sVersion);
             
                     Map mapDeferredSuggestions = manager.getSuggestionMap();
                     if (mapDeferredSuggestions != null && !mapDeferredSuggestions.isEmpty())
@@ -12867,6 +12914,11 @@ public abstract class PartitionedService
             
             PartitionedService service = getService();
             
+            if (!java.util.Objects.equals(msgUpdate.m_sDrainVersion, service.getMemberDrainVersion()))
+                {
+                return;
+                }
+
             Member memberPrev = getLastCoordinator();
             Member memberCurr = msgUpdate.getFromMember();
             
@@ -12883,7 +12935,17 @@ public abstract class PartitionedService
             
             setTargetStrength(msgUpdate.getTargetStrength());
             
-            processUpdate(msgUpdate.getUpdateMap());
+            applyPlan(msgUpdate.getUpdateMap(), msgUpdate.m_sDrainVersion);
+            }
+
+        private void applyPlan(Map mapUpdate, String sVersion)
+            {
+            if (!java.util.Objects.equals(m_sPendingVersion, sVersion))
+                {
+                clearPendingChanges();
+                m_sPendingVersion = sVersion;
+                }
+            processUpdate(mapUpdate);
             }
         
         // Declared at the super level
@@ -12902,7 +12964,8 @@ public abstract class PartitionedService
             PartitionedService.DistributionRequest msg     = (PartitionedService.DistributionRequest) msgRequest;
             PartitionedService              service = (PartitionedService) getService();
             
-            if (!service.checkDeferredDistribution())
+            if (java.util.Objects.equals(msg.m_sDrainVersion, service.getMemberDrainVersion())
+                    && !service.checkDeferredDistribution())
                 {
                 PartitionSet parts      = msg.getPartitions();
                 int          cRequest   = msg.getPartitionCount();
@@ -12910,7 +12973,18 @@ public abstract class PartitionedService
             
                 // only honor distribution requests for owned partitions
                 parts.retain(service.collectOwnedPartitions(true));
-            
+                if (service.getOwnershipDrainingMembers().contains(memberFrom))
+                    {
+                    // a primary pull may promote an existing copy, never add a new one
+                    for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
+                        {
+                        if (service.getOwnedIndex(part, memberFrom.getId()) < 0)
+                            {
+                            parts.remove(part);
+                            }
+                        }
+                    }
+
                 cRequest = Math.min(cRequest, parts.cardinality());
                 if (cRequest > 0)
                     {
@@ -12980,14 +13054,20 @@ public abstract class PartitionedService
             int[][]          aaiOwners   = getPartitionAssignments();
             int              nMemberThis = getThisMember().getId();
             ServiceMemberSet setMembers  = service.getServiceMemberSet();
-            
+            if (!java.util.Objects.equals(m_sPendingVersion, service.getMemberDrainVersion()))
+                {
+                clearPendingChanges();
+                return true;
+                }
+            java.util.Set<com.tangosol.net.Member> draining = service.getOwnershipDrainingMembers();
+
             for (int iStore = 0, cBackups = getBackupCount(); iStore <= cBackups; iStore++)
                 {
                 boolean fPrimary   = iStore == 0;
                 Map     mapPending = getPendingChanges(iStore); // <nMember, PartitionSet>
             
                 PartitionSet partsEndanger = (PartitionSet) mapPending.remove(Integer.valueOf(0));
-                if (partsEndanger != null)
+                if (partsEndanger != null && draining.isEmpty())
                     {
                     _assert(iStore > 0); // must be a backup
             
@@ -13040,9 +13120,10 @@ public abstract class PartitionedService
                         if (fPrimary)
                         	{
                             // the plan is to take the primary ownership from nMember
-                        	if (nOwnerActual != nMember)
+                            if (nOwnerActual != nMember || (draining.contains(getThisMember())
+                                    && service.getOwnedIndex(iPart, nMemberThis) < 0))
                                 {
-                                // it is not an owner anymore; discard the intent
+                                // the source changed or the destination is now excluded
                                 partsPlan.remove(iPart);
                                 }
                             }
@@ -13050,7 +13131,8 @@ public abstract class PartitionedService
                             {
                             // the plan is to push the backup ownership to nMember 
                             int iStoreCur = service.getOwnedIndex(iPart, nMember);
-                            if (nOwnerActual != nMemberThis ||  // not the primary owner anymore
+                            if ((iStoreCur == -1 && draining.contains(member)) ||
+                                nOwnerActual != nMemberThis ||  // not the primary owner anymore
                                 iStore == iStoreCur ||          // change already occurred
                                 (iStoreCur != -1 &&             // "swap" instead of transfer
                                  service.swapBackupIndex(iPart, iStore, iStoreCur)))
@@ -13087,6 +13169,7 @@ public abstract class PartitionedService
             
                         msg.addToMember(member);
                         msg.setSourceMember(member);
+                        msg.m_sDrainVersion = m_sPendingVersion;
                         msg.setPartitionCount(partsPlan.cardinality());
                         msg.setPartitions(partsPlan);
             
@@ -13270,7 +13353,7 @@ public abstract class PartitionedService
                 manager.setOwnershipMembers(setOwners);
                 manager.setOwnershipLeavingMembers(setLeaving);
             
-                getPartitionAssignmentStrategy().analyzeOrphans(resolverGUID.resolve());
+                manager.analyzeOrphans(getPartitionAssignmentStrategy(), resolverGUID.resolve());
             
                 mapSuggest = manager.getSuggestionMap();
                 }
@@ -13676,6 +13759,23 @@ public abstract class PartitionedService
              * suggestion is deferred.
              */
             private boolean __m_DeferredSuggestion;
+
+            // only the GUID resolver can authorize recovery onto a draining member
+            private Map<com.tangosol.net.Member, PartitionSet> m_mapRecovery;
+
+            void analyzeOrphans(com.tangosol.net.partition.PartitionAssignmentStrategy strategy,
+                                Map<com.tangosol.net.Member, PartitionSet> constraints)
+                {
+                m_mapRecovery = constraints;
+                try
+                    {
+                    strategy.analyzeOrphans(constraints);
+                    }
+                finally
+                    {
+                    m_mapRecovery = null;
+                    }
+                }
             
             /**
              * Property IgnoredAdvice
@@ -13907,6 +14007,16 @@ public abstract class PartitionedService
                 return ((PartitionedService.CentralDistribution) get_Parent()).getPartitionStatistics();
                 }
             
+            @Override
+            public com.tangosol.net.partition.DrainContext getDrainContext()
+                {
+                PartitionedService service = (PartitionedService) get_Module();
+                java.util.Set<com.tangosol.net.Member> members = service.getOwnershipDrainingMembers();
+                return members.isEmpty() ? com.tangosol.net.partition.DrainContext.EMPTY
+                        : new com.tangosol.net.partition.DrainContext(members, service.isMemberDrainAllowed(),
+                            com.tangosol.net.partition.SimpleStrategyMBean.HAStatus.values()[service.getMemberDrainStrength()]);
+                }
+
             /**
              * Return the set of suggestions toward achieving the distribution
             * goal state as determined by the last analysis made by the
@@ -13982,6 +14092,10 @@ public abstract class PartitionedService
                         nStrengthTarget = Math.min(nStrengthTarget, service.getBackupStrength(iPart, /*fLocal*/ true));
                         }
                 
+                    if (!service.getOwnershipDrainingMembers().isEmpty())
+                        {
+                        nStrengthTarget = Math.max(nStrengthTarget, service.getMemberDrainStrength());
+                        }
                     dist.setTargetStrength(nStrengthTarget);
                     }
                 
@@ -14467,6 +14581,50 @@ public abstract class PartitionedService
              */
             protected boolean validateSuggestion(com.tangosol.net.partition.PartitionSet parts, com.tangosol.net.partition.Ownership owners)
                 {
+                PartitionedService drainService = (PartitionedService) get_Module();
+                java.util.Set<com.tangosol.net.Member> draining = drainService.getOwnershipDrainingMembers();
+                if (!draining.isEmpty())
+                    {
+                    for (int partition = parts.next(0); partition >= 0; partition = parts.next(partition + 1))
+                        {
+                        com.tangosol.net.partition.Ownership current = getPartitionOwnership(partition);
+                        if (drainService.getBackupStrength(current.getOwners()) >= drainService.getMemberDrainStrength()
+                                && drainService.getBackupStrength(owners.getOwners()) < drainService.getMemberDrainStrength())
+                            {
+                            return false;
+                            }
+                        for (int index = 0; index <= getBackupCount(); index++)
+                            {
+                            int owner = owners.getOwner(index);
+                            if (owner == 0 && current.getOwner(index) != 0)
+                                {
+                                return false;
+                                }
+                            com.tangosol.net.Member member = drainService.getServiceMemberSet().getMember(owner);
+                            if (member != null && draining.contains(member))
+                                {
+                                if (index == 0 && current.getPrimaryOwner() == 0 && m_mapRecovery != null)
+                                    {
+                                    PartitionSet recoverable = m_mapRecovery.get(member);
+                                    if (recoverable != null && recoverable.contains(partition))
+                                        {
+                                        continue;
+                                        }
+                                    }
+                                boolean retained = false;
+                                for (int oldIndex = 0; oldIndex <= getBackupCount(); oldIndex++)
+                                    {
+                                    retained |= current.getOwner(oldIndex) == owner;
+                                    }
+                                if (!retained)
+                                    {
+                                    return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                 // import Component.Net.Member;
                 // import Component.Net.MemberSet;
                 // import java.util.Set;
@@ -16572,6 +16730,8 @@ public abstract class PartitionedService
          * update (delta).
          */
         private java.util.Map __m_UpdateMap;
+
+        private String m_sDrainVersion;
         
         // Default constructor
         public DistributionPlanUpdate()
@@ -16752,7 +16912,12 @@ public abstract class PartitionedService
             
             setTargetStrength(ExternalizableHelper.readInt(input));
             
-            int cEntries  = ExternalizableHelper.readInt(input);
+            int cEntries = ExternalizableHelper.readInt(input);
+            m_sDrainVersion = cEntries < 0 ? input.readUTF() : null;
+            if (cEntries < 0)
+                {
+                cEntries = ~cEntries;
+                }
             Map mapUpdate = new HashMap();
             for (int i = 0; i < cEntries; i++)
                 {
@@ -16805,7 +16970,12 @@ public abstract class PartitionedService
             Map     mapUpdate = getUpdateMap();
             
             ExternalizableHelper.writeInt(output, getTargetStrength());
-            ExternalizableHelper.writeInt(output, mapUpdate.size());
+            // a complemented count signals a version only during a negotiated drain
+            ExternalizableHelper.writeInt(output, m_sDrainVersion == null ? mapUpdate.size() : ~mapUpdate.size());
+            if (m_sDrainVersion != null)
+                {
+                output.writeUTF(m_sDrainVersion);
+                }
             for (Iterator iter = mapUpdate.entrySet().iterator(); iter.hasNext(); )
                 {
                 java.util.Map.Entry        entry  = (java.util.Map.Entry) iter.next();
@@ -16852,6 +17022,8 @@ public abstract class PartitionedService
          * from.
          */
         private transient com.tangosol.coherence.component.net.Member __m_SourceMember;
+
+        private String m_sDrainVersion;
         private static com.tangosol.util.ListMap __mapChildren;
         
         // Static initializer
@@ -17041,8 +17213,10 @@ public abstract class PartitionedService
             
             super.read(input);
             
-            setPartitionCount(ExternalizableHelper.readInt(input));
-            
+            int count = ExternalizableHelper.readInt(input);
+            m_sDrainVersion = count < 0 ? input.readUTF() : null;
+            setPartitionCount(count < 0 ? ~count : count);
+
             PartitionSet parts = new PartitionSet();
             parts.readExternal(input);
             setPartitions(parts);
@@ -17085,7 +17259,12 @@ public abstract class PartitionedService
             
             super.write(output);
             
-            ExternalizableHelper.writeInt(output, getPartitionCount());
+            // use the same optional version marker as DistributionPlanUpdate
+            ExternalizableHelper.writeInt(output, m_sDrainVersion == null ? getPartitionCount() : ~getPartitionCount());
+            if (m_sDrainVersion != null)
+                {
+                output.writeUTF(m_sDrainVersion);
+                }
             getPartitions().writeExternal(output);
             }
 

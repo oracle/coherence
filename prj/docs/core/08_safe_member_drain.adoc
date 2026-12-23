@@ -1,0 +1,478 @@
+///////////////////////////////////////////////////////////////////////////////
+    Copyright (c) 2026, Oracle and/or its affiliates.
+
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+///////////////////////////////////////////////////////////////////////////////
+= Safely Draining Storage Members
+:toc: left
+:sectnums:
+
+Drain a storage member before planned maintenance or scale-in to move its
+primary and backup partitions to other members. Choose how to start the drain
+based on who decides when the process can stop.
+
+* If Coherence manages the process lifetime, <<drain-on-shutdown,configure drain on shutdown>>.
+* If your application decides when to stop, <<local-drain,start a drain in Java>>.
+* If an external controller removes the member, <<rest-drain,use the management REST API>> or <<jmx-drain,use JMX>>.
+
+The examples require Java 21 or later and a build containing the drain API
+marked `@since 27.01`. Check your distribution for support before deploying.
+
+== Why Drain Before Planned Removal?
+
+A storage member holds primary partitions, backup partitions, or both. Before
+removing that member for a scale-in or maintenance operation, Coherence must
+establish replacement copies on surviving members. The order matters: releasing
+an existing copy before its replacement is committed can temporarily consume
+the protection that a backup provides against an independent failure.
+
+For example, with one backup, each partition normally has two copies. If one
+member is removed while its replacement copies are still being established,
+an accidental failure of the remaining owner can lose data. Removing members
+one at a time and checking HA before and after each removal does not cover the
+handoff itself.
+
+Member drain separates data evacuation from process termination. The target
+stays running and storage-enabled, with its replicas active until ordinary safe
+transfers commit their replacements. Drain reports success only after every
+affected storage-enabled partitioned service has evacuated the target and the
+survivors satisfy the admitted replica and placement requirements. The caller
+then stops that member.
+
+Use drain for planned removal when the remaining cluster can retain the required
+copies. If an attempt blocks or times out, keep the member running. You can
+start a drain explicitly or configure Coherence to drain before shutdown.
+Ordinary shutdown skips drain by default.
+
+== Prerequisites
+
+All cluster members, including storage-disabled members, must use a supporting
+Coherence build. Each affected service requires synchronous backups, at least
+one configured backup, and a qualified partition assignment strategy. The stock
+`SimpleAssignmentStrategy` supports drain. Custom implementations and subclasses
+must explicitly qualify their behavior through `isMemberDrainSupported()`.
+For each analysis, `DistributionManager.getDrainContext()` supplies an immutable
+set of draining members, whether evacuation may proceed, and the required
+`HAStatus`. Recovery can still use live replicas while evacuation is paused.
+Zero-backup, asynchronous-backup, and unsupported storage services or strategies
+are rejected; they cannot be silently skipped. Internal partitioned services,
+such as those used by topics, are included.
+
+== Plan the Removal
+
+Provide enough surviving storage members to retain the configured backup count.
+For example, with one backup, draining one member requires at least two eligible
+survivors in every affected service. Previous drained members remain excluded
+until cancelled or removed. The operation also preserves the admitted failure
+domain strength: at least node safety, and the current stronger machine, rack,
+or site safety where applicable. A placement that cannot retain that strength
+blocks progress.
+
+Ensure that survivors have enough memory and backing-store capacity for the
+transferred data and temporary snapshot copies. Drain does not provide a
+universal heap-capacity estimate or protect against an exhausted process being
+killed. Explicit transfer refusals retain the source copy and prevent completion.
+Status reports capacity estimates as unavailable where none can be established.
+
+Allow one active drain at a time. A blocked or timed-out drain retains its
+admission slot. A completed drain releases the slot while keeping its target
+excluded from final placement.
+
+Drain does not close proxy connections, application executors, or external
+resources. Arrange those lifecycle steps separately. Stop the member only after
+checking its current drain status and member identity.
+
+[[drain-on-shutdown]]
+== Configure Drain Before Shutdown
+
+Applications can let Coherence own startup, lifetime, JVM signal handling and
+shutdown ordering. To allow two minutes for evacuation, configure the timeout
+before calling `run()`.
+
+[source,java]
+----
+var config = CoherenceConfiguration.builder()
+        .withDrainOnShutdown(Duration.ofMinutes(2))
+        .build();
+Coherence.clusterMember(config).run();
+----
+
+The public link:https://github.com/oracle/coherence/tree/main/prj/examples/guides/095-member-drain[Planned Member Removal example]
+contains the complete Java 21 Maven project, storage configuration and SIGTERM
+instructions. No application hook, executor or lifetime future is required.
+
+`run()` starts Coherence and waits for shutdown and cleanup to finish. If the
+application needs to initialize sessions first, call `startAndWait()`, initialize
+the application, then wait for the instance to close with `whenClosed().join()`.
+
+`shutdown()` returns a `CompletionStage<Void>` that completes after cleanup.
+`close()` waits for the same operation. SIGTERM handling uses the same sequence.
+If evacuation fails, the shutdown attempt completes exceptionally with a
+`DrainException`. Storage stays active and `whenClosed()` remains pending.
+A later `shutdown()` can resume a timed-out attempt. Shutdown also adopts an
+existing drain started through Java, JMX, or REST, including a completed drain
+that is still safe to use.
+
+`CoherenceConfiguration.getDrainTimeout()` returns an empty `Optional` by
+default. For member-wide drain and shutdown, configure all bootstrap instances
+sharing that member with the same timeout and shutdown hook setting. A conflict
+fails the request before any storage closes. An ordinary instance-local close
+does not drain other instances.
+
+During JVM shutdown, a failed drain holds the shutdown hooks open. External
+deadlines and forced termination still apply. Drain the target before initiating
+Pod deletion when working with Coherence Operator.
+
+Framework integrations can select `withShutdownHook(false)` on the configuration
+builder and request shutdown before destroying their dependent resources.
+Coherence's underlying hooks then wait for the framework to close the member.
+
+[[cdi-drain]]
+== Configure Drain in a CDI Server
+
+For a Java 21 application that uses CDI 4 Full and `coherence-cdi-server`,
+add a bean that observes the configuration builder. The following example
+allows two minutes for each drain attempt.
+
+[source,java]
+----
+import com.tangosol.net.CoherenceConfiguration;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import java.time.Duration;
+
+@ApplicationScoped
+public class StorageConfiguration {
+    void configure(@Observes CoherenceConfiguration.Builder builder) {
+        builder.withDrainOnShutdown(Duration.ofMinutes(2));
+    }
+}
+----
+
+The default server producer fires the event once, after collecting the
+sessions and interceptors and before creating the member. Use a synchronous
+observer. Avoid injecting a member, session, or cache into this bean because
+the producer is still building the member. The client producer skips this
+event. If you supply a replacement builder, include the sessions and
+interceptors your application needs.
+
+In a dedicated Weld SE process, start
+`com.oracle.coherence.cdi.server.Server` with your bean archive on the
+classpath. The launcher handles SIGTERM, keeps CDI available while storage
+drains, and waits for synchronous Coherence observers to return before
+closing the container. Let the launcher manage the shutdown hooks.
+Finish any asynchronous application work before releasing its dependencies.
+
+If a drain times out during shutdown, the launcher keeps the member and CDI
+running. Check the target UUID and operation ID, correct the cause, and
+<<recover-drain,resume the same operation>> through JMX or REST. After a
+successful resume, the launcher verifies current readiness again before
+closing. The timeout limits one attempt. The wait for an explicit retry can
+outlast a process manager's termination deadline.
+
+If another runtime owns CDI, stop accepting requests and await
+`coherence.shutdown()` on the injected member before closing the container.
+On failure, keep the container open and correct the cause before retrying.
+For direct container close, the extension observes the CDI `Shutdown` event
+synchronously at priority 3000. Application observers with lower priority
+numbers can finish work that requires live caches first. A previous observer
+can interrupt event delivery. CDI cannot veto termination once teardown
+starts. Use the host's stop procedure when a failure must postpone removal.
+
+[[local-drain]]
+== Use the Local Member API
+
+To evacuate storage while keeping the process running, obtain the
+`LocalMember` from the cluster of a started `Coherence` instance. A timeout
+can range from one millisecond to seven days.
+
+[source,java]
+----
+var drain = coherence.getCluster().getLocalMember()
+        .drain(Duration.ofMinutes(2));
+
+drain.whenDrained().whenComplete((status, error) -> {
+    if (error == null) {
+        System.out.println("Evacuated member " + status.getTargetUuid());
+    } else {
+        System.err.println(error.getMessage());
+    }
+});
+----
+
+`drain(Duration)` returns a `MemberDrain` handle immediately. Its
+`whenDrained()` stage completes normally only after successful evacuation.
+If the attempt ends unsuccessfully, `DrainException.getStatus()` provides
+diagnostics. The application still owns the decision to stop the member.
+
+`LocalMember` extends `Member`. A remote or serialized member identity gives
+no control over storage. To administer another member, use its authenticated
+JMX or management REST endpoint. A replacement member has a new identity.
+
+Use `LocalMember.getCurrentDrain()` to recover the pending or retained handle.
+The result excludes rejected and cancelled operations.
+`LocalMember.isDraining()` reports a placement exclusion, which remains in effect
+after successful evacuation.
+
+== Observe Progress
+
+Call `drain.getStatus()` for an immutable snapshot. Use `getId()` and
+`getAttempt()` to correlate attempts. `getElapsedTime()` measures time since the
+operation started and `getRemainingTime()` reports the current attempt's budget.
+`getBlockers()` returns reason codes and messages. `getServiceProgress()` maps
+each service name to its remaining ownership, transfer participants, required
+backups, and required failure-domain strength.
+
+`isAttemptComplete()` includes unsuccessful outcomes. If `canResume()` is
+true, `drain.resume(timeout)` starts another attempt with the same operation ID
+and a new completion stage. Earlier stages keep their original outcomes.
+When `canCancel()` is true, `drain.cancel()` requests withdrawal and completes
+after acknowledgement. Data already moved stays in place. After configured
+shutdown accepts the final readiness check, `canCancel()` returns false and
+`cancel()` throws `IllegalStateException`. A completed manual drain can still
+be cancelled before that point. Cancelling a client
+future leaves the cluster operation running.
+
+Before stopping the member, read a fresh status, check `isReadyToStop()`, and
+match `getTargetUuid()` to the member's `getUuid()`. Membership or ownership
+may have changed since completion. A replacement member can reuse a mini-id.
+
+[cols="1,3",options="header"]
+|===
+|State |Operator action
+|`PENDING` |Wait for replicated admission and service-start barriers.
+|`BLOCKED` |Resolve the reported topology, recovery, suspension, quorum, configuration, or transfer condition. Progress resumes before the attempt deadline.
+|`DRAINING` |Keep the member running while transfers and ownership certificates complete.
+|`DRAINED` |Check `readyToStop` and the target UID, then terminate the member.
+|`TIMED_OUT`, `FAILED` |Keep the member running. Resolve the cause and explicitly resume or cancel. A request rejected before admission requires a new request identity.
+|`CANCELLING` |Wait for acknowledged withdrawal before treating the member as eligible again.
+|`CANCELLED` |Normal placement eligibility is restored.
+|`TARGET_LEFT` |The target departed. Do not reuse its result for a replacement member.
+|===
+
+A new storage service cannot start on a member with retained drain intent,
+including through a cached service reference or an automatic restart. Start
+required services before drain. A service that stops or restarts during
+certification invalidates its evidence. Storage-disabled services may start.
+
+Liveness remains true for a running member. Readiness is false while the member
+has retained drain intent. The existing rolling-upgrade `HealthCheck.isSafe()`
+contract is unchanged and does not replace a drain certificate.
+
+[[recover-drain]]
+== Recover from a Timeout
+
+Suppose the Orders service has one synchronous backup and two storage members.
+You want to remove one member. Only one member would remain, so Coherence
+cannot keep both copies on separate members. The drain can report
+`INSUFFICIENT_TOPOLOGY`. If the deadline expires, the attempt ends with
+`TIMED_OUT`. Leave the target running.
+
+. Read the blockers and service progress on the target. Check all affected
+  services, including internal services. The first observation after a local
+  deadline can show `DEADLINE_EXPIRED` while cluster state is reconciled.
+. Start another storage member for Orders and the other affected services.
+  Place it in a different failure domain if the required protection demands
+  it. Wait for the services to join and finish recovery.
+. If the drain is still `BLOCKED`, allow it to continue. If it timed out,
+  resume the retained operation. A resume increments the attempt number and
+  keeps the operation ID.
+. Before removing the target, read current status and verify the target UUID
+  and readiness again. If another service is blocked, resolve that condition
+  and keep the process running.
+
+The following Java fragment runs in the original application after you
+restore capacity. It assumes the same started `coherence` instance and a
+retained, resumable operation. Run it on an application thread that can wait
+for completion.
+
+[source,java]
+----
+var member = coherence.getCluster().getLocalMember();
+var drain = member.getCurrentDrain().orElseThrow();
+var status = drain.getStatus();
+if (status.canResume()) {
+    drain.resume(Duration.ofMinutes(2)).toCompletableFuture().join();
+    var current = drain.getStatus();
+    if (current.isReadyToStop() && current.getTargetUuid().equals(member.getUuid())) {
+        System.out.println("Ready to stop member " + current.getTargetUuid());
+    }
+}
+----
+
+If the resumed attempt fails, `join()` throws a `CompletionException`. Inspect
+its cause and the latest status. Keep the application running. If you abandon
+the removal instead, use `drain.cancel()` when `canCancel()` is true and
+wait for `CANCELLED` before relying on normal placement. Cancellation cannot
+reverse JVM shutdown once the JVM has started running its shutdown hooks.
+
+[cols="2,4",options="header"]
+|===
+|Reported blocker |What to check
+|`INSUFFICIENT_TOPOLOGY` |Count eligible survivors for the named service. Check their machine, rack, and site placement against the required strength.
+|`RECOVERING`, `OWNERSHIP_RECONCILING` |Wait for recovery or transfer reconciliation. Recheck per-service progress before deciding whether to resume.
+|`DISTRIBUTION_DISALLOWED` |Check service suspension and distribution quorum. Restore the conditions required for normal transfers.
+|`UNSUPPORTED_MEMBER`, `UNSUPPORTED_SERVICE` |Check member versions, synchronous backup settings, and strategy support. If admission was rejected, correct the problem and start a new operation.
+|`CONFLICT` |Check for a retained drain before starting another. Resume or cancel the existing operation only after confirming its target and purpose.
+|===
+
+[[jmx-drain]]
+== Use JMX
+
+The selected member's Node MBean exposes these asynchronous operations:
+
+[cols="2,3",options="header"]
+|===
+|Operation |Arguments and result
+|`startDrain(long timeoutMillis, String requestId)` or its overload with `String expectedTargetUid` |A finite positive timeout up to seven days and an optional request UUID string. Returns operation status promptly.
+|`getDrainInfo()` |Read the protocol version, target UID, placement exclusion, and current operation ID and attempt when present.
+|`getDrainStatus(String operationId)` |Returns the local operation status, or `error=NOT_FOUND`.
+|`resumeDrain(String operationId, long timeoutMillis)` |Requests a new attempt and returns current status.
+|`cancelDrain(String operationId)` |Requests withdrawal and returns current status. Poll until `CANCELLED`.
+|===
+
+Each Service MBean also exposes the read-only `getDrainStatus()` operation for
+its local member's drain identity, state, remaining ownership, and transfer
+progress. The equivalent REST read is `GET /services/{service}/members/{member}/drain`.
+The service REST response contains that progress object under `drain`.
+It does not start, resume, or cancel a drain.
+
+The existing management read-only and authenticated administrative access
+restrictions apply. With security enabled, drain and resume require cluster-wide
+service `destroy` permission; cancellation requires service `create` permission.
+All three also check local permission `Member.drain`. Obtaining a status handle
+does not grant mutation permission. An operation can still be `PENDING` when the call
+returns. Asynchronous admission failures appear in its state and blockers.
+
+[[rest-drain]]
+== Use the Management REST API
+
+Use the configured, authenticated management endpoint for a selected member.
+The routes below are relative to `/management/coherence/cluster/members/{member}`
+(or the equivalent selected-cluster path of an aggregated management service).
+
+[cols="2,2,3",options="header"]
+|===
+|Method and route |JSON request |Result
+|`GET /drain` |None |`200` with `protocolVersion`, `targetUid`, and `draining`. Includes `id` and `attempt` when a current drain exists.
+|`POST /drain` |`{"timeoutMillis":120000,"requestId":"<UUID>"}` |`202` with operation status. Timeout defaults to 300000 ms. Optional `expectedTargetUid` rejects admission with `409` if the selected member incarnation changed.
+|`GET /drain/{operationId}` |None |`200` with current status; `404` for an unknown member or operation.
+|`POST /drain/{operationId}/resume` |`{"timeoutMillis":180000}` |`202` for the administrative request; poll status for the new attempt.
+|`POST /drain/{operationId}/cancel` |None |`202` for withdrawal; poll until acknowledged.
+|===
+
+Each `202` response includes a `Location` header pointing to the operation
+status. Follow that URL to monitor progress. On resume, the response identifies
+the new attempt. Save the request UUID before starting a drain so a retry can
+reuse it. The server assigns a separate operation UUID.
+
+Invalid request UUIDs, timeout values, or target-UID field types return `400`. Management authorization or
+read-only denial returns `403`; an invalid resume state returns `409`.
+Asynchronous admission conflicts and unsupported configurations appear in the
+operation's failure status and blocker codes. An HTTP disconnect or request
+timeout does not cancel the operation. Retry with the original request identity.
+The health endpoint has no drain mutation route.
+
+=== Resume a Timed-Out Operation over REST
+
+For example, assume that member `1` is the intended target and the service
+has recovered capacity. Use the authenticated management endpoint. The paths
+below include the cluster prefix. The response fragments omit unrelated
+fields and use an illustrative operation ID.
+
+. Read `GET /management/coherence/cluster/members/1/drain`. Compare
+  `targetUid` with the UID saved before admission. If the UID has changed,
+  stop this procedure and identify the replacement member.
+. Read the operation URL from the original `Location` header. If you lost
+  that URL, use the current `id` from discovery and verify that it belongs
+  to the operation you started. A timed-out attempt can report the following
+  fields.
++
+[source,json]
+----
+{
+  "id": "1812ea9f-3734-492a-9b3c-802b4d2956d3",
+  "attempt": 1,
+  "state": "TIMED_OUT",
+  "readyToStop": false,
+  "canResume": true,
+  "canCancel": true
+}
+----
+. After resolving the blockers, append `/resume` to that operation URL and
+  send a new attempt timeout in milliseconds.
++
+[source,http]
+----
+POST /management/coherence/cluster/members/1/drain/1812ea9f-3734-492a-9b3c-802b4d2956d3/resume HTTP/1.1
+Content-Type: application/json
+
+{"timeoutMillis":120000}
+----
+. Check the `202` response for the same operation ID and attempt `2`. Poll
+  the returned `Location` until the attempt ends. If the connection fails,
+  read the operation again before deciding whether to repeat the request.
+. Stop the target only when the latest response reports `DRAINED` and
+  `readyToStop: true` for the expected UID. Keep it running on timeout,
+  failure, or loss of contact.
+
+== Compatibility and Failure Handling
+
+Drain activation waits for the complete cluster membership to support its
+protocol. Older cluster members block activation, even when they do not store
+data. While a live target has retained intent, incompatible members cannot join.
+Cancel retained drains or remove their targets before a downgrade. Drain records
+survive cluster-senior and distribution-coordinator changes while the cluster
+runs; a total cluster restart creates new member and operation incarnations.
+
+An independent failure gives ordinary recovery priority. The draining member
+can retain or recover its valid data while redundancy is restored. Drain then
+continues when survivors can again meet the admitted requirements. A timeout,
+quorum refusal, or suspension never grants permission to discard the target's
+remaining replicas.
+
+Unless you opt into `withDrainOnShutdown`, shutdown skips evacuation. Configure an orchestrator to
+start drain, observe a current successful result, and then terminate the target.
+An external force-kill before completion remains outside this workflow.
+
+== Plan Kubernetes Scale-In
+
+Using this core API with Coherence Operator requires a controller integration;
+this enhancement does not by itself change the Operator's current scaling behavior.
+The integration should drain the chosen member *before* reducing the StatefulSet
+replica count or issuing a Pod deletion:
+
+. Select the next Pod that the StatefulSet will remove and retain its Pod UID
+  and the Coherence member UID. Persist a request token before sending admission.
+. Read `GET /members/{member}/drain` through the selected management endpoint.
+  Start with the observed UID in `expectedTargetUid` and save the returned
+  operation ID. A successful admission response starts processing. Wait for evacuation.
+. Reconcile that operation until current status is `DRAINED` and `readyToStop`
+  is true for the same member and Pod incarnation. Keep the actual replica count
+  unchanged while blocked, timed out, or unreachable. Publish the blocker to the
+  Coherence resource status; resume or cancel explicitly.
+. Re-read the Pod and operation before applying the one-replica decrement.
+  Wait for that Pod to disappear and for surviving members to recover before
+  considering the next removal.
+
+The draining Pod becomes unready intentionally. An active-drain reconciliation
+must therefore continue independently of a generic “all Pods Ready” gate.
+Contact the selected Pod directly, or use an endpoint that includes unready
+members; a normal ready-only Service can stop routing to it during drain.
+Keep liveness distinct so the drain itself does not trigger a restart.
+
+A `preStop` hook is useful as a fallback for a Pod deletion already underway,
+but it cannot veto termination. Kubernetes counts the hook within the termination
+grace period and can force-kill the container when that period expires. A drain
+started only inside `preStop` therefore cannot promise to keep a timed-out target
+alive. For controller-initiated scale-in, retain the Pod outside that countdown
+until evacuation succeeds. See
+link:https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination-flow[Kubernetes Pod termination flow].
+
+Do not suspend the affected services before a normal member drain; suspension
+can prevent the transfers needed to complete it. Full-cluster shutdown and
+scaling below the required replica count need a separate shutdown policy.
+Do not silently fall back from a required drain to a StatusHA-only removal when
+the runtime does not support the protocol. Force deletion, node loss and external
+termination before completion remain independent failures.

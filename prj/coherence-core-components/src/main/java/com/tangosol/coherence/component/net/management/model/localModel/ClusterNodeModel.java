@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -2083,6 +2083,101 @@ public class ClusterNodeModel
         return getTransportStatus(true);
         }
     
+    /** Begin a drain without blocking the management invocation. */
+    public java.util.Map startDrain(long timeoutMillis, String requestId)
+        {
+        return startDrain(timeoutMillis, requestId, null);
+        }
+
+    /** Admit only if the selected local incarnation still matches the caller's observation. */
+    public java.util.Map startDrain(long timeoutMillis, String requestId, String expectedTargetUid)
+        {
+        checkReadOnly("startDrain");
+        SafeCluster cluster = get_Cluster();
+        if (cluster == null || !cluster.isRunning())
+            {
+            throw new IllegalStateException("Cluster is not running");
+            }
+        com.tangosol.net.LocalMember member = cluster.getLocalMember();
+        if (expectedTargetUid != null && !expectedTargetUid.equals(member.getUuid().toString()))
+            {
+            throw new IllegalStateException("Drain target member incarnation changed");
+            }
+        com.tangosol.internal.net.DrainOptions options = com.tangosol.internal.net.DrainOptions.of(java.time.Duration.ofMillis(timeoutMillis));
+        if (requestId != null && !requestId.isEmpty())
+            {
+            options = options.withRequestId(java.util.UUID.fromString(requestId));
+            }
+        return drainStatus(((com.tangosol.internal.net.MemberDrainSupport) member).startDrain(options));
+        }
+
+    /** Read-only discovery for a controller before it sends a drain request. */
+    public java.util.Map getDrainInfo()
+        {
+        SafeCluster cluster = get_Cluster();
+        if (cluster == null || !cluster.isRunning())
+            {
+            return java.util.Map.of("error", "NOT_FOUND");
+            }
+        com.tangosol.net.LocalMember member = cluster.getLocalMember();
+        java.util.Map<String, Object> info = new java.util.LinkedHashMap<>();
+        info.put("protocolVersion", 1);
+        info.put("targetUid", member.getUuid().toString());
+        info.put("draining", member.isDraining());
+        member.getCurrentDrain().ifPresent(drain ->
+            {
+            info.put("id", drain.getId().toString());
+            info.put("attempt", drain.getStatus().getAttempt());
+            });
+        return info;
+        }
+
+    private com.tangosol.net.MemberDrain findDrain(String operationId)
+        {
+        SafeCluster cluster = get_Cluster();
+        return cluster == null || !cluster.isRunning() ? null
+                : ((com.tangosol.internal.net.MemberDrainSupport) cluster.getLocalMember())
+                    .getDrain(java.util.UUID.fromString(operationId));
+        }
+
+    private static java.util.Map drainStatus(com.tangosol.net.MemberDrain drain)
+        {
+        return ((com.tangosol.internal.net.DefaultDrainStatus) drain.getStatus()).managementView();
+        }
+
+    /** Return the local-incarnation operation status, or an explicit not-found result. */
+    public java.util.Map getDrainStatus(String operationId)
+        {
+        com.tangosol.net.MemberDrain drain = findDrain(operationId);
+        return drain == null ? java.util.Map.of("error", "NOT_FOUND") : drainStatus(drain);
+        }
+
+    /** Request an explicit, acknowledged cancellation. */
+    public java.util.Map cancelDrain(String operationId)
+        {
+        checkReadOnly("cancelDrain");
+        com.tangosol.net.MemberDrain drain = findDrain(operationId);
+        if (drain == null)
+            {
+            return java.util.Map.of("error", "NOT_FOUND");
+            }
+        drain.cancel();
+        return drainStatus(drain);
+        }
+
+    /** Start a new attempt after a timeout or failure. */
+    public java.util.Map resumeDrain(String operationId, long timeoutMillis)
+        {
+        checkReadOnly("resumeDrain");
+        com.tangosol.net.MemberDrain drain = findDrain(operationId);
+        if (drain == null)
+            {
+            return java.util.Map.of("error", "NOT_FOUND");
+            }
+        drain.resume(java.time.Duration.ofMillis(timeoutMillis));
+        return drainStatus(drain);
+        }
+
     public void shutdown()
         {
         // import Component.Util.SafeCluster;

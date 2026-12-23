@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.oracle.coherence.guides</groupId>
+  <artifactId>member-drain</artifactId>
+  <version>${revision}</version>
+  <name>Coherence Guides - Planned Member Removal</name>
+  <properties>
+    <revision>27.01-SNAPSHOT</revision>
+    <coherence.group.id>com.oracle.coherence.ce</coherence.group.id>
+    <coherence.version>${project.version}</coherence.version>
+    <maven.compiler.release>21</maven.compiler.release>
+    <exec.mainClass>com.oracle.coherence.guides.drain.PlannedMemberRemoval</exec.mainClass>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <coherence.cluster>member-drain-${maven.build.timestamp}</coherence.cluster>
+    <coherence.wka>127.0.0.1</coherence.wka>
+    <coherence.localhost>127.0.0.1</coherence.localhost>
+    <coherence.ttl>0</coherence.ttl>
+    <coherence.cacheconfig>orders-cache-config.xml</coherence.cacheconfig>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>${coherence.group.id}</groupId>
+      <artifactId>coherence</artifactId>
+      <version>${coherence.version}</version>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.14.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.0.0</version>
+        <configuration>
+          <mainClass>${exec.mainClass}</mainClass>
+          <systemProperties>
+            <systemProperty><key>coherence.cluster</key><value>${coherence.cluster}</value></systemProperty>
+            <systemProperty><key>coherence.cacheconfig</key><value>${coherence.cacheconfig}</value></systemProperty>
+            <systemProperty><key>coherence.wka</key><value>${coherence.wka}</value></systemProperty>
+            <systemProperty><key>coherence.localhost</key><value>${coherence.localhost}</value></systemProperty>
+            <systemProperty><key>coherence.ttl</key><value>${coherence.ttl}</value></systemProperty>
+          </systemProperties>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

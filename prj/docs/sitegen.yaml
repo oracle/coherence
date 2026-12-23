@@ -84,6 +84,7 @@ backend:
                     - "docs/core/04_security_hardening.adoc"
                     - "docs/core/05_continuous_aggregation.adoc"
                     - "docs/core/06_extend_proxy_performance.adoc"
+                    - "docs/core/08_safe_member_drain.adoc"
             - title: "Container Images"
               pathprefix: "/coherence-docker"
               glyph:

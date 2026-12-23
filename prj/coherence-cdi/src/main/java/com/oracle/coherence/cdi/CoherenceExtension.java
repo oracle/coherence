@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,7 +10,6 @@ import com.oracle.coherence.cdi.events.AnnotatedMapListener;
 import com.oracle.coherence.cdi.events.EventObserverSupport;
 
 import com.tangosol.net.Coherence;
-import com.tangosol.net.SessionProvider;
 
 import com.tangosol.net.events.CoherenceLifecycleEvent;
 import com.tangosol.net.events.NamedEventInterceptor;
@@ -27,6 +26,8 @@ import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.context.Initialized;
 
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Shutdown;
+import jakarta.interceptor.Interceptor;
 
 import jakarta.enterprise.inject.Default;
 import jakarta.enterprise.inject.Instance;
@@ -122,8 +123,16 @@ public class CoherenceExtension
      */
     private <K, V> void processMapEventObservers(@Observes ProcessObserverMethod<MapEvent<K, V>, ?> event)
         {
-        m_listListener.add(new AnnotatedMapListener<>(new CdiMapEventObserver<>(event),
-                                                      event.getAnnotatedMethod().getAnnotations()));
+        var observer = new CdiMapEventObserver<K, V>(event)
+            {
+            @Override
+            public void notify(MapEvent<K, V> mapEvent)
+                {
+                if (isAsync()) super.notify(mapEvent);
+                else m_lifecycle.dispatch(() -> super.notify(mapEvent));
+                }
+            };
+        m_listListener.add(new AnnotatedMapListener<>(observer, event.getAnnotatedMethod().getAnnotations()));
         }
 
     // ---- Filter and Extractor injection support --------------------------
@@ -451,10 +460,10 @@ public class CoherenceExtension
      * @param event the event fired once the CDI container is initialized
      */
     @SuppressWarnings("unused")
-    synchronized void startServer(@Observes @Priority(1) @Initialized(ApplicationScoped.class)
+    void startServer(@Observes @Priority(1) @Initialized(ApplicationScoped.class)
                                   Object event, BeanManager beanManager)
         {
-        m_coherence = ensureCoherence(beanManager);
+        m_lifecycle.resolved(ensureCoherence(beanManager));
         }
 
     /**
@@ -494,14 +503,25 @@ public class CoherenceExtension
      * @param event the event fired before the CDI container is shut down
      */
     @SuppressWarnings("unused")
-    synchronized void stopServer(@Observes BeforeShutdown event)
+    void stopServer(@Observes BeforeShutdown event)
         {
-        SessionProvider.get().close();
-        if (m_coherence != null)
-            {
-            m_coherence.close();
-            }
-        Coherence.closeAll();
+        m_lifecycle.destroyed();
+        }
+
+    void shutdown(@Observes @Priority(Interceptor.Priority.LIBRARY_AFTER) Shutdown event)
+        {
+        m_lifecycle.containerClosing();
+        }
+
+    CdiLifecycle lifecycle()
+        {
+        return m_lifecycle;
+        }
+
+    void attach(CdiLifecycle lifecycle)
+        {
+        if (m_lifecycle.instance() != null) throw new IllegalStateException("Coherence already started");
+        m_lifecycle = lifecycle;
         }
 
     /**
@@ -511,7 +531,7 @@ public class CoherenceExtension
      */
     public Coherence getCoherence()
         {
-        return m_coherence;
+        return m_lifecycle.instance();
         }
 
     // ----- inner interface: InterceptorProvider ---------------------------
@@ -551,9 +571,9 @@ public class CoherenceExtension
             m_mapMapEventTransformerSupplier = new HashMap<>();
 
     /**
-     * The {@link Coherence} instance.
+     * The shared startup and shutdown state for this container.
      */
-    private Coherence m_coherence;
+    private volatile CdiLifecycle m_lifecycle = new CdiLifecycle();
 
     /**
      * A list of event interceptors for all discovered observer methods.

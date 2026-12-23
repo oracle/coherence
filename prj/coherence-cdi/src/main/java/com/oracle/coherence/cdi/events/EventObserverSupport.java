@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -200,11 +200,23 @@ public class EventObserverSupport
                         }
                     else
                         {
-                        m_observer.notify(event);
+                        m_dispatch.accept(() -> m_observer.notify(event));
                         }
                     }
                 }
             }
+
+        /**
+         * Associate this synchronous observer with its container's lifetime.
+         *
+         * @param dispatch  the container's synchronous dispatch function
+         */
+        public void setSynchronousDispatcher(java.util.function.Consumer<Runnable> dispatch)
+            {
+            m_dispatch = dispatch;
+            }
+
+        private java.util.function.Consumer<Runnable> m_dispatch = Runnable::run;
 
         // ---- helpers -----------------------------------------------------
 

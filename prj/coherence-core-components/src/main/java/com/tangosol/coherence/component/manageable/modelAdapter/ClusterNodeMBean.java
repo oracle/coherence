@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1141,6 +1141,37 @@ public class ClusterNodeMBean
                 });
             }
         
+        mapInfo.put("startDrain(JLjava/lang/String;)", new Object[]
+            {
+            "Begin an asynchronous safe storage-member drain. Never terminates the member.", "startDrain", "Ljava/util/Map;",
+            new String[] {"timeoutMillis", "requestId"}, new String[] {"J", "Ljava/lang/String;"}, null,
+            });
+        mapInfo.put("startDrain(JLjava/lang/String;Ljava/lang/String;)", new Object[]
+            {
+            "Begin drain only if the expected local member UID still matches.", "startDrain", "Ljava/util/Map;",
+            new String[] {"timeoutMillis", "requestId", "expectedTargetUid"},
+            new String[] {"J", "Ljava/lang/String;", "Ljava/lang/String;"}, null,
+            });
+        mapInfo.put("getDrainInfo()", new Object[]
+            {
+            "Read drain capability and current local member UID without mutation.", "getDrainInfo", "Ljava/util/Map;",
+            null, null, null,
+            });
+        mapInfo.put("getDrainStatus(Ljava/lang/String;)", new Object[]
+            {
+            "Return drain state and current evacuation readiness for this member incarnation.", "getDrainStatus", "Ljava/util/Map;",
+            new String[] {"operationId"}, new String[] {"Ljava/lang/String;"}, null,
+            });
+        mapInfo.put("resumeDrain(Ljava/lang/String;J)", new Object[]
+            {
+            "Explicitly resume a paused drain with a new attempt deadline.", "resumeDrain", "Ljava/util/Map;",
+            new String[] {"operationId", "timeoutMillis"}, new String[] {"Ljava/lang/String;", "J"}, null,
+            });
+        mapInfo.put("cancelDrain(Ljava/lang/String;)", new Object[]
+            {
+            "Request cancellation; poll status until withdrawal is acknowledged.", "cancelDrain", "Ljava/util/Map;",
+            new String[] {"operationId"}, new String[] {"Ljava/lang/String;"}, null,
+            });
         return mapInfo;
         }
     
@@ -2138,6 +2169,13 @@ public class ClusterNodeMBean
     * shutdown). The management of this node will not be available until the
     * node is restarted (manually or programmatically).
      */
+    public java.util.Map startDrain(long timeoutMillis, String requestId) { return null; }
+    public java.util.Map startDrain(long timeoutMillis, String requestId, String expectedTargetUid) { return null; }
+    public java.util.Map getDrainInfo() { return null; }
+    public java.util.Map getDrainStatus(String operationId) { return null; }
+    public java.util.Map resumeDrain(String operationId, long timeoutMillis) { return null; }
+    public java.util.Map cancelDrain(String operationId) { return null; }
+
     public void shutdown()
         {
         }

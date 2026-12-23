@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -33,6 +33,7 @@ public class ServiceMemberResource
     public void addRoutes(RequestRouter router, String sPathRoot)
         {
         router.addGet(sPathRoot, this::get);
+        router.addGet(sPathRoot + "/drain", this::getDrainStatus);
         router.addGet(sPathRoot + "/" + PROXY, this::getProxy);
         router.addGet(sPathRoot + "/" + PROXY + "/" + CONNECTIONS, this::getProxyConnections);
         router.addGet(sPathRoot + "/" + DISTRIBUTION_STATE, this::getDistributionState);
@@ -44,6 +45,14 @@ public class ServiceMemberResource
         router.addPost(sPathRoot + "/start", this::start);
         router.addPost(sPathRoot + "/stop", this::stop);
         router.addPost(sPathRoot + "/shutdown", this::shutdown);
+        }
+
+    /** Return this service member's explicit drain progress. */
+    public Response getDrainStatus(HttpRequest request)
+        {
+        return response(getResponseFromMBeanOperation(request,
+                getQuery(request, request.getFirstPathParameter(SERVICE_NAME), request.getFirstPathParameter(MEMBER_KEY)),
+                "drain", "getDrainStatus"));
         }
 
     // ----- GET API --------------------------------------------------------

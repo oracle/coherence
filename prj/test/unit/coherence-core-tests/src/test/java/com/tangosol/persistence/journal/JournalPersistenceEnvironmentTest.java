@@ -26,7 +26,7 @@ import com.tangosol.persistence.GUIDHelper;
 import com.tangosol.persistence.GUIDHelperTest;
 
 import com.tangosol.net.Cluster;
-import com.tangosol.net.Member;
+import com.tangosol.net.LocalMember;
 import com.tangosol.net.PartitionedService;
 import com.tangosol.net.ServiceInfo;
 
@@ -694,7 +694,7 @@ public class JournalPersistenceEnvironmentTest
         PartitionedService service = mock(PartitionedService.class);
         ServiceInfo        info    = mock(ServiceInfo.class);
         Cluster            cluster = mock(Cluster.class);
-        Member             member  = mock(Member.class);
+        LocalMember        member  = mock(LocalMember.class);
 
         when(service.getPartitionCount()).thenReturn(257);
         when(service.getInfo()).thenReturn(info);

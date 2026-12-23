@@ -1,0 +1,108 @@
+///////////////////////////////////////////////////////////////////////////////
+    Copyright (c) 2026, Oracle and/or its affiliates.
+
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+///////////////////////////////////////////////////////////////////////////////
+= Planned Member Removal
+:toc: left
+
+== Why Drain a Member?
+
+A planned removal should retain protection against an independent member failure
+while data moves. With one backup, a primary and its backup are the two live
+copies; releasing either before its replacement commits can create a window
+with only one copy. Checking HA before and after removal does not cover that window.
+
+Drain evacuates the local member while its existing replicas remain active.
+Only after the member has no primary or backup ownership and the surviving
+members satisfy the replica policy should the application stop it. A timeout
+leaves the member running and excluded from new final placement.
+
+== Prerequisites
+
+Use Java 21 or later and a Coherence build containing the local member drain API.
+The example uses one synchronous backup. It needs two eligible storage
+survivors in addition to the member being removed.
+
+== Run the Storage Members
+
+Replace `<coherence-version>` with the version of the supporting build.
+
+[source,bash]
+----
+mvn -Drevision=<coherence-version> package dependency:copy-dependencies -DincludeScope=runtime -Dmdep.overWriteSnapshots=true
+----
+
+Choose a unique cluster name and use the same name in each terminal. In two
+terminals, start ordinary survivors from this directory:
+
+[source,bash]
+----
+java -cp 'target/classes:target/dependency/*' \
+  -Dcoherence.cluster=<unique-cluster-name> \
+  -Dcoherence.cacheconfig=orders-cache-config.xml \
+  -Dcoherence.wka=127.0.0.1 -Dcoherence.localhost=127.0.0.1 -Dcoherence.ttl=0 \
+  -Djava.net.preferIPv4Stack=true \
+  com.tangosol.net.Coherence
+----
+
+In a third terminal, start the drain-enabled member with the same properties:
+
+[source,bash]
+----
+java -cp 'target/classes:target/dependency/*' \
+  -Dcoherence.cluster=<unique-cluster-name> \
+  -Dcoherence.cacheconfig=orders-cache-config.xml \
+  -Dcoherence.wka=127.0.0.1 -Dcoherence.localhost=127.0.0.1 -Dcoherence.ttl=0 \
+  -Djava.net.preferIPv4Stack=true \
+  com.oracle.coherence.guides.drain.PlannedMemberRemoval 120000
+----
+
+The member prints its PID. Wait for startup, then send `kill -TERM <pid>` from
+another terminal. Coherence drains its storage, logs the status, closes its
+sessions, and releases JVM shutdown. The timeout argument is in milliseconds.
+The supplied cache configuration starts Orders with local storage and one backup.
+Stop the survivors after the example completes.
+
+== Let Coherence Own the Lifecycle
+
+[source,java]
+----
+include::src/main/java/com/oracle/coherence/guides/drain/PlannedMemberRemoval.java[tag=drain]
+----
+
+`run()` starts Coherence and keeps the calling thread alive until actual closure.
+`withDrainOnShutdown(timeout)` applies the same timeout to asynchronous
+`shutdown()`, blocking `close()`, and SIGTERM handling. The two survivors use
+ordinary shutdown. The application needs no executor or JVM hook.
+
+To start evacuation independently in a running application, keep the handle
+returned by the local member.
+
+[source,java]
+----
+var drain = coherence.getCluster().getLocalMember()
+        .drain(Duration.ofMinutes(2));
+var completion = drain.whenDrained();
+----
+
+Use `drain.getStatus().getServiceProgress()` to check individual services.
+The completion stage succeeds only after evacuation. Check the latest
+`drain.getStatus().isReadyToStop()` before stopping the member. Configured
+shutdown can reuse this drain.
+
+To observe a blocked drain, start only one survivor and use a 3000 ms timeout.
+The attempt times out and leaves the member running with its placement
+exclusion. During JVM shutdown, Coherence holds its hooks for intervention. An administrator can resolve capacity and use the
+management API to resume and verify evacuation before explicitly terminating
+the process. A programmatic subsequent `shutdown()` request also resumes a
+retained operation. Cancellation alone does not terminate the process.
+
+For the Java and REST recovery procedures, see
+<<docs/core/08_safe_member_drain.adoc#recover-drain,Recover from a Timeout>>.
+
+SIGKILL and external termination deadlines can still kill a held JVM. For safe
+Operator scale-in, drain before initiating Pod deletion. This example demonstrates
+planned removal of one member. Shutting down an entire cluster requires a
+separate plan.

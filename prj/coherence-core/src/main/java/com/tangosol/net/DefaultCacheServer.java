@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -885,7 +885,11 @@ public class DefaultCacheServer
     /**
     * Shutdown hook thread.
     */
-    protected Thread m_threadShutdown = makeThread(null, this::stopMonitoring, null);
+    protected Thread m_threadShutdown = makeThread(null, () ->
+        {
+        com.tangosol.internal.net.CoherenceLifecycle.onJvmShutdown();
+        stopMonitoring();
+        }, null);
 
     /**
      * The {@link LifecycleListener}s to be notified of lifecycle events

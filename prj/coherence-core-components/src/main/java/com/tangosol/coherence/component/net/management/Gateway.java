@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -328,6 +328,12 @@ public class Gateway
     // From interface: com.tangosol.net.management.Registry
     public boolean allHealthChecksReady()
         {
+        if (getCluster() != null && getCluster().isRunning() && getCluster().getLocalMember() != null
+                && getCluster().getLocalMember().isDraining())
+            {
+            return false;
+            }
+
         // import com.oracle.coherence.common.base.Logger;
         // import com.tangosol.util.HealthCheck;
         // import java.util.Map;

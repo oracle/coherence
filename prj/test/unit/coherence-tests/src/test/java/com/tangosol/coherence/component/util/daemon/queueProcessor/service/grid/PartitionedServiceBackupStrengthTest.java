@@ -12,6 +12,7 @@ import com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMem
 
 import com.tangosol.net.partition.Ownership;
 import com.tangosol.net.partition.PartitionSet;
+import com.tangosol.net.partition.SimpleAssignmentStrategy;
 import com.tangosol.net.partition.VersionedOwnership;
 
 import org.junit.Test;
@@ -19,11 +20,13 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -175,6 +178,93 @@ public class PartitionedServiceBackupStrengthTest
         assertFalse(distribution.defer(12, 1, 16));
         }
 
+    @Test
+    public void shouldRecoverOnlyAvailableStoreOnDrainingMember()
+        {
+        TestService service = new TestService(1);
+        service.version = "admitted";
+        service.assignments[12] = new int[] {0, 0};
+        TestManager manager = new TestManager(new TestDistribution(service));
+        manager.setOwnershipMembers(service.members);
+        manager.setOwnershipLeavingMembers(Set.of());
+        PartitionSet orphan = service.instantiatePartitionSet(12);
+        Member store = service.members.getMember(17);
+        manager.analyzeOrphans(new BoundStrategy(manager), Map.of(store, orphan));
+        assertNotNull(manager.getSuggestionMap());
+        assertEquals(17, ownershipFor(manager.getSuggestionMap(), 12).getPrimaryOwner());
+
+        // the recovery exception must not leak into planned assignment
+        manager.setSuggestionMap(null);
+        manager.suggest(orphan, owners(17, 0));
+        assertNull(manager.getSuggestionMap());
+        }
+
+    @Test
+    public void shouldPreferNonDrainingStoreWhenBothCanRecover()
+        {
+        TestService service = new TestService(1);
+        service.version = "admitted";
+        service.assignments[12] = new int[] {0, 0};
+        TestManager manager = new TestManager(new TestDistribution(service));
+        manager.setOwnershipMembers(service.members);
+        manager.setOwnershipLeavingMembers(Set.of());
+        PartitionSet orphan = service.instantiatePartitionSet(12);
+        manager.analyzeOrphans(new BoundStrategy(manager),
+                Map.of(service.members.getMember(17), orphan, service.members.getMember(14), orphan));
+        assertEquals(14, ownershipFor(manager.getSuggestionMap(), 12).getPrimaryOwner());
+        }
+
+    @Test
+    public void shouldIgnorePlanDeliveredAfterDrainBarrier()
+        {
+        TestService service = new TestService(1);
+        TestDistribution distribution = new TestDistribution(service);
+        var update = plan(service, 17);
+        service.version = "admitted";
+        distribution.clearAdvice(service.instantiatePartitionSet(true));
+        distribution.onDistributionPlanUpdate(update);
+        assertTrue(distribution.processPendingChanges());
+        assertEquals(0, service.transfers);
+        }
+
+    @Test
+    public void shouldDiscardQueuedPlanWhenDrainVersionChanges()
+        {
+        TestService service = new TestService(1);
+        TestDistribution distribution = new TestDistribution(service);
+        distribution.onDistributionPlanUpdate(plan(service, 20));
+        service.version = "admitted";
+        assertTrue(distribution.processPendingChanges());
+        assertEquals(0, service.transfers);
+        }
+
+    @Test
+    public void shouldDispatchCurrentPlan()
+        {
+        TestService service = new TestService(1);
+        TestDistribution distribution = new TestDistribution(service);
+        distribution.onDistributionPlanUpdate(plan(service, 17));
+        assertFalse(distribution.processPendingChanges());
+        assertEquals(1, service.transfers);
+        }
+
+    private static PartitionedService.DistributionPlanUpdate plan(TestService service, int backup)
+        {
+        var update = new PartitionedService.DistributionPlanUpdate();
+        update.setFromMember(service.members.getMember(14));
+        update.setUpdateMap(Map.of(owners(24, backup), service.instantiatePartitionSet(11)));
+        update.setTargetStrength(PartitionedService.BACKUP_STRENGTH_MACHINE);
+        return update;
+        }
+
+    private static class BoundStrategy extends SimpleAssignmentStrategy
+        {
+        BoundStrategy(TestManager manager)
+            {
+            m_manager = manager;
+            }
+        }
+
     private static Ownership owners(int... members)
         {
         Ownership owners = new Ownership(members.length - 1);
@@ -247,6 +337,45 @@ public class PartitionedServiceBackupStrengthTest
             return members;
             }
 
+        @Override
+        public Member getThisMember()
+            {
+            return members.getMember(24);
+            }
+
+        @Override
+        String getMemberDrainVersion()
+            {
+            return version;
+            }
+
+        @Override
+        public boolean isMemberDrainAllowed()
+            {
+            return false;
+            }
+
+        @Override
+        public int getMemberDrainStrength()
+            {
+            return BACKUP_STRENGTH_MACHINE;
+            }
+
+        @Override
+        public Set<com.tangosol.net.Member> getOwnershipDrainingMembers()
+            {
+            return version == null ? Set.of() : Set.of(members.getMember(17));
+            }
+
+        @Override
+        public int transferBackup(Member target, PartitionSet parts, int index, int count)
+            {
+            transfers += count;
+            return count;
+            }
+
+        String version;
+        int transfers;
         final int backups;
         final int[][] assignments = new int[13][];
         final ServiceMemberSet members = new ServiceMemberSet();
@@ -258,6 +387,7 @@ public class PartitionedServiceBackupStrengthTest
             {
             super(null, null, false);
             setId(id);
+            setUid32(new com.tangosol.util.UUID());
             setMachineId(machine);
             setRackName(rack);
             setSiteName(site);

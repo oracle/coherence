@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -314,8 +314,8 @@ public class MasterMemberSet
     // Declared at the super level
     public synchronized com.tangosol.util.ObservableMap ensureMemberConfigMap(int i)
         {
-        // as of Coherence 12.1.2, ClusterService no longer uses the MemberConfigMap
-        return null;
+        // member-drain capability and replicated intent use the existing welcome map
+        return super.ensureMemberConfigMap(i);
         }
     
     /**

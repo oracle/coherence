@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -9,12 +9,14 @@ package com.tangosol.net;
 import com.tangosol.application.Context;
 import com.tangosol.net.events.EventInterceptor;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Objects;
 import java.util.ServiceLoader;
 
 /**
@@ -103,6 +105,26 @@ public interface CoherenceConfiguration
         {
         return Coherence.DEFAULT_NAME;
         }
+
+    /**
+     * Return the timeout for each drain attempt during shutdown.
+     *
+     * @return the configured timeout, or empty for ordinary shutdown
+     * @since 27.01
+     */
+    default Optional<Duration> getDrainTimeout()
+        {
+        return Optional.empty();
+        }
+
+    /**
+     * Return whether Coherence handles JVM shutdown automatically. A framework
+     * selecting false must invoke shutdown before its own teardown completes.
+     *
+     * @return whether automatic shutdown handling is enabled
+     * @since 27.01
+     */
+    default boolean isShutdownHookEnabled() { return true; }
 
     // ----- inner class: Builder -------------------------------------------
 
@@ -338,6 +360,36 @@ public interface CoherenceConfiguration
             }
 
         /**
+         * Require successful evacuation of the local member before shutdown.
+         * All cluster member instances sharing that member must select the same
+         * timeout and shutdown hook setting. A failed attempt leaves storage
+         * running. A later shutdown request can retry the drain.
+         *
+         * @param timeout  the timeout per attempt, from one millisecond to seven days
+         * @return this builder
+         * @throws IllegalArgumentException if the timeout is outside the supported range
+         * @since 27.01
+         */
+        public Builder withDrainOnShutdown(Duration timeout)
+            {
+            m_drainTimeout = com.tangosol.internal.net.DrainOptions.validateTimeout(timeout);
+            return this;
+            }
+
+        /**
+         * Select automatic JVM handling or externally managed shutdown.
+         *
+         * @param enabled  whether Coherence owns JVM shutdown handling
+         * @return this builder
+         * @since 27.01
+         */
+        public Builder withShutdownHook(boolean enabled)
+            {
+            m_shutdownHookEnabled = enabled;
+            return this;
+            }
+
+        /**
          * Build a {@link CoherenceConfiguration} from this {@link Builder}.
          *
          * @return  a {@link CoherenceConfiguration} created from this {@link Builder}
@@ -396,6 +448,9 @@ public interface CoherenceConfiguration
          * The Context application context to associate to the {@link Coherence} instance
          */
         private Context m_context;
+
+        private Duration m_drainTimeout;
+        private boolean m_shutdownHookEnabled = true;
         }
 
     // ----- inner class: SimpleConfig --------------------------------------
@@ -425,6 +480,8 @@ public interface CoherenceConfiguration
             f_mapConfig       = Collections.unmodifiableMap(new HashMap<>(mapConfig));
             f_listInterceptor = Collections.unmodifiableList(new ArrayList<>(builder.f_listInterceptor));
             f_context         = builder.m_context;
+            f_drainTimeout = builder.m_drainTimeout;
+            f_shutdownHookEnabled = builder.m_shutdownHookEnabled;
             f_sDefaultSession = builder.m_sDefaultSession == null ? Coherence.DEFAULT_NAME : builder.m_sDefaultSession;
             }
 
@@ -460,6 +517,12 @@ public interface CoherenceConfiguration
             return f_sDefaultSession;
             }
 
+        @Override
+        public Optional<Duration> getDrainTimeout() { return Optional.ofNullable(f_drainTimeout); }
+
+        @Override
+        public boolean isShutdownHookEnabled() { return f_shutdownHookEnabled; }
+
         // ----- data members ---------------------------------------------------
 
         /**
@@ -486,5 +549,8 @@ public interface CoherenceConfiguration
          * The name of the default session.
          */
         private final String f_sDefaultSession;
+
+        private final Duration f_drainTimeout;
+        private final boolean f_shutdownHookEnabled;
         }
     }

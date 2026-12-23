@@ -21,6 +21,7 @@ import com.tangosol.io.ReadBuffer;
 import com.tangosol.io.WriteBuffer.BufferOutput;
 
 import com.tangosol.net.Cluster;
+import com.tangosol.net.LocalMember;
 import com.tangosol.net.Member;
 import com.tangosol.net.MemberIdentity;
 import com.tangosol.net.PartitionedService;
@@ -164,7 +165,7 @@ public class CachePersistenceHelperTest
         PartitionedService service = mock(PartitionedService.class);
         ServiceInfo        info    = mock(ServiceInfo.class);
         Cluster            cluster = mock(Cluster.class);
-        Member             member  = mock(Member.class);
+        LocalMember        member  = mock(LocalMember.class);
 
         when(service.getPartitionCount()).thenReturn(257);
         when(service.getInfo()).thenReturn(info);
@@ -444,7 +445,7 @@ public class CachePersistenceHelperTest
         PartitionedService service = mock(PartitionedService.class);
         ServiceInfo        info    = mock(ServiceInfo.class);
         Cluster            cluster = mock(Cluster.class);
-        Member             member  = mock(Member.class);
+        LocalMember        member  = mock(LocalMember.class);
 
         when(service.getPartitionCount()).thenReturn(257);
         when(service.getInfo()).thenReturn(info);
@@ -586,7 +587,7 @@ public class CachePersistenceHelperTest
         PartitionedService service = mock(PartitionedService.class);
         ServiceInfo        info    = mock(ServiceInfo.class);
         Cluster            cluster = mock(Cluster.class);
-        Member             member  = mock(Member.class);
+        LocalMember        member  = mock(LocalMember.class);
 
         when(service.getPartitionCount()).thenReturn(257);
         when(service.getInfo()).thenReturn(info);

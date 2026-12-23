@@ -422,6 +422,47 @@ public class ServiceModel
             : serviceDist.getBackupCountOpt();
         }
     
+    /**
+     * Return this service's progress in the local member's current drain.
+     * This is an operation so existing model snapshot encodings stay unchanged.
+     *
+     * @return the local service drain observation
+     * @since 27.01
+     */
+    public java.util.Map getDrainStatus()
+        {
+        Grid service = get_ServiceImpl();
+        if (service != null)
+            {
+            com.tangosol.coherence.component.net.Cluster cluster =
+                    (com.tangosol.coherence.component.net.Cluster) service.getCluster();
+            var member = cluster.getLocalMember();
+            var drain = member == null ? null : member.getCurrentDrain().orElse(null);
+            if (drain != null)
+                {
+                var status = drain.getStatus();
+                var progress = status.getServiceProgress().get(service.getServiceName());
+                java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+                result.put("id", status.getId().toString());
+                result.put("attempt", status.getAttempt());
+                result.put("state", status.getState().name());
+                result.put("targetUid", status.getTargetUuid().toString());
+                result.put("readyToStop", progress != null && status.isReadyToStop());
+                if (progress != null)
+                    {
+                    result.put("service", service.getServiceName());
+                    result.put("remainingOwnership", progress.remainingOwnership());
+                    result.put("transferParticipants", progress.transferParticipants());
+                    result.put("requiredBackups", progress.requiredBackups());
+                    result.put("requiredStrength", progress.requiredStrength().getCode());
+                    result.put("capacityEstimate", "unavailable");
+                    }
+                return result;
+                }
+            }
+        return java.util.Map.of("state", "NONE", "readyToStop", false);
+        }
+
     // Declared at the super level
     /**
      * Getter for property Description.<p>

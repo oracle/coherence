@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.net.security;
@@ -39,6 +39,13 @@ import java.security.BasicPermission;
  *       intercept any access or mutation requests to any caches and have access
  *       to any data that flows into and from those caches.
  *    </td>
+ * </tr>
+ *
+ * <tr>
+ *   <td>Member.drain</td>
+ *   <td>Starting, resuming, or cancelling an explicit local member drain</td>
+ *   <td>This allows changes to the member's storage placement eligibility.
+ *       Cluster service control permissions are also checked for each mutation.</td>
  * </tr>
  *
  * <tr>

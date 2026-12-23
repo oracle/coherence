@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -66,6 +66,17 @@ public interface DistributionManager
      * @return the set of ownership-enabled members that are leaving
      */
     public Set<Member> getOwnershipLeavingMembers();
+
+    /**
+     * Return the current constraints on evacuation and new placement.
+     *
+     * @return a snapshot of the drain context for this analysis
+     * @since 27.01
+     */
+    default DrainContext getDrainContext()
+        {
+        return DrainContext.EMPTY;
+        }
 
     /**
      * Return the set of partitions for which the specified member owns the

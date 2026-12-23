@@ -1,5 +1,5 @@
 ///////////////////////////////////////////////////////////////////////////////
-    Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+    Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
     Licensed under the Universal Permissive License v 1.0 as shown at
     https://oss.oracle.com/licenses/upl.
@@ -31,6 +31,13 @@ bootstrap a Coherence instance.
 [link=examples/guides/070-coherence-extend/README.adoc]
 --
 Provides a guide for clients to connect to a Coherence Cluster via Coherence*Extend.
+--
+
+[CARD]
+.Planned Member Removal
+[link=examples/guides/095-member-drain/README.adoc]
+--
+Drain a local storage member asynchronously before planned removal.
 --
 
 [CARD]

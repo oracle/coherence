@@ -48,6 +48,7 @@ public class SimpleAssignmentStrategyTest
 
         DistributionManager manager = mock(DistributionManager.class);
         when(manager.getService()).thenReturn(service);
+        when(manager.getDrainContext()).thenReturn(DrainContext.EMPTY);
         when(manager.getOwnershipMembers()).thenReturn(new LinkedHashSet<>(Arrays.asList(memberOne, memberTwo)));
         when(manager.getOwnershipLeavingMembers()).thenReturn(Collections.emptySet());
         when(manager.getMember(1)).thenReturn(memberOne);

@@ -23,6 +23,7 @@ import com.tangosol.coherence.config.scheme.ServiceScheme;
 import com.tangosol.internal.health.HealthCheckWrapper;
 
 import com.tangosol.internal.net.ConfigurableCacheFactorySession;
+import com.tangosol.internal.net.CoherenceLifecycle;
 import com.tangosol.internal.net.SystemSessionConfiguration;
 
 import com.tangosol.internal.net.metrics.MetricsHttpHelper;
@@ -128,6 +129,7 @@ public class Coherence
         f_config     = Objects.requireNonNull(config);
         f_mode       = mode;
         f_sName      = config.getName();
+        f_lifecycle  = new CoherenceLifecycle(this, this::closeInternal, Coherence::closeSharedResources);
         f_registry   = new SimpleResourceRegistry();
         f_dispatcher = new CoherenceEventDispatcher(this);
         f_health     = new HealthCheckWrapper(new CoherenceHealth(), HealthCheckWrapper.SUBTYPE_COHERENCE);
@@ -726,6 +728,7 @@ public class Coherence
      * <b>
      * If starting {@link Coherence} instances ensured the Coherence {@link Cluster}
      * instance then calling this method will also fully shutdown Coherence.
+     * </b>
      */
     @SuppressWarnings("OptionalAssignedToNull")
     public static void closeAll()
@@ -735,10 +738,19 @@ public class Coherence
         if (map != null)
             {
             List<Coherence> list = new ArrayList<>(map.values());
+            // validate and complete any required member drain before closing other instances
+            list.stream().filter(instance -> instance.isStarted() || instance.m_fStarting)
+                    .filter(instance -> instance.getConfiguration().getDrainTimeout().isPresent())
+                    .forEach(Coherence::close);
             list.forEach(Coherence::close);
             list.clear();
             }
 
+        CoherenceLifecycle.cleanup(Coherence::closeSharedResources);
+        }
+
+    private static void closeSharedResources()
+        {
         if (s_systemServiceMonitor != null)
             {
             s_systemServiceMonitor.close();
@@ -1060,7 +1072,7 @@ public class Coherence
      */
     public CompletableFuture<Coherence> whenStarted()
         {
-        return f_futureStarted;
+        return f_futureStarted.copy();
         }
 
     /**
@@ -1072,7 +1084,7 @@ public class Coherence
      */
     public CompletableFuture<Void> whenClosed()
         {
-        return f_futureClosed;
+        return f_futureClosed.copy();
         }
 
     /**
@@ -1132,11 +1144,18 @@ public class Coherence
         long cMillis = timeout == null
                 ? DEFAULT_START_TIMEOUT.as(Duration.Magnitude.MILLI)
                 : Math.max(1, timeout.as(Duration.Magnitude.MILLI));
-        try (Timeout ignored = Timeout.after(cMillis))
+        try
             {
-            start(true);
+            return start().get(cMillis, java.util.concurrent.TimeUnit.MILLISECONDS);
             }
-        return this;
+        catch (java.util.concurrent.TimeoutException error)
+            {
+            throw new InterruptedException("Coherence startup exceeded " + cMillis + " milliseconds");
+            }
+        catch (java.util.concurrent.ExecutionException error)
+            {
+            throw Base.ensureRuntimeException(error.getCause());
+            }
         }
 
     /**
@@ -1150,7 +1169,8 @@ public class Coherence
      */
     public CompletableFuture<Coherence> start()
         {
-        return start(false);
+        // callers may cancel or complete their view without affecting the lifecycle
+        return start(false).copy();
         }
 
     /**
@@ -1179,95 +1199,95 @@ public class Coherence
      */
     private CompletableFuture<Coherence> start(boolean fRunOnCallingThread)
         {
+        // a shutdown interceptor may be waiting for a startup interceptor that calls start() again
         assertNotClosed();
-        if (m_fStarted)
+        if (m_fStarting || m_fStarted)
             {
             return f_futureStarted;
             }
 
+        Throwable registrationFailure = null;
         synchronized (this)
             {
             assertNotClosed();
-            if (m_fStarted)
+            if (m_fStarting || m_fStarted)
                 {
                 return f_futureStarted;
                 }
 
-            f_dispatcher.dispatchStarting();
-
             try
                 {
-                Runnable runnable = () ->
-                    {
-                    ContainerContext context = f_config.getApplicationContext()
-                            .map(Context::getContainerContext)
-                            .orElse(null);
-
-                    if (context != null)
-                        {
-                        ContainerContext contextCurrent = context.getCurrentThreadContext();
-                        if (contextCurrent == null ||
-                           !contextCurrent.getDomainPartition().equals(context.getDomainPartition()))
-                            {
-                            throw new IllegalStateException("start() called out of context");
-                            }
-
-                        if (!context.isGlobalDomainPartition())
-                            {
-                            context = context.getGlobalContext();
-                            context.setCurrentThreadContext();
-                            }
-                        else
-                            {
-                            // null context indicates we don't need to reset the thread context
-                            context = null;
-                            }
-                        }
-
-                    try
-                        {
-                        if (f_mapServer.isEmpty())
-                            {
-                            startInternal();
-                            }
-
-                        f_mapServer.values().forEach(holder -> holder.getServer().waitForServiceStart());
-                        m_fStarted = true;
-                        f_futureStarted.complete(this);
-                        f_dispatcher.dispatchStarted();
-                        }
-                    catch (Throwable thrown)
-                        {
-                        Logger.err(thrown);
-                        f_futureStarted.completeExceptionally(thrown);
-                        }
-                    finally
-                        {
-                        if (context != null)
-                            {
-                            context.resetCurrentThreadContext();
-                            }
-                        }
-                    };
-
-                if (fRunOnCallingThread)
-                    {
-                    runnable.run();
-                    }
-                else
-                    {
-                    Thread t = Base.makeThread(null , runnable,
-                            isDefaultInstance() ? "Coherence" : "Coherence:" + f_sName);
-                    t.setDaemon(true);
-                    t.start();
-                    }
+                f_lifecycle.starting();
+                m_fStarting = true;
                 }
-            catch (Throwable thrown)
+            catch (Throwable failure)
                 {
-                f_futureStarted.completeExceptionally(thrown);
+                // Hook registration can lose a race with Runtime shutdown. No services
+                // have started, so retire this registration without dispatching stop events.
+                m_fClosed = true;
+                registrationFailure = failure;
                 }
             }
+        if (registrationFailure != null)
+            {
+            unregisterInstance();
+            f_futureClosed.complete(null);
+            f_futureStarted.completeExceptionally(registrationFailure);
+            return f_futureStarted;
+            }
 
+        Runnable startup = () ->
+            {
+            m_startupThread = Thread.currentThread();
+            ContainerContext context = null;
+            try
+                {
+                context = f_config.getApplicationContext().map(Context::getContainerContext).orElse(null);
+                if (context != null)
+                    {
+                    ContainerContext current = context.getCurrentThreadContext();
+                    if (current == null || !current.getDomainPartition().equals(context.getDomainPartition()))
+                        throw new IllegalStateException("start() called out of context");
+                    if (!context.isGlobalDomainPartition()) context = context.getGlobalContext();
+                    else context = null;
+                    if (context != null) context.setCurrentThreadContext();
+                    }
+                f_dispatcher.dispatchStarting();
+                if (f_mapServer.isEmpty()) startInternal();
+                f_mapServer.values().forEach(holder -> holder.getServer().waitForServiceStart());
+                m_fStarted = true;
+                m_fStarting = false;
+                f_futureStarted.complete(this);
+                if (!m_fClosed) f_dispatcher.dispatchStarted();
+                }
+            catch (Throwable error)
+                {
+                Logger.err(error);
+                closeInternal();
+                f_futureStarted.completeExceptionally(error);
+                }
+            finally
+                {
+                m_startupThread = null;
+                if (context != null) context.resetCurrentThreadContext();
+                }
+            };
+        try
+            {
+            if (fRunOnCallingThread) startup.run();
+            else
+                {
+                Thread thread = Base.makeThread(null, startup,
+                        isDefaultInstance() ? "Coherence" : "Coherence:" + f_sName);
+                thread.setDaemon(true);
+                thread.start();
+                }
+            }
+        catch (Throwable error)
+            {
+            closeInternal();
+            f_futureStarted.completeExceptionally(error);
+            }
         return f_futureStarted;
         }
 
@@ -1281,7 +1301,68 @@ public class Coherence
      */
     @SuppressWarnings({"OptionalAssignedToNull"})
     @Override
-    public synchronized void close()
+    public void close()
+        {
+        if (CoherenceLifecycle.isShutdownThread())
+            {
+            if (m_fClosed) return;
+            throw new IllegalStateException("Use asynchronous shutdown() from a lifecycle callback");
+            }
+        if (m_fStarting && Thread.currentThread() == m_startupThread)
+            throw new IllegalStateException("Use asynchronous shutdown() from a startup lifecycle callback");
+        shutdown().toCompletableFuture().join();
+        }
+
+    /**
+     * Execute the configured shutdown policy asynchronously. Concurrent requests
+     * share an attempt. An unsuccessful drain leaves storage running and does
+     * not complete {@link #whenClosed()}; a later request resumes the drain.
+     *
+     * @return a stage that completes when all participating instances have closed
+     * @since 27.01
+     */
+    public java.util.concurrent.CompletionStage<Void> shutdown()
+        {
+        return f_lifecycle.shutdown();
+        }
+
+    /**
+     * Start this instance and keep the calling thread alive until fully closed.
+     * Automatic JVM handling follows {@link CoherenceConfiguration#isShutdownHookEnabled()}.
+     * Startup failures are propagated after partial startup is cleaned up.
+     *
+     * @since 27.01
+     */
+    public void run()
+        {
+        start().join();
+        whenClosed().join();
+        f_lifecycle.awaitShutdown();
+        }
+
+    // The shutdown caller may use a sibling loader with an identically named instance.
+    private void unregisterInstance()
+        {
+        s_instanceLock.lock();
+        try
+            {
+            Map<String, Coherence> map = m_registration;
+            m_registration = null;
+            if (map != null && map.remove(f_sName, this) && map.isEmpty())
+                {
+                s_mapByLoader.forEach((loader, registered) ->
+                    {
+                    if (registered == map) s_mapByLoader.remove(loader);
+                    });
+                }
+            }
+        finally
+            {
+            s_instanceLock.unlock();
+            }
+        }
+
+    private synchronized void closeInternal()
         {
         if (m_fClosed)
             {
@@ -1292,8 +1373,8 @@ public class Coherence
         m_fClosed = true;
         try
             {
-            removeInstance(f_sName);
-            if (m_fStarted)
+            unregisterInstance();
+            if (m_fStarted || !f_mapServer.isEmpty() || !f_mapSession.isEmpty())
                 {
                 m_fStarted = false;
 
@@ -1364,6 +1445,11 @@ public class Coherence
 
             getCluster().getManagement().unregister(f_health);
 
+            stopMetrics();
+            f_dispatcher.dispatchStopped();
+            f_registry.dispose();
+            m_fStarting = false;
+            f_lifecycle.closed();
             f_futureClosed.complete(null);
             }
         catch (Throwable thrown)
@@ -1372,10 +1458,7 @@ public class Coherence
             f_futureClosed.completeExceptionally(thrown);
             }
 
-        stopMetrics();
-
-        f_dispatcher.dispatchStopped();
-        f_registry.dispose();
+        f_lifecycle.closed();
         }
 
     private boolean isNotGarSession(SessionConfiguration configuration)
@@ -1611,7 +1694,7 @@ public class Coherence
         catch (Throwable t)
             {
             Logger.err("Failed to start Coherence instance " + f_sName + " mode=" + f_mode, t);
-            close();
+            throw Base.ensureRuntimeException(t);
             }
 
         if (f_mode.isClusterMember())
@@ -2201,9 +2284,18 @@ public class Coherence
 
         protected Coherence build(ClassLoader loader, boolean fAllowDuplicate)
             {
-            Coherence              coherence = new Coherence(f_config, f_mode);
-            Map<String, Coherence> map       = ensureInstanceMap(loader);
-            Coherence              prev      = map.putIfAbsent(f_config.getName(), coherence);
+            Coherence coherence = new Coherence(f_config, f_mode);
+            Coherence prev;
+            s_instanceLock.lock();
+            try
+                {
+                coherence.m_registration = ensureInstanceMap(loader);
+                prev = coherence.m_registration.putIfAbsent(f_config.getName(), coherence);
+                }
+            finally
+                {
+                s_instanceLock.unlock();
+                }
             if (prev != null)
                 {
                 if (!fAllowDuplicate)
@@ -2378,7 +2470,8 @@ public class Coherence
         @Override
         public boolean isReady()
             {
-            return Coherence.this.isStarted();
+            return Coherence.this.isStarted() && CacheFactory.getCluster().isRunning()
+                    && !CacheFactory.getCluster().getLocalMember().isDraining();
             }
 
         @Override
@@ -2552,6 +2645,13 @@ public class Coherence
      * A flag indicating whether this {@link Coherence} instance is started.
      */
     private volatile boolean m_fStarted = false;
+
+    private volatile boolean m_fStarting;
+    private volatile Thread m_startupThread;
+    private final CoherenceLifecycle f_lifecycle;
+
+    /** Exact registration map, guarded by s_instanceLock. */
+    private Map<String, Coherence> m_registration;
 
     /**
      * A flag indicating whether this {@link Coherence} instance is stopped.

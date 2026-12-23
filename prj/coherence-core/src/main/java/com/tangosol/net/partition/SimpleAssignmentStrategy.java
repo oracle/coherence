@@ -211,6 +211,8 @@ public class SimpleAssignmentStrategy
         PartitionSet        partsLost   = new PartitionSet(cPartitions);
         Member[]            aMember     = ctx.getOwnershipMembersList();
         List<OrphanRecovery> listRecover = new ArrayList<>();
+        DrainContext drain = getManager().getDrainContext();
+        Set<Member> draining = drain.getDrainingMembers();
 
         for (int iPart = 0; iPart < cPartitions; iPart++)
             {
@@ -232,6 +234,17 @@ public class SimpleAssignmentStrategy
                         return parts != null && parts.contains(iPartition);
                         });
 
+                if (cMembers > 1 && !draining.isEmpty())
+                    {
+                    // prefer an eligible store, but never discard the last usable copy
+                    Member[] eligible = Arrays.copyOf(aCandidates, cMembers);
+                    int count = filterArray(eligible, member -> !draining.contains(member));
+                    if (count > 0)
+                        {
+                        aCandidates = eligible;
+                        cMembers = count;
+                        }
+                    }
                 if (cMembers == 0)
                     {
                     // nothing to recover from; simply balance the assignments
@@ -288,7 +301,7 @@ public class SimpleAssignmentStrategy
                                  ctx.instantiateLoadComparator(true),
                                  ctx.instantiateDefaultComparator());
 
-            int cMembers = filterSort(aCandidates, comparator, AlwaysFilter.INSTANCE);
+            int cMembers = filterSort(aCandidates, comparator, member -> !draining.contains(member));
             if (cMembers > 0)
                 {
                 ctx.transitionPartition(iPart, 0, null, aCandidates[0]);
@@ -355,6 +368,37 @@ public class SimpleAssignmentStrategy
      */
     public long analyzeDistribution()
         {
+        DrainContext drain = getManager().getDrainContext();
+        Set<Member> draining = drain.getDrainingMembers();
+        if (!draining.isEmpty())
+            {
+            boolean owned = false;
+            for (Member member : draining)
+                {
+                for (int index = 0; index <= getBackupCount(); index++)
+                    {
+                    owned |= !getManager().getOwnedPartitions(member, index).isEmpty();
+                    }
+                }
+            if (owned || !drain.isEvacuationAllowed()
+                    || getManager().getOwnershipMembers().size() - draining.size() <= getBackupCount())
+                {
+                return analyzeMemberDrain(drain);
+                }
+            }
+        m_draining = draining;
+        try
+            {
+            return analyzeDistributionInternal();
+            }
+        finally
+            {
+            m_draining = Set.of();
+            }
+        }
+
+    protected long analyzeDistributionInternal()
+        {
         AnalysisContext ctx = instantiateAnalysisContext();
 
         ctx.copyTransients(getLastAnalysisContext());
@@ -375,6 +419,178 @@ public class SimpleAssignmentStrategy
         m_fRefresh = true;
         return cDelay;
         }
+
+    @Override
+    public boolean isMemberDrainSupported()
+        {
+        // subclasses must explicitly qualify their own assignment semantics
+        return getClass() == SimpleAssignmentStrategy.class;
+        }
+
+    /**
+     * Evacuate retained copies without ever suggesting deliberate backup pruning.
+     * Missing replicas are repaired even while planned evacuation is paused.
+     */
+    protected long analyzeMemberDrain(DrainContext drain)
+        {
+        Set<Member> draining = drain.getDrainingMembers();
+        DistributionManager manager = getManager();
+        Set<Member> leaving = manager.getOwnershipLeavingMembers();
+        java.util.List<Member> eligible = new java.util.ArrayList<>(manager.getOwnershipMembers());
+        eligible.removeAll(draining);
+        eligible.removeAll(leaving);
+        Map<Member, Integer> load = new java.util.HashMap<>();
+        for (Member member : eligible)
+            {
+            int count = 0;
+            for (int index = 0; index <= getBackupCount(); index++)
+                {
+                count += manager.getOwnedPartitions(member, index).cardinality();
+                }
+            load.put(member, count);
+            }
+        boolean allowed = drain.isEvacuationAllowed() && eligible.size() > getBackupCount();
+        int required = drain.getRequiredStrength().getCode();
+        for (int partition = 0; partition < getPartitionCount(); partition++)
+            {
+            Ownership current = manager.getPartitionOwnership(partition);
+            if (current.getPrimaryOwner() == 0)
+                {
+                // orphan recovery retains the complete physical owner/constraint view
+                continue;
+                }
+            Ownership goal = (Ownership) current.clone();
+            boolean healthy = true;
+            for (int index = 0; index <= getBackupCount(); index++)
+                {
+                healthy &= manager.getMember(current.getOwner(index)) != null;
+                }
+            boolean evacuate = allowed && healthy && drainStrength(current, manager) >= required;
+            if (evacuate)
+                {
+                for (int index = 0; index <= getBackupCount(); index++)
+                    {
+                    if (draining.contains(manager.getMember(goal.getOwner(index))))
+                        {
+                        goal.setOwner(index, 0);
+                        }
+                    }
+                if (goal.getPrimaryOwner() == 0)
+                    {
+                    for (int index = 1; index <= getBackupCount(); index++)
+                        {
+                        if (goal.getOwner(index) != 0)
+                            {
+                            goal.setOwner(0, goal.getOwner(index));
+                            goal.setOwner(index, 0);
+                            break;
+                            }
+                        }
+                    }
+                }
+            boolean complete = true;
+            for (int index = 0; index <= getBackupCount(); index++)
+                {
+                // Repair weak copies even when evacuation is paused. Keep the primary and
+                // the first copy in each failure domain until a safe replacement exists.
+                Member owner = manager.getMember(goal.getOwner(index));
+                boolean weak = false;
+                for (int previous = 0; owner != null && previous < index; previous++)
+                    {
+                    Member peer = manager.getMember(goal.getOwner(previous));
+                    if (peer != null && drainPairStrength(owner, peer) < required)
+                        {
+                        weak = true;
+                        break;
+                        }
+                    }
+                if (owner == null || weak)
+                    {
+                    Member best = null;
+                    int bestStrength = -1;
+                    for (Member candidate : eligible)
+                        {
+                        boolean duplicate = false;
+                        int strength = 5;
+                        for (int other = 0; other <= getBackupCount(); other++)
+                            {
+                            if (other == index)
+                                {
+                                continue;
+                                }
+                            Member existing = manager.getMember(goal.getOwner(other));
+                            duplicate |= candidate.equals(existing);
+                            if (existing != null)
+                                {
+                                strength = Math.min(strength, drainPairStrength(candidate, existing));
+                                }
+                            }
+                        if (!duplicate && (strength > bestStrength
+                                || strength == bestStrength && load.get(candidate) < load.get(best)))
+                            {
+                            best = candidate;
+                            bestStrength = strength;
+                            }
+                        }
+                    if (weak && (best == null || bestStrength < required))
+                        {
+                        // never discard a live copy for an equally weak replacement
+                        continue;
+                        }
+                    if (best == null || evacuate && bestStrength < required)
+                        {
+                        complete = false;
+                        break;
+                        }
+                    goal.setOwner(index, best.getId());
+                    if (owner != null)
+                        {
+                        load.computeIfPresent(owner, (member, count) -> count - 1);
+                        }
+                    load.put(best, load.get(best) + 1);
+                    }
+                }
+            if (complete && !goal.equals(current) && (!evacuate || drainStrength(goal, manager) >= required))
+                {
+                PartitionSet parts = new PartitionSet(getPartitionCount());
+                parts.add(partition);
+                manager.suggest(parts, goal);
+                }
+            }
+        return 500L;
+        }
+
+    private static int drainStrength(Ownership owners, DistributionManager manager)
+        {
+        int strength = 5;
+        for (int index = 0; index <= owners.getBackupCount(); index++)
+            {
+            Member member = manager.getMember(owners.getOwner(index));
+            if (member == null)
+                {
+                return 1;
+                }
+            for (int other = index + 1; other <= owners.getBackupCount(); other++)
+                {
+                Member peer = manager.getMember(owners.getOwner(other));
+                if (peer == null || peer.equals(member))
+                    {
+                    return 1;
+                    }
+                strength = Math.min(strength, drainPairStrength(member, peer));
+                }
+            }
+        return strength;
+        }
+
+    private static int drainPairStrength(Member left, Member right)
+        {
+        return left.getMachineId() == right.getMachineId() ? 2
+                : Base.equals(left.getRackName(), right.getRackName()) ? 3
+                : Base.equals(left.getSiteName(), right.getSiteName()) ? 4 : 5;
+        }
+
+    private Set<Member> m_draining = Set.of();
 
     /**
      * Analyze the distribution and suggest the resulting distribution
@@ -2294,6 +2510,12 @@ public class SimpleAssignmentStrategy
                 {
                 setOwners = new SubSet(setOwners);
                 setOwners.removeAll(setLeaving);
+                }
+
+            if (!m_draining.isEmpty())
+                {
+                setOwners = new SubSet(setOwners);
+                setOwners.removeAll(m_draining);
                 }
 
             // cache the set of non-leaving ownership members

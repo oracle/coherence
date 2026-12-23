@@ -53,6 +53,12 @@ public class ClusterMemberResource
         router.addGet(sPathRoot + "/" + FEDERATION + "/" + TOPOLOGIES + "/{" + TOPOLOGY_NAME + "}", this::getTopologyResponse);
         router.addGet(sPathRoot + "/" + DESCRIPTION, this::getNodeDescription);
 
+        router.addPost(sPathRoot + "/drain", this::startDrain);
+        router.addGet(sPathRoot + "/drain", this::getDrainInfo);
+        router.addGet(sPathRoot + "/drain/{drainId}", this::getDrainStatus);
+        router.addPost(sPathRoot + "/drain/{drainId}/resume", this::resumeDrain);
+        router.addPost(sPathRoot + "/drain/{drainId}/cancel", this::cancelDrain);
+
         router.addPost(sPathRoot, this::update);
         router.addPost(sPathRoot + "/{" + OPERATION_NAME + "}", this::executeOperation);
         router.addPost(sPathRoot + "/" + MEMBER_STATE, new LogMemberStateHandler());
@@ -187,6 +193,140 @@ public class ClusterMemberResource
         {
         String sMemberKey = request.getFirstPathParameter(MEMBER_KEY);
         return response(getResponseFromMBeanOperation(request, getQuery(request, sMemberKey), DESCRIPTION, "getNodeDescription"));
+        }
+
+    /** Start an asynchronous member drain with a finite timeout. */
+    public Response startDrain(HttpRequest request)
+        {
+        try
+            {
+            Map<String, Object> body = getJsonBody(request);
+            long timeout = drainTimeout(body);
+            Object requestId = body.getOrDefault("requestId", "");
+            if (!(requestId instanceof String))
+                {
+                throw new IllegalArgumentException("requestId must be a UUID string");
+                }
+            String id = (String) requestId;
+            if (!id.isEmpty())
+                {
+                java.util.UUID.fromString(id);
+                }
+            if (body.containsKey("expectedTargetUid"))
+                {
+                Object expected = body.get("expectedTargetUid");
+                if (!(expected instanceof String) || ((String) expected).isEmpty())
+                    {
+                    throw new IllegalArgumentException("expectedTargetUid must be a nonempty member UID string");
+                    }
+                return drainOperation(request, "startDrain", new Object[] {timeout, id, expected},
+                        new String[] {"long", "java.lang.String", "java.lang.String"}, true);
+                }
+            return drainOperation(request, "startDrain", new Object[] {timeout, id},
+                    new String[] {"long", "java.lang.String"}, true);
+            }
+        catch (IllegalArgumentException | ClassCastException e)
+            {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+            }
+        }
+
+    public Response getDrainInfo(HttpRequest request)
+        {
+        return drainOperation(request, "getDrainInfo", new Object[0], new String[0], false);
+        }
+
+    public Response getDrainStatus(HttpRequest request)
+        {
+        return drainWithId(request, "getDrainStatus", false, false);
+        }
+
+    public Response resumeDrain(HttpRequest request)
+        {
+        return drainWithId(request, "resumeDrain", true, true);
+        }
+
+    public Response cancelDrain(HttpRequest request)
+        {
+        return drainWithId(request, "cancelDrain", true, false);
+        }
+
+    private Response drainWithId(HttpRequest request, String operation, boolean accepted, boolean timeout)
+        {
+        try
+            {
+            String id = request.getFirstPathParameter("drainId");
+            java.util.UUID.fromString(id);
+            return timeout
+                    ? drainOperation(request, operation, new Object[] {id, drainTimeout(getJsonBody(request))},
+                        new String[] {"java.lang.String", "long"}, accepted)
+                    : drainOperation(request, operation, new Object[] {id}, new String[] {"java.lang.String"}, accepted);
+            }
+        catch (IllegalArgumentException | ClassCastException e)
+            {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+            }
+        }
+
+    private Response drainOperation(HttpRequest request, String operation, Object[] args, String[] signature, boolean accepted)
+        {
+        try
+            {
+            var accessor = ensureBeanAccessor(request);
+            var query = getQuery(request, request.getFirstPathParameter(MEMBER_KEY)).build();
+            int members = accessor.queryKeys(query).size();
+            if (members == 0)
+                {
+                return Response.notFound().build();
+                }
+            if (members != 1)
+                {
+                return Response.status(Response.Status.CONFLICT).entity(Map.of("error", "Select exactly one cluster member")).build();
+                }
+            Map<String, Object> results = accessor.invoke(query, operation, args, signature);
+            if (results.isEmpty())
+                {
+                return Response.notFound().build();
+                }
+            Object result = results.values().iterator().next();
+            if (result instanceof Map && "NOT_FOUND".equals(((Map<?, ?>) result).get("error")))
+                {
+                return Response.notFound().build();
+                }
+            var response = Response.status(accepted ? 202 : 200).entity((Map<String, Object>) result);
+            if (accepted)
+                {
+                URI location = "startDrain".equals(operation)
+                        ? getSubUri(getCurrentUri(request), (String) ((Map<?, ?>) result).get("id"))
+                        : getParentUri(request);
+                response.addHeaders(Map.of("Location", java.util.List.of(location.toASCIIString())));
+                }
+            return response.build();
+            }
+        catch (Exception e)
+            {
+            Throwable cause = e;
+            while (cause.getCause() != null && cause.getCause() != cause)
+                {
+                cause = cause.getCause();
+                }
+            int status = cause instanceof SecurityException ? 403
+                    : cause instanceof IllegalStateException ? 409
+                    : cause instanceof IllegalArgumentException ? 400 : 500;
+            return Response.status(status).entity(Map.of("error", String.valueOf(cause.getMessage()))).build();
+            }
+        }
+
+    private static long drainTimeout(Map<String, Object> body)
+        {
+        Object value = body.getOrDefault("timeoutMillis", 300000L);
+        if (!(value instanceof Number) || ((Number) value).doubleValue() != ((Number) value).longValue())
+            {
+            throw new IllegalArgumentException("timeoutMillis must be an integer");
+            }
+        long timeout = ((Number) value).longValue();
+        com.tangosol.internal.net.DrainOptions.validateTimeout(java.time.Duration.ofMillis(timeout));
+        return timeout;
         }
 
     // ----- POST API(Update) -----------------------------------------------
