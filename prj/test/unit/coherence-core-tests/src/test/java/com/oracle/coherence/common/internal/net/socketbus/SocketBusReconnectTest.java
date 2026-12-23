@@ -82,23 +82,73 @@ public class SocketBusReconnectTest
     @Test
     public void shouldKeepInboundReplacement() throws Exception
         {
-        startMigration();
-        Runnable stale = m_bus.awaitReconnect();
-        m_peer.awaitReconnect().run();
-        awaitReady();
+        connect();
+        // a successful handoff must renew the budget for the next failure
+        for (int i = 0; i <= RETRY_LIMIT; i++)
+            {
+            Socket previous = m_bus.m_socket;
+            startMigration();
+            Runnable stale = m_bus.awaitReconnect();
+            m_peer.awaitReconnect().run();
+            awaitReady();
 
-        Socket replacement = m_bus.m_socket;
-        assertNotNull(replacement);
-        assertTrue(replacement.isConnected());
-        assertEquals(m_peer.m_socket.getLocalSocketAddress(), replacement.getRemoteSocketAddress());
-        assertObsolete(m_bus, stale);
-        assertSame(replacement, m_bus.m_socket);
-        assertTrue(replacement.getChannel().isOpen());
+            Socket replacement = m_bus.m_socket;
+            assertNotNull(replacement);
+            assertNotSame(previous, replacement);
+            assertTrue(previous.isClosed());
+            assertTrue(replacement.isConnected());
+            assertEquals(m_peer.m_socket.getLocalSocketAddress(), replacement.getRemoteSocketAddress());
+            assertObsolete(m_bus, stale);
+            assertSame(replacement, m_bus.m_socket);
+            assertTrue(replacement.getChannel().isOpen());
+            }
+        }
+
+    @Test
+    public void shouldRetryInitialSocketSetup() throws Exception
+        {
+        EndPoint peer = m_peer.getLocalEndPoint();
+        m_bus.m_fCapture = true;
+        m_bus.m_fFailSetup = true;
+        m_bus.connect(peer);
+        Connection conn  = m_bus.ensureConnection(peer);
+        Runnable   retry = m_bus.awaitReconnect();
+        assertEquals(ConnectionState.OPEN, conn.m_state);
+        assertTrue(m_bus.m_socket.isClosed());
+
+        m_bus.m_fFailSetup = false;
+        retry.run();
+        awaitReady();
+        assertSame(conn, m_bus.ensureConnection(peer));
+        assertEquals(ConnectionState.ACTIVE, conn.m_state);
+        assertEquals(2, m_bus.m_cSetups);
+        }
+
+    @Test
+    public void shouldReportFailureWhenRetriesAreExhausted() throws Exception
+        {
+        connect();
+        startMigration();
+        Connection other = m_peer.ensureConnection(m_bus.getLocalEndPoint());
+        m_bus.awaitReconnect(); // hold the other peer's retry
+        int cOpens = m_peer.m_cSetups;
+        m_peer.m_fFailSetup = true;
+        for (int i = 0; i < RETRY_LIMIT; i++)
+            {
+            m_peer.awaitReconnect().run();
+            }
+
+        assertTrue(m_peer.f_disconnected.await(10, TimeUnit.SECONDS));
+        assertEquals(ConnectionState.DEFUNCT, other.m_state);
+        assertEquals(cOpens + RETRY_LIMIT, m_peer.m_cSetups);
+        assertTrue(m_peer.m_disconnectCause instanceof ConnectException);
+        assertTrue(m_peer.f_reconnect.isEmpty());
         }
 
     @Test
     public void shouldIgnoreSupersededRetryAfterFailedSetup() throws Exception
         {
+        connect();
         startMigration();
         Runnable   retry = m_peer.awaitReconnect();
         m_bus.awaitReconnect(); // hold the junior peer's attempt
@@ -122,6 +172,7 @@ public class SocketBusReconnectTest
 
     private Runnable pendingReconnect() throws Exception
         {
+        connect();
         m_peer.close();
         return m_bus.awaitReconnect();
         }
@@ -141,12 +192,16 @@ public class SocketBusReconnectTest
         }
 
     @Before
-    public void connect() throws Exception
+    public void openBuses() throws Exception
         {
         m_bus  = new TestBus();
         m_peer = new TestBus();
         m_bus.open();
         m_peer.open();
+        }
+
+    private void connect() throws Exception
+        {
         m_bus.connect(m_peer.getLocalEndPoint());
         awaitReady();
 
@@ -180,6 +235,8 @@ public class SocketBusReconnectTest
             }
         }
 
+    private static final int RETRY_LIMIT = 3;
+
     private TestBus    m_bus;
     private TestBus    m_peer;
     private Connection m_conn;
@@ -202,7 +259,10 @@ public class SocketBusReconnectTest
                         {
                         switch (event.getType())
                             {
-                            case DISCONNECT: f_disconnected.countDown(); break;
+                            case DISCONNECT:
+                                m_disconnectCause = event.getContent();
+                                f_disconnected.countDown();
+                                break;
                             case RELEASE:    f_released.countDown(); break;
                             case CLOSE:      f_closed.countDown(); break;
                             default: break;
@@ -230,7 +290,7 @@ public class SocketBusReconnectTest
             SocketBusDriver driver = new SocketBusDriver(new SocketBusDriver.DefaultDependencies()
                     .setMessageBusProtocol("tmb").setMemoryBusProtocol("trb")
                     .setSocketProvider(TcpSocketProvider.INSTANCE).setSelectionService(service)
-                    .setSocketReconnectDelayMillis(DELAY).setSocketReconnectLimit(5));
+                    .setSocketReconnectDelayMillis(DELAY).setSocketReconnectLimit(RETRY_LIMIT));
             driver.setDepot(SimpleDepot.getInstance());
             return driver;
             }
@@ -256,6 +316,7 @@ public class SocketBusReconnectTest
         @Override
         protected void configureSocket(Socket socket) throws IOException
             {
+            ++m_cSetups;
             m_socket = socket;
             if (m_fFailSetup)
                 {
@@ -283,7 +344,9 @@ public class SocketBusReconnectTest
 
         private static final long DELAY = 1234L;
 
+        private volatile int               m_cSetups;
         private volatile Socket            m_socket;
+        private volatile Object            m_disconnectCause;
         private volatile boolean           m_fFailSetup;
         private volatile boolean           m_fCapture;
         private volatile SelectableChannel m_channelFailed;
