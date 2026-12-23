@@ -9,6 +9,7 @@
                  version="1.0">
   <allowed-classes>
     <class name="util.DaemonPoolTests$Incrementor" source="manual" executable="true"/>
+    <class name="util.OrderedInvocationTests$OrderedTask" source="manual" executable="true"/>
     <class name="util.VirtualDaemonPoolTests$OrderedIncrementor" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>
