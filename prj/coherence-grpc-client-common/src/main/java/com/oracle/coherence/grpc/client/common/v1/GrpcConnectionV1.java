@@ -163,11 +163,11 @@ public class GrpcConnectionV1
                 }
 
             // a terminal reply can claim a request while close is draining the map
-            m_mapFuture.forEach((id, handler) ->
+            m_mapFuture.forEach((id, request) ->
                 {
-                if (m_mapFuture.remove(id, handler))
+                if (m_mapFuture.remove(id, request))
                     {
-                    pending.add(handler);
+                    pending.add(request.observer());
                     }
                 });
             }
@@ -253,8 +253,22 @@ public class GrpcConnectionV1
             ProxyResponse.ResponseCase responseCase = response.getResponseCase();
             if (responseCase == ProxyResponse.ResponseCase.HEARTBEAT)
                 {
-                // nothing to do
                 f_cHeartbeatAck.increment();
+                long id = response.getId();
+                PendingRequest request = m_mapFuture.get(id);
+                if (request != null && request.heartbeat() && m_mapFuture.remove(id, request))
+                    {
+                    StreamObserver<Message> handler = (StreamObserver<Message>) request.observer();
+                    try
+                        {
+                        handler.onNext(response.getHeartbeat());
+                        notifyCompleted(handler);
+                        }
+                    catch (Exception e)
+                        {
+                        notifyError(handler, e);
+                        }
+                    }
                 return;
                 }
 
@@ -282,10 +296,10 @@ public class GrpcConnectionV1
             else
                 {
                 boolean fResult = responseCase == ProxyResponse.ResponseCase.MESSAGE;
-                StreamObserver<Message> handler = (StreamObserver<Message>)
-                        (fResult ? m_mapFuture.get(id) : m_mapFuture.remove(id));
-                if (handler != null)
+                PendingRequest request = fResult ? m_mapFuture.get(id) : m_mapFuture.remove(id);
+                if (request != null)
                     {
+                    StreamObserver<Message> handler = (StreamObserver<Message>) request.observer();
                     try
                         {
                         if (fResult)
@@ -326,7 +340,7 @@ public class GrpcConnectionV1
                         }
                     catch (Exception e)
                         {
-                        if (!fResult || m_mapFuture.remove(id, handler))
+                        if (!fResult || m_mapFuture.remove(id, request))
                             {
                             notifyError(handler, e);
                             }
@@ -491,8 +505,9 @@ public class GrpcConnectionV1
 
     private <T extends Message> void poll(Message message, StreamObserver<T> observer, LockingStreamObserver<ProxyRequest> sender)
         {
-        long    nId         = m_nMessageId.incrementAndGet();
-        boolean fRegistered = false;
+        long           nId         = m_nMessageId.incrementAndGet();
+        PendingRequest pending     = new PendingRequest(observer, message instanceof HeartbeatMessage);
+        boolean        fRegistered = false;
         try
             {
             ProxyRequest.Builder builder = ProxyRequest.newBuilder().setId(nId);
@@ -510,22 +525,35 @@ public class GrpcConnectionV1
                 }
 
             ProxyRequest request = builder.build();
-            m_mapFuture.put(nId, observer);
-            fRegistered = true;
+            if (!request.hasHeartbeat() || request.getHeartbeat().getAck())
+                {
+                m_mapFuture.put(nId, pending);
+                fRegistered = true;
+                }
             // the stream may have been detached while this request was being registered
             if (!m_fActive || (!request.hasInit() && sender != m_observer))
                 {
                 throw new RequestIncompleteException("Channel was closed");
                 }
-            sender.onNext(request);
+            sendRequest(request, sender);
+            if (!fRegistered)
+                {
+                // a heartbeat without an acknowledgment is finished once sent
+                notifyCompleted(observer);
+                }
             }
         catch (Exception e)
             {
-            if (!fRegistered || m_mapFuture.remove(nId, observer))
+            if (!fRegistered || m_mapFuture.remove(nId, pending))
                 {
                 notifyError(observer, e);
                 }
             }
+        }
+
+    private void sendRequest(ProxyRequest request, LockingStreamObserver<ProxyRequest> sender)
+        {
+        sender.onNext(request);
         }
 
     protected void assertActive()
@@ -605,7 +633,7 @@ public class GrpcConnectionV1
                         }
                     finally
                         {
-                        m_mapFuture.values().remove(handler);
+                        m_mapFuture.values().remove(new PendingRequest(handler, false));
                         m_connectFuture = null;
                         }
                     if (m_closed)
@@ -703,6 +731,10 @@ public class GrpcConnectionV1
 
     // ----- inner class: ResponseHandler -----------------------------------
 
+    private record PendingRequest(StreamObserver<? extends Message> observer, boolean heartbeat)
+        {
+        }
+
     @SuppressWarnings("unchecked")
     private static class ResponseHandler<T extends Message>
             implements StreamObserver<Message>
@@ -766,16 +798,22 @@ public class GrpcConnectionV1
                     .setUuid(bytes)
                     .setAck(fAck)
                     .build();
+            f_sender = m_observer;
             }
 
         @Override
         public void run()
             {
-            if (isConnected())
+            if (f_sender != null && f_sender == m_observer && m_fActive && !f_sender.isDone())
                 {
                 m_nLastHeartbeatTime = SafeClock.INSTANCE.getSafeTimeMillis();
                 f_cHeartbeat.increment();
-                poll(f_message);
+                // periodic acknowledgments update metrics without a per-request observer
+                ProxyRequest request = ProxyRequest.newBuilder()
+                        .setId(m_nMessageId.incrementAndGet())
+                        .setHeartbeat(f_message)
+                        .build();
+                sendRequest(request, f_sender);
                 Daemons.commonPool().schedule(this, f_nHeartbeatInterval);
                 }
             }
@@ -784,6 +822,11 @@ public class GrpcConnectionV1
          * The {@link HeartbeatMessage} to send.
          */
         private final HeartbeatMessage f_message;
+
+        /**
+         * The stream on which this task was scheduled.
+         */
+        private final LockingStreamObserver<ProxyRequest> f_sender;
         }
 
     // ----- inner class RemoteServiceListener ------------------------------
@@ -857,9 +900,9 @@ public class GrpcConnectionV1
     private final Serializer m_serializer;
 
     /**
-     * A map of {@link CompletableFuture} instances for requests waiting to be completed.
+     * The observers for requests waiting to be completed, keyed by request ID.
      */
-    private final Map<Long, StreamObserver<? extends Message>> m_mapFuture = new ConcurrentHashMap<>();
+    private final Map<Long, PendingRequest> m_mapFuture = new ConcurrentHashMap<>();
 
     /**
      * The unique request identifier.
