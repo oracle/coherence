@@ -41,6 +41,21 @@
     <class name="processor.LiteTxnProcessorTests$TestChildCacheMutateProcessor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$TestGetReadonlyEntryProcessor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$ValidateProcessor" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyBulkProcessorBenchmark$Plain" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyBulkProcessorBenchmark$Read" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorBenchmark$Plain" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorBenchmark$Projection" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyBulkProcessorTests" source="manual" lambda-target="true"/>
+    <class name="processor.ReadOnlyBulkProcessorTests$Projection" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyBulkProcessorTests$Sparse" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyBulkProcessorTests$FailAfterOne" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorTests" source="manual" lambda-target="true"/>
+    <class name="processor.RequestDeserializationTests" source="manual" lambda-target="true"/>
+    <class name="processor.ReadOnlyProcessorTests$CheckRead" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorTests$FailoverRead" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorTests$OrderedRead" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorTests$UpdatingExtractor" source="manual" executable="true"/>
+    <class name="processor.ReadOnlyProcessorTests$UpdatingProjection" source="manual" executable="true"/>
     <class name="processor.PriorityProcessor" source="manual" executable="true"/>
     <class name="processor.VirtualDaemonPoolProcessorTests$IncrementProcessor" source="manual" executable="true"/>
     <class name="processor.VirtualDaemonPoolProcessorTests$InterruptibleSleepProcessor" source="manual" executable="true"/>

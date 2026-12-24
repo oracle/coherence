@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -119,11 +119,9 @@ public class DistributedAsyncNamedCache<K, V>
     @SuppressWarnings({"rawtypes", "unchecked"})
     public CompletableFuture<Map<K, V>> getAll(Filter<?> filter)
         {
+        // AsyncProcessorContext already supplies converting entries, as for the key-set overload
         InvocableMap.EntryProcessor processor = BinaryProcessors.get();
-        CompletableFuture<Map<Binary, Binary>> future = invokeAll(filter, processor);
-        return future.thenApply(mapBinary ->
-                ConverterCollections.getMap(mapBinary, f_keyFromInternalConverter, f_keyToInternalConverter,
-                        f_valueFromInternalConverter, f_valueToInternalConverter));
+        return invokeAll(filter, processor);
         }
 
     @Override

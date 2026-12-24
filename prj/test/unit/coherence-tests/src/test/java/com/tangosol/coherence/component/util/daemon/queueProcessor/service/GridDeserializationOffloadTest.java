@@ -30,6 +30,7 @@ import com.tangosol.util.Filters;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.junit.Test;
 
@@ -88,13 +89,20 @@ public class GridDeserializationOffloadTest
     public void shouldReadOrderIdBeforeDecidingWhetherToTransferInput()
             throws Exception
         {
+        checkOrderId(PartitionedCache.InvokeFilterRequest::new);
+        checkOrderId(PartitionedCache.ReadOnlyInvokeFilterRequest::new);
+        }
+
+    private void checkOrderId(Supplier<PartitionedCache.InvokeFilterRequest> factory)
+            throws Exception
+        {
         for (long lOrderId : new long[] {0, 4321})
             {
             TestGrid service = new TestGrid();
             service.setThreshold(1);
             service.m_fReadBody = true;
 
-            PartitionedCache.InvokeFilterRequest sent = new PartitionedCache.InvokeFilterRequest();
+            var sent = factory.get();
             sent.setService(service);
             sent.setFromPollId(1);
             sent.setCacheId(7);
@@ -114,7 +122,7 @@ public class GridDeserializationOffloadTest
             sent.writeInternal(out);
             sent.write(out);
 
-            var received   = new PartitionedCache.InvokeFilterRequest();
+            var received   = factory.get();
             var controller = new CountingDisposable();
             received.setService(service);
             received.setReadBuffer(buffer.getReadBuffer());
@@ -265,6 +273,7 @@ public class GridDeserializationOffloadTest
         for (Message msg : List.of(new PartitionedCache.QueryRequest(),
                                    new PartitionedCache.PartitionedQueryRequest(),
                                    new PartitionedCache.InvokeFilterRequest(),
+                                   new PartitionedCache.ReadOnlyInvokeFilterRequest(),
                                    new PartitionedCache.AggregateFilterRequest()))
             {
             prepare(msg, service, 32, new CountingDisposable());
@@ -275,6 +284,9 @@ public class GridDeserializationOffloadTest
 
         for (Message msg : List.of(new PartitionedCache.InvokeRequest(),
                                    new PartitionedCache.InvokeAllRequest(),
+                                   new PartitionedCache.ReadOnlyInvokeRequest(),
+                                   new PartitionedCache.ReadOnlyInvokeAllRequest(),
+                                   new PartitionedCache.ReadOnlyInvokeFilterRequest() {},
                                    new PartitionedCache.PutRequest(),
                                    new PartitionedCache.PutAllRequest(),
                                    new PartitionedCache.ClearRequest(),

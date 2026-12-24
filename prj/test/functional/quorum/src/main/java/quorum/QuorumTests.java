@@ -58,6 +58,7 @@ import com.tangosol.coherence.component.util.collections.WrapperMap;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 
 import com.tangosol.util.InvocableMap.EntryProcessor;
+import com.tangosol.util.InvocableMap.ReadOnlyEntryProcessor;
 
 import com.tangosol.util.MapListener;
 import com.tangosol.util.ValueExtractor;
@@ -317,6 +318,7 @@ public class QuorumTests
             // test that read/write quorums are enforced
             testCacheReadOperations(cache, /*fAllowed*/false);
             testCacheWriteOperations(cache, /*fAllowed*/false);
+            checkReadOnlyQuorum(cache, false);
 
             startPartitionedCacheServer(
                     "testPartitionedCache0-1", false, false, cacheEvents, props);
@@ -333,6 +335,7 @@ public class QuorumTests
             // test that read/write quorums are enforced
             testCacheReadOperations(cache, /*fAllowed*/true);
             testCacheWriteOperations(cache, /*fAllowed*/false);
+            checkReadOnlyQuorum(cache, true);
 
             startPartitionedCacheServer(
                     "testPartitionedCache0-3", true, true, cacheEvents, props);
@@ -1631,6 +1634,32 @@ public class QuorumTests
                 return cache.values();
                 }
             });
+        }
+
+    private void checkReadOnlyQuorum(NamedCache<Integer, Trade> cache, boolean allowed)
+        {
+        ReadOnlyEntryProcessor<Integer, Trade, Boolean> read = entry -> entry.asBinaryEntry().isReadOnly();
+        Set<Integer> keys = Set.of(1, 2);
+        if (allowed)
+            {
+            assertTrue(cache.invoke(1, read));
+            assertTrue(cache.async().invoke(1, read).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS).join());
+            assertEquals(cache.invokeAll(keys, read),
+                    cache.async().invokeAll(keys, read).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS).join());
+            assertEquals(cache.invokeAll(AlwaysFilter.INSTANCE(), read),
+                    cache.async().invokeAll(AlwaysFilter.INSTANCE(), read).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS).join());
+            }
+        else
+            {
+            org.junit.Assert.assertThrows(RequestPolicyException.class, () -> cache.invoke(1, read));
+            for (var future : java.util.List.of(cache.async().invoke(1, read), cache.async().invokeAll(keys, read),
+                    cache.async().invokeAll(AlwaysFilter.INSTANCE(), read)))
+                {
+                var failure = org.junit.Assert.assertThrows(java.util.concurrent.CompletionException.class,
+                        () -> future.orTimeout(10, java.util.concurrent.TimeUnit.SECONDS).join());
+                assertTrue(failure.getCause() instanceof RequestPolicyException);
+                }
+            }
         }
 
     /**

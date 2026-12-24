@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -30,6 +30,9 @@ public class AsyncProcessorContext
      */
     private transient com.tangosol.util.processor.AbstractAsynchronousProcessor __m_AsyncProcessor;
     
+    // Several failed or deferred partitions can share one completion.
+    private transient volatile boolean m_fCompleted;
+
     // Default constructor
     public AsyncProcessorContext()
         {
@@ -125,6 +128,14 @@ public class AsyncProcessorContext
      */
     public void processCompletion()
         {
+        synchronized (this)
+            {
+            if (m_fCompleted)
+                {
+                return;
+                }
+            m_fCompleted = true;
+            }
         try
             {
             getAsyncProcessor().onComplete();
@@ -155,6 +166,10 @@ public class AsyncProcessorContext
         // import com.tangosol.util.Binary;
         // import com.tangosol.util.processor.AbstractAsynchronousProcessor;
         
+        if (m_fCompleted)
+            {
+            return;
+            }
         AbstractAsynchronousProcessor asyncProc = getAsyncProcessor();
         
         try

@@ -934,6 +934,40 @@ public interface InvocableMap<K, V>
         }
 
 
+    // ----- ReadOnlyEntryProcessor interface -------------------------------
+
+    /**
+     * An entry processor that only inspects a partitioned-cache entry. Use
+     * with synchronous or asynchronous {@link #invoke} or {@code invokeAll} on a supporting
+     * service. In {@link EntryProcessor#processAll}, removing entries from
+     * the working set records progress without changing the cache.
+     * The supplied {@link BinaryEntry} is read-only. The caller must not
+     * retain it or mutate the objects obtained from it, including nested objects.
+     * A concurrent writer may proceed; this is not an atomic read-modify-write
+     * operation or a snapshot across multiple keys. Storage reads that may
+     * load a value or refresh expiry still require coordination.
+     * Explicit read-only invocations require cluster members running
+     * Coherence 27.01 (commercial 27.1.0.0.0) or later. During a rolling
+     * upgrade, wait for older members to leave before using this interface.
+     * <p>
+     * For Extend and gRPC, the server determines whether the deserialized
+     * processor is read-only. The client protocol carries no separate flag.
+     * Use compatible processor classes on clients and servers; read-only
+     * execution is not guaranteed if their declarations differ.
+     *
+     * @param <K> the key type
+     * @param <V> the value type
+     * @param <R> the result type
+     *
+     * @since 27.01
+     */
+    @FunctionalInterface
+    @Remote.Executable
+    public interface ReadOnlyEntryProcessor<K, V, R>
+            extends EntryProcessor<K, V, R>
+        {
+        }
+
     // ----- EntryAggregator interface --------------------------------------
 
     /**

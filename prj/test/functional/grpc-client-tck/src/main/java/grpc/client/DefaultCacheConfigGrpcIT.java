@@ -34,6 +34,8 @@ import com.oracle.bedrock.runtime.options.StabilityPredicate;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 import com.oracle.bedrock.testsupport.junit.TestLogsExtension;
 
+import com.oracle.coherence.io.json.JsonSerializer;
+
 import com.tangosol.io.Serializer;
 
 import com.tangosol.net.Coherence;
@@ -43,12 +45,18 @@ import com.tangosol.net.NamedCache;
 import com.tangosol.net.Session;
 import com.tangosol.net.SessionConfiguration;
 
+import com.tangosol.util.InvocableMap;
+import com.tangosol.util.Processors;
+import com.tangosol.util.filter.AlwaysFilter;
+
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
@@ -62,6 +70,7 @@ import java.util.stream.Collectors;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DefaultCacheConfigGrpcIT
         extends AbstractGrpcClientIT
@@ -80,7 +89,7 @@ public class DefaultCacheConfigGrpcIT
         int                    nGrpcPort   = member.getGrpcProxyPort();
         int                    nExtendPort = member.getExtendProxyPort();
 
-        System.setProperty("coherence.pof.config", "test-pof-config.xml");
+        System.setProperty("coherence.pof.config", "read-only-test-pof-config.xml");
 
         CoherenceConfiguration.Builder cfgBuilder = CoherenceConfiguration.builder();
 
@@ -158,6 +167,40 @@ public class DefaultCacheConfigGrpcIT
             }
         }
 
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("serializers")
+    public void shouldPreserveReadOnlyInvocation(String sSerializerName, Serializer serializer) throws Exception
+        {
+        NamedCache<String, Integer> cache = createClient(createCacheName(), sSerializerName, serializer);
+        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read =
+                serializer instanceof JsonSerializer ? TestFunctions.ReadOnlyProjection.READ
+                        : Processors.readOnly(e -> e.asBinaryEntry().isReadOnly() ? e.getValue() : -1);
+
+        cache.clear();
+        cache.put("key", 42);
+        Map<String, Integer> expected = Map.of("key", 42);
+        assertThat(cache.invoke("key", read), is(42));
+        assertThat(cache.invokeAll(expected.keySet(), read), is(expected));
+        assertThat(cache.invokeAll(AlwaysFilter.INSTANCE(), read), is(expected));
+        assertThat(cache.async().invoke("key", read).get(15, TimeUnit.SECONDS), is(42));
+        assertThat(cache.async().invokeAll(expected.keySet(), read).get(15, TimeUnit.SECONDS), is(expected));
+        assertThat(cache.async().invokeAll(AlwaysFilter.INSTANCE(), read).get(15, TimeUnit.SECONDS), is(expected));
+
+        Map<String, Integer> streamed = new java.util.concurrent.ConcurrentHashMap<>();
+        cache.async().invokeAll(expected.keySet(), read, e -> streamed.merge(e.getKey(), e.getValue(), Integer::sum))
+                .get(15, TimeUnit.SECONDS);
+        assertThat(streamed, is(expected));
+        streamed.clear();
+        cache.async().invokeAll(AlwaysFilter.INSTANCE(), read, (k, v) -> streamed.merge(k, v, Integer::sum))
+                .get(15, TimeUnit.SECONDS);
+        assertThat(streamed, is(expected));
+        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> write =
+                serializer instanceof JsonSerializer ? TestFunctions.ReadOnlyProjection.TRY_WRITE
+                        : Processors.readOnly(e -> e.setValue(99));
+        assertThrows(RuntimeException.class, () -> cache.invoke("key", write));
+        assertThat(cache.get("key"), is(42));
+        }
+
     @Override
     protected <K, V> NamedCache<K, V> createClient(String sCacheName, String sSerializerName, Serializer serializer)
         {
@@ -200,7 +243,7 @@ public class DefaultCacheConfigGrpcIT
     static final CoherenceClusterExtension CLUSTER_EXTENSION = new CoherenceClusterExtension()
             .with(CacheConfig.of("coherence-config.xml"),
                   OperationalOverride.of("test-coherence-override.xml"),
-                  Pof.config("test-pof-config.xml"),
+                  Pof.config("read-only-test-pof-config.xml"),
                   SystemProperty.of("coherence.serializer", "pof"),
                   SystemProperty.of("coherence.grpc.serializer.allowlist", "java"),
                   SystemProperty.of("coherence.extend.port", PORTS, Ports.capture()),

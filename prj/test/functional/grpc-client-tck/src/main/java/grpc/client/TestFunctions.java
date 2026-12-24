@@ -7,6 +7,7 @@
 
 package grpc.client;
 
+import com.tangosol.util.InvocableMap;
 import com.tangosol.util.function.Remote;
 
 /**
@@ -18,6 +19,22 @@ import com.tangosol.util.function.Remote;
  */
 public final class TestFunctions
     {
+    public enum ReadOnlyProjection
+            implements InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>
+        {
+        READ, TRY_WRITE;
+
+        @Override
+        public Integer process(InvocableMap.Entry<String, Integer> entry)
+            {
+            if (this == TRY_WRITE)
+                {
+                return entry.setValue(99);
+                }
+            return entry.asBinaryEntry().isReadOnly() ? entry.getValue() : -1;
+            }
+        }
+
     private TestFunctions()
         {
         }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -241,6 +241,10 @@ public class RemoteCountDownLatch
          */
         public long getCount()
             {
+            if (ReadOnlyProcessors.isSupported(f_latches))
+                {
+                return f_latches.invoke(f_sName, Processors.readOnly(e -> e.isPresent() ? e.getValue().getCount() : 0L));
+                }
             return f_latches.invoke(f_sName, e -> e.isPresent() ? e.getValue().getCount() : 0L);
             }
 

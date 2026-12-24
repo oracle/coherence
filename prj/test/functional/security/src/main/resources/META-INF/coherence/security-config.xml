@@ -11,6 +11,7 @@
     <class name="security.DenyClusterAccess" source="manual"/>
     <class name="security.ExtendSecurityTests$TestInvocable" source="manual" executable="true"/>
     <class name="security.GetPrincipalNameProcessor" source="manual" executable="true"/>
+    <class name="security.StorageAccessAuthorizerRouteTests" source="manual" lambda-target="true"/>
     <class name="security.SysPropAuthorizedHostFilter" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>

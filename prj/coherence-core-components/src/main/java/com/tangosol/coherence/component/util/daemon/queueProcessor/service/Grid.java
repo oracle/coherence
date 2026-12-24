@@ -1202,6 +1202,7 @@ public abstract class Grid
         return (type == PartitionedCache.QueryRequest.class ||
                 type == PartitionedCache.PartitionedQueryRequest.class ||
                 type == PartitionedCache.InvokeFilterRequest.class ||
+                type == PartitionedCache.ReadOnlyInvokeFilterRequest.class ||
                 type == PartitionedCache.AggregateFilterRequest.class)
                 && msg.getReadBuffer().length() >= cbThreshold
                 && getDaemonPool().isStarted();

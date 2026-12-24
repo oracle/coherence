@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -33,7 +33,11 @@ import com.tangosol.util.filter.EntryFilter;
 import com.tangosol.util.filter.IndexAwareFilter;
 import com.tangosol.util.filter.LimitFilter;
 
+import com.tangosol.util.processor.AbstractAsynchronousProcessor;
 import com.tangosol.util.processor.AsynchronousProcessor;
+import com.tangosol.util.processor.CompositeProcessor;
+import com.tangosol.util.processor.ConditionalProcessor;
+import com.tangosol.util.processor.PriorityProcessor;
 import com.tangosol.util.processor.SingleEntryAsynchronousProcessor;
 
 import java.util.ArrayList;
@@ -295,6 +299,65 @@ public abstract class InvocableMapHelper
         }
 
     /**
+     * Identify an explicitly restricted processor or a standard priority
+     * wrapper that only delegates both invocation methods. Never infer the
+     * behavior of an overriding subclass or a mixed processor chain.
+     *
+     * @param agent  the processor to classify
+     * @return true if the entire invocation is read-only
+     * @throws UnsupportedOperationException for an unsupported nested declaration
+     * @since 27.01
+     */
+    public static boolean isReadOnlyProcessor(InvocableMap.EntryProcessor<?, ?, ?> agent)
+        {
+        if (agent instanceof InvocableMap.ReadOnlyEntryProcessor)
+            {
+            return true;
+            }
+        if (agent instanceof PriorityProcessor<?, ?, ?> priority && agent.getClass() == PriorityProcessor.class)
+            {
+            return isReadOnlyProcessor(priority.getProcessor());
+            }
+        checkWritableProcessor(agent);
+        return false;
+        }
+
+    /**
+     * Reject read-only processors on a route that cannot enforce their contract.
+     * Check standard wrappers before any delegate (or predicate) can run.
+     *
+     * @param agent  the processor to validate
+     *
+     * @since 27.01
+     */
+    public static void checkWritableProcessor(InvocableMap.EntryProcessor<?, ?, ?> agent)
+        {
+        if (agent instanceof InvocableMap.ReadOnlyEntryProcessor)
+            {
+            throw new UnsupportedOperationException("This invocation path does not support read-only processors");
+            }
+        if (agent instanceof PriorityProcessor<?, ?, ?> priority)
+            {
+            checkWritableProcessor(priority.getProcessor());
+            }
+        else if (agent instanceof ConditionalProcessor<?, ?, ?> conditional)
+            {
+            checkWritableProcessor(conditional.getProcessor());
+            }
+        else if (agent instanceof CompositeProcessor<?, ?> composite)
+            {
+            for (InvocableMap.EntryProcessor<?, ?, ?> processor : composite.getProcessors())
+                {
+                checkWritableProcessor(processor);
+                }
+            }
+        else if (agent instanceof AbstractAsynchronousProcessor<?, ?, ?, ?> async)
+            {
+            checkWritableProcessor(async.getProcessor());
+            }
+        }
+
+    /**
     * Invoke the passed EntryProcessor against the specified Entry.
     * The invocation is made thread safe by locking the corresponding key
     * on the map.
@@ -310,6 +373,7 @@ public abstract class InvocableMapHelper
     public static <K, V, R> R invokeLocked(ConcurrentMap<K, V> map, InvocableMap.Entry<K, V> entry,
                                       InvocableMap.EntryProcessor<K, V, R> agent)
         {
+        checkWritableProcessor(agent);
         K oKey = entry.getKey();
         map.lock(oKey, -1L);
         try
@@ -341,6 +405,7 @@ public abstract class InvocableMapHelper
                                         Set<? extends InvocableMap.Entry<K, V>> setEntries,
                                         InvocableMap.EntryProcessor<K, V, R> agent)
         {
+        checkWritableProcessor(agent);
         Set setKeys = ConverterCollections.getSet(setEntries,
                 ENTRY_TO_KEY_CONVERTER, NullImplementation.getConverter());
 

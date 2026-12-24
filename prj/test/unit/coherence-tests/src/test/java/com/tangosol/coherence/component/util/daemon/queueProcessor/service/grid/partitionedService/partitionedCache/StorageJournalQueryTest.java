@@ -8,19 +8,24 @@
 package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache;
 
 import com.oracle.coherence.common.util.MemorySize;
+import com.oracle.coherence.persistence.PersistentStore;
 
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.internal.util.QueryResult;
+import com.tangosol.internal.util.processor.CacheProcessors;
+import com.tangosol.io.ReadBuffer;
 import com.tangosol.net.partition.ObservableSplittingBackingMap;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.persistence.journal.JournalBackingMap;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
+import com.tangosol.util.Processors;
 import com.tangosol.util.SimpleMapIndex;
 import com.tangosol.util.Streamer;
 import com.tangosol.util.ValueExtractor;
 import com.tangosol.util.aggregator.LongSum;
+import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.KeyExtractor;
 import com.tangosol.util.extractor.ReflectionExtractor;
 import com.tangosol.util.filter.AndFilter;
@@ -61,6 +66,93 @@ public class StorageJournalQueryTest
         when(map.containsKey(SECOND)).thenReturn(true);
         when(map.get(FIRST)).thenReturn(VALUE);
         when(map.get(SECOND)).thenReturn(toBinary(22L));
+        }
+
+    @Test
+    public void shouldPreserveLazyJournalAndIndexedProjections()
+        {
+        assertFalse(storage.canInvokeDirectly(Processors.extract(COUNTER), PARTS));
+        assertFalse(storage.canInvokeDirectly(CacheProcessors.nop(), PARTS));
+        assertFalse(storage.canInvokeDirectly(CacheProcessors.remove(), PARTS));
+        verify(map, never()).get(any());
+
+        storage.setPersistentBackingMap(false);
+        storage.setBackingMapInternal(new com.tangosol.util.ObservableHashMap());
+        storage.getPartitionIndexMap(0).put(BUCKET, mock(SimpleMapIndex.class));
+        assertTrue(storage.canInvokeDirectly(Processors.extract(COUNTER), PARTS));
+        assertFalse(storage.canInvokeDirectly(Processors.extract(BUCKET), PARTS));
+        assertTrue(storage.canInvokeDirectly(CacheProcessors.get(), PARTS));
+
+        storage.getPartitionIndexMap(0).put(IdentityExtractor.INSTANCE, mock(SimpleMapIndex.class));
+        assertFalse(storage.canInvokeDirectly(Processors.extract(COUNTER), PARTS));
+        assertFalse(storage.canInvokeDirectly(CacheProcessors.get(), PARTS));
+        assertFalse(storage.canInvokeDirectly(CacheProcessors.getOrDefault(), PARTS));
+        assertTrue(storage.canInvokeDirectly(CacheProcessors.binaryGet(), PARTS));
+        }
+
+    @Test
+    public void shouldCaptureJournalPayloadOnlyOnceForReadOnlyInvocation()
+        {
+        PersistentStore<ReadBuffer> store = mock(PersistentStore.class);
+        JournalBackingMap backing = new JournalBackingMap();
+        backing.setStore(store);
+        backing.setExtentId(11L);
+        when(store.isOpen()).thenReturn(true);
+        when(store.containsExtent(11L)).thenReturn(true);
+        when(store.load(11L, FIRST)).thenReturn(VALUE);
+        when(store.load(11L, SECOND)).thenReturn(toBinary(22L));
+        when(map.getPartitionMap(0)).thenReturn(backing);
+
+        storage.remaining = KEY_RANGE;
+        QueryResult result = storage.query(KEY_RANGE, Storage.QUERY_READ_ONLY_INVOKE, PARTS, 0);
+        assertEquals(1, result.getCount());
+        Storage.BinaryEntry entry = (Storage.BinaryEntry) result.getResults()[0];
+        assertTrue(entry.isReadOnly());
+        assertEquals(11L, entry.getValue());
+        assertEquals(11L, entry.getOriginalValue());
+        assertSame(VALUE, entry.getBinaryValue());
+        assertSame(VALUE, entry.getOriginalBinaryValue());
+        verify(store).load(11L, FIRST);
+        verify(store, never()).load(11L, SECOND);
+
+        // A covered index yields keys with no residual. The callback
+        // still needs one stable observation for each selected key.
+        clearInvocations(store);
+        storage.remaining = null;
+        result = storage.query(new LessFilter<>(COUNTER, 30L), Storage.QUERY_READ_ONLY_INVOKE, PARTS, 0);
+        assertEquals(2, result.getCount());
+        verify(store).load(11L, FIRST);
+        verify(store).load(11L, SECOND);
+        verify(context, never()).lockEntry(any(), any(Binary.class), anyBoolean());
+        }
+
+    @Test
+    public void shouldRecheckSuspectIndexedSelectionOnCapturedBytes()
+        {
+        PersistentStore<ReadBuffer> store = mock(PersistentStore.class);
+        JournalBackingMap backing = new JournalBackingMap();
+        backing.setStore(store);
+        backing.setExtentId(11L);
+        when(store.isOpen()).thenReturn(true);
+        when(store.containsExtent(11L)).thenReturn(true);
+        when(map.getPartitionMap(0)).thenReturn(backing);
+        when(store.load(11L, FIRST)).thenAnswer(call ->
+            {
+            storage.getVersion().submit(0);
+            return toBinary(77L); // the previously matching value was replaced
+            });
+        when(store.load(11L, SECOND)).thenReturn(toBinary(12L));
+        storage.remaining = null;
+
+        QueryResult result = storage.query(new LessFilter<>(COUNTER, 20L),
+                Storage.QUERY_READ_ONLY_INVOKE, PARTS, 0);
+        assertEquals(1, result.getCount());
+        Storage.BinaryEntry entry = (Storage.BinaryEntry) result.getResults()[0];
+        assertEquals(SECOND, entry.getBinaryKey());
+        assertEquals(12L, entry.getValue());
+        verify(store).load(11L, FIRST);
+        verify(store).load(11L, SECOND);
+        verify(context, never()).lockEntry(any(), any(Binary.class), anyBoolean());
         }
 
     @Test

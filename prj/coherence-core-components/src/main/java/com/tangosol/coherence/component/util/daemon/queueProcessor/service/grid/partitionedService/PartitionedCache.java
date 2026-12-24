@@ -23,6 +23,7 @@ import com.tangosol.coherence.component.net.Message;
 import com.tangosol.coherence.component.net.Poll;
 import com.tangosol.coherence.component.net.RequestContext;
 import com.tangosol.coherence.component.net.memberSet.SingleMemberSet;
+import com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMemberSet;
 import com.tangosol.coherence.component.net.message.MapEventMessage;
 import com.tangosol.coherence.component.net.message.RequestMessage;
 import com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheKeyRequest;
@@ -35,6 +36,7 @@ import com.tangosol.coherence.component.net.requestContext.asyncContext.AsyncAgg
 import com.tangosol.coherence.component.net.requestContext.asyncContext.AsyncProcessorContext;
 import com.tangosol.coherence.component.util.PartialJob;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid;
+import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.ClusterService;
 import com.oracle.coherence.common.base.Blocking;
 import com.oracle.coherence.common.base.Collector;
 import com.oracle.coherence.common.base.Continuation;
@@ -54,6 +56,7 @@ import com.tangosol.internal.util.BMEventFabric;
 import com.tangosol.internal.util.ConversionHelper;
 import com.tangosol.internal.util.HeuristicCommitException;
 import com.tangosol.internal.util.LockContentionException;
+import com.tangosol.internal.util.VersionHelper;
 import com.tangosol.internal.net.security.StorageAccessAuthorizerPolicyResolver;
 import com.tangosol.internal.net.security.SubjectProofPayload;
 import com.tangosol.internal.net.security.SubjectProofVerification;
@@ -97,6 +100,7 @@ import com.tangosol.net.partition.VersionedOwnership;
 import com.tangosol.net.partition.VersionedPartitions;
 import com.tangosol.net.security.DoAsAction;
 import com.tangosol.net.security.SecurityHelper;
+import com.tangosol.net.security.StorageAccessAuthorizer;
 import com.tangosol.run.component.EventDeathException;
 import com.tangosol.run.xml.SimpleElement;
 import com.tangosol.run.xml.XmlElement;
@@ -118,6 +122,8 @@ import com.tangosol.util.Filter;
 import com.tangosol.util.FilterEnumerator;
 import com.tangosol.util.HashHelper;
 import com.tangosol.util.ImmutableArrayList;
+import com.tangosol.util.InvocableMap;
+import com.tangosol.util.InvocableMapHelper;
 import com.tangosol.util.KeyValueArrayMap;
 import com.tangosol.util.Listeners;
 import com.tangosol.util.LiteMap;
@@ -211,6 +217,9 @@ import javax.security.auth.Subject;
  * 87    PartitionedQueryRequest
  * 88    PartitionedQueryResponse
  * 89    ContinuousAggregationRequest
+ * 90    ReadOnlyInvokeRequest
+ * 91    ReadOnlyInvokeAllRequest
+ * 92    ReadOnlyInvokeFilterRequest
  */
 @SuppressWarnings({"deprecation", "rawtypes", "unused", "unchecked", "ConstantConditions", "DuplicatedCode", "ForLoopReplaceableByForEach", "IfCanBeSwitch", "RedundantArrayCreation", "RedundantSuppression", "SameParameterValue", "TryFinallyCanBeTryWithResources", "TryWithIdenticalCatches", "UnnecessaryBoxing", "UnnecessaryUnboxing", "UnusedAssignment"})
 public class PartitionedCache
@@ -646,6 +655,9 @@ public class PartitionedCache
         __mapChildren.put("InvokeAllRequest", PartitionedCache.InvokeAllRequest.get_CLASS());
         __mapChildren.put("InvokeFilterRequest", PartitionedCache.InvokeFilterRequest.get_CLASS());
         __mapChildren.put("InvokeRequest", PartitionedCache.InvokeRequest.get_CLASS());
+        __mapChildren.put("ReadOnlyInvokeRequest", ReadOnlyInvokeRequest.class);
+        __mapChildren.put("ReadOnlyInvokeAllRequest", ReadOnlyInvokeAllRequest.class);
+        __mapChildren.put("ReadOnlyInvokeFilterRequest", ReadOnlyInvokeFilterRequest.class);
         __mapChildren.put("KeyIteratorRequest", PartitionedCache.KeyIteratorRequest.get_CLASS());
         __mapChildren.put("KeyListenerAllRequest", PartitionedCache.KeyListenerAllRequest.get_CLASS());
         __mapChildren.put("KeyListenerRequest", PartitionedCache.KeyListenerRequest.get_CLASS());
@@ -1128,7 +1140,7 @@ public class PartitionedCache
         // See Storage.invokeAll()
         for (int i = iFrom; i < iTo; i++)
             {
-            if (aoStatus == null || ((Storage.EntryStatus) aoStatus[i]) == null)
+            if (aoStatus == null || aoStatus[i] == null)
                 {
                 colResult.add(aoKey[i]);
                 }
@@ -6352,7 +6364,191 @@ public class PartitionedCache
      * original request is not included in this count.
      */
     private final AtomicInteger m_cPartitionedWorkLanes = new AtomicInteger();
+
+    /**
+     * Check the cluster version before sending or executing a read-only request.
+     * During induction a new member advertises VERSION_BARRIER until its
+     * welcome handshake supplies the actual version. It cannot receive cache
+     * requests then. Never exempt a service participant, or a member whose
+     * real version is known to be too old.
+     */
+    public boolean isReadOnlyInvocationCompatible()
+        {
+        if (isVersionCompatible(27, 1, 0, 0, 0))
+            {
+            return true;
+            }
+
+        ServiceMemberSet cluster = getClusterMemberSet();
+        ServiceMemberSet service = getServiceMemberSet();
+        if (cluster == null || service == null || cluster.isEmpty())
+            {
+            return false;
+            }
+
+        // The minimum alone cannot distinguish current CE + current commercial
+        // from current CE + old commercial. Scan only a heterogeneous cluster.
+        if (cluster.isVersionConsistent())
+            {
+            return isReadOnlyVersion(cluster.getMinimumVersion());
+            }
+
+        int nBarrier = ServiceMemberSet.parseVersion(ClusterService.VERSION_BARRIER);
+        for (int nId : cluster.toIdArray())
+            {
+            int nState   = cluster.getState(nId);
+            int nVersion = cluster.getServiceVersionInt(nId);
+            if (!isReadOnlyVersion(nVersion) && !(nVersion == nBarrier
+                    && (nState == ServiceMemberSet.MEMBER_NEW || nState == ServiceMemberSet.MEMBER_JOINING)
+                    && !service.contains(nId)))
+                {
+                return false;
+                }
+            }
+        return true;
+        }
     
+    private static boolean isReadOnlyVersion(int nVersion)
+        {
+        // CE's manifest prefix and the prefix used by VersionHelper for an
+        // unqualified YY.MM string can differ. Neither is a commercial release.
+        return nVersion >= VersionHelper.encodeVersion(27, 1, 0, 0, 0)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(27, 1, 0), nVersion)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(15, 0, 0, 27, 0), nVersion);
+        }
+
+    /**
+     * Select coordination once for this pinned set, before applying a filter
+     * or exposing an entry. A lock required by an interceptor is not a grant
+     * of write access.
+     */
+    private boolean prepareReadOnlyBatch(com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheRequest request,
+            InvocationContext ctx, Storage storage, InvocableMap.EntryProcessor agent)
+        {
+        if (!isReadOnlyInvocationCompatible() || !InvocableMapHelper.isReadOnlyProcessor(agent))
+            {
+            throw new UnsupportedOperationException("Invalid or unsupported read-only batch");
+            }
+
+        boolean direct = true;
+        for (int part : ctx.getPrePinnedPartitions())
+            {
+            if (storage.getDirectInvocationMap(part) == null)
+                {
+                direct = false;
+                break;
+                }
+            }
+        checkQuorum(request, direct);
+        RequestContext context = request.getRequestContext();
+        verifySubjectProofRequired(context, storage);
+        if (request instanceof ReadOnlyInvokeFilterRequest)
+            {
+            // Query execution can inspect indexes and non-matching values.
+            storage.checkAccess(context, Storage.BinaryEntry.ACCESS_READ_ANY, StorageAccessAuthorizer.REASON_INVOKE);
+            }
+        if (!direct)
+            {
+            ctx.prepareAccess(context, storage, Storage.BinaryEntry.ACCESS_WRITE_ANY, StorageAccessAuthorizer.REASON_INVOKE);
+            }
+        return direct;
+        }
+
+    /**
+     * Both the unsplit request and a partition job retain the original key
+     * positions. Jobs share the response arrays but never their entry views.
+     */
+    private void invokeReadOnlyKeys(InvokeAllRequest request, InvocationContext ctx, Storage storage,
+            InvocableMap.EntryProcessor agent, Object[] keys, Object[] values, int from, int to)
+        {
+        boolean direct = !(request instanceof ReadOnlyInvokeAllRequest)
+                || prepareReadOnlyBatch(request, ctx, storage, agent);
+        boolean locked = !direct || storage.hasExecutingInterceptor();
+        int count = to - from;
+        if (count == 0)
+            {
+            return;
+            }
+
+        Map loaded = null;
+        if (locked)
+            {
+            Binary[] ordered = Arrays.copyOfRange(keys, from, to, Binary[].class);
+            Arrays.sort(ordered);
+            if (ctx.lockEntries(storage, ordered, count).length != count)
+                {
+                throw new IllegalStateException("Lost pinned keys before read-only invocation");
+                }
+            if (!direct)
+                {
+                loaded = storage.getAll(ctx, Arrays.asList(ordered));
+                ctx.resetAccess();
+                }
+            }
+
+        Storage.BinaryEntry[] entries = new Storage.BinaryEntry[count];
+        for (int i = 0; i < count; ++i)
+            {
+            Binary key = (Binary) keys[from + i];
+            entries[i] = direct
+                    ? storage.snapshotReadOnlyEntry(key, storage.getDirectInvocationMap(getKeyPartition(key)))
+                    : storage.snapshotCoordinatedEntry(key, (Binary) loaded.get(key));
+            }
+        ctx.beginReadOnlyBatch(request.getRequestContext(), storage, entries);
+        storage.invokeReadOnlyAll(entries, agent, locked, values, from);
+        }
+
+    /**
+     * Use the query engine's partition-local snapshot path unless storage
+     * or an EXECUTING interceptor requires the normal sorted lock pass.
+     */
+    private Object[] invokeReadOnlyFilter(InvokeFilterRequest request, InvocationContext ctx,
+            Storage storage, PartitionSet parts)
+        {
+        InvocableMap.EntryProcessor agent = request.deserializeProcessor();
+        boolean direct = !(request instanceof ReadOnlyInvokeFilterRequest)
+                || prepareReadOnlyBatch(request, ctx, storage, agent);
+        boolean locked = !direct || storage.hasExecutingInterceptor();
+        QueryResult result = storage.query(request.getFilter(),
+                locked ? Storage.QUERY_INVOKE : Storage.QUERY_READ_ONLY_INVOKE, parts, request.checkTimeoutRemaining());
+        int count = result.getCount();
+        Object[] candidates = result.getResults();
+        Storage.BinaryEntry[] entries = new Storage.BinaryEntry[count];
+        for (int i = 0; i < count; ++i)
+            {
+            if (locked)
+                {
+                Storage.EntryStatus status = (Storage.EntryStatus) candidates[i];
+                entries[i] = storage.snapshotCoordinatedEntry(status.getKey(), status.getBinaryEntry().getBinaryValue());
+                }
+            else
+                {
+                entries[i] = (Storage.BinaryEntry) candidates[i];
+                }
+            }
+        if (!direct)
+            {
+            if (storage.mayWriteOnRead())
+                {
+                ctx.processInterceptors();
+                ctx.postInvoke();
+                }
+            ctx.resetAccess();
+            }
+        ctx.beginReadOnlyBatch(request.getRequestContext(), storage, entries);
+        Object[] values = new Object[count];
+        storage.invokeReadOnlyAll(entries, agent, locked, values, 0);
+        int size = 0;
+        for (int i = 0; i < count; ++i)
+            {
+            if (values[i] != null)
+                {
+                values[size++] = new SimpleMapEntry(entries[i].getBinaryKey(), values[i]);
+                }
+            }
+        return size == count ? values : Arrays.copyOf(values, size);
+        }
+
     /**
      * Called on the service thread only.
      */
@@ -6451,45 +6647,57 @@ public class PartitionedCache
             ctxInvoke = ensureInvocationContext(partsPinned);
             try
                 {
-                ctxInvoke.prepareAccess(context, storage,
-                    Storage.BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INVOKE);
-
-                while (true)
+                if (msgRequest instanceof ReadOnlyInvokeAllRequest
+                        || storage.getAccessAuthorizer() == null
+                            && storage.canInvokeDirectly(msgRequest.deserializeProcessor(), ctxInvoke.getPrePinnedPartitions()))
                     {
-                    com.tangosol.util.InvocableMap.EntryProcessor agent = msgRequest.deserializeProcessor();
-                    try
-                        {
-                        // lock all of the keys to be submitted to the invocation.
-                        aoStatus = ctxInvoke.lockEntries(storage, aoKey, cEntries);
-
-                        // do the invocation
-                        storage.invokeAll(ctxInvoke, aoStatus, 0, cEntries, agent);
-
-                        break; // user-space request complete
-                        }
-                    catch (LockContentionException e)
-                        {
-                        // this request was involved in a deadlock; release acquired
-                        // locks allowing the winning thread to acquire all locks and
-                        // subsequently re-request the locks
-                        ctxInvoke.rollback(e, msgRequest, "processor = " + agent.getClass().getName());
-                        msgRequest.setProcessor(null); // force the creation of a new EP
-                        }
+                    aoStatus = aoVal;
+                    invokeReadOnlyKeys(msgRequest, ctxInvoke, storage, msgRequest.deserializeProcessor(), aoKey, aoVal, 0, cEntries);
+                    aoResult = aoVal;
+                    cResults = cEntries;
                     }
-
-                // Note: we executed user code without exception thus maintain any
-                //       results to ensure the request is idempotent
-                aoResult = aoVal;
-
-                // collect the results
-                for (int i = 0; i < cEntries; i++)
+                else
                     {
-                    // Note: result could be null if the result map returned by the
-                    //       entry processor does not include all keys
-                    Storage.EntryStatus status = (Storage.EntryStatus) aoStatus[i];
+                    ctxInvoke.prepareAccess(context, storage,
+                        Storage.BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INVOKE);
 
-                    aoKey   [cResults]   = status.getKey();
-                    aoResult[cResults++] = status.getResult();
+                    while (true)
+                        {
+                        com.tangosol.util.InvocableMap.EntryProcessor agent = msgRequest.deserializeProcessor();
+                        try
+                            {
+                            // lock all of the keys to be submitted to the invocation.
+                            aoStatus = ctxInvoke.lockEntries(storage, aoKey, cEntries);
+
+                            // do the invocation
+                            storage.invokeAll(ctxInvoke, aoStatus, 0, cEntries, agent);
+
+                            break; // user-space request complete
+                            }
+                        catch (LockContentionException e)
+                            {
+                            // this request was involved in a deadlock; release acquired
+                            // locks allowing the winning thread to acquire all locks and
+                            // subsequently re-request the locks
+                            ctxInvoke.rollback(e, msgRequest, "processor = " + agent.getClass().getName());
+                            msgRequest.setProcessor(null); // force the creation of a new EP
+                            }
+                        }
+
+                    // Note: we executed user code without exception thus maintain any
+                    //       results to ensure the request is idempotent
+                    aoResult = aoVal;
+
+                    // collect the results
+                    for (int i = 0; i < cEntries; i++)
+                        {
+                        // Note: result could be null if the result map returned by the
+                        //       entry processor does not include all keys
+                        Storage.EntryStatus status = (Storage.EntryStatus) aoStatus[i];
+
+                        aoKey   [cResults]   = status.getKey();
+                        aoResult[cResults++] = status.getResult();
+                        }
                     }
                 }
             catch (HeuristicCommitException e)
@@ -6655,47 +6863,57 @@ public class PartitionedCache
                 {
                 try
                     {
-                    ctxInvoke.prepareAccess(job.getRequestContext(), storage,
-                        Storage.BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INVOKE);
-
-                    while (true)
+                    if (job.getRequest() instanceof ReadOnlyInvokeAllRequest
+                            || storage.getAccessAuthorizer() == null
+                                && storage.canInvokeDirectly(job.deserializeProcessor(), ctxInvoke.getPrePinnedPartitions()))
                         {
-                        com.tangosol.util.InvocableMap.EntryProcessor agent = job.deserializeProcessor();
-                        try
-                            {
-                            // lock all of the keys to be submitted to the invocation.
-                            // Note: the job map is sorted in key order
-                            for (int i = iL; i < iR; i++)
-                                {
-                                aoStatus[i] = ctxInvoke.lockEntry(storage, (Binary) aoKey[i], false);
-                                }
-
-                            // do the invocation
-                            storage.invokeAll(ctxInvoke, aoStatus, iL, iR, agent);
-
-                            break; // user-space request complete
-                            }
-                        catch (LockContentionException e)
-                            {
-                            // this request was involved in a deadlock; release acquired
-                            // locks allowing the winning thread to acquire all locks and
-                            // subsequently re-request the locks
-                            ctxInvoke.rollback(e, job.getRequest(), "processor = " + agent.getClass().getName());
-                            job.setProcessor(null); // force the creation of a new EP
-                            }
+                        invokeReadOnlyKeys((InvokeAllRequest) job.getRequest(), ctxInvoke, storage, job.deserializeProcessor(), aoKey, aoVal, iL, iR);
+                        aoResult = aoVal;
                         }
-
-                    // Note: we executed user code without exception thus maintain any
-                    //       results to ensure the request is idempotent
-                    aoResult = aoStatus;
-
-                    // collect the results
-                    for (int i = iL; i < iR; i++)
+                    else
                         {
-                        // Note: result could be null if the result map returned by the
-                        //       entry processor does not include all keys
-                        Storage.EntryStatus status = (Storage.EntryStatus) aoStatus[i];
-                        aoResult[i] = status == null ? null : status.getResult();
+                        ctxInvoke.prepareAccess(job.getRequestContext(), storage,
+                            Storage.BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INVOKE);
+
+                        while (true)
+                            {
+                            com.tangosol.util.InvocableMap.EntryProcessor agent = job.deserializeProcessor();
+                            try
+                                {
+                                // lock all of the keys to be submitted to the invocation.
+                                // Note: the job map is sorted in key order
+                                for (int i = iL; i < iR; i++)
+                                    {
+                                    aoStatus[i] = ctxInvoke.lockEntry(storage, (Binary) aoKey[i], false);
+                                    }
+
+                                // do the invocation
+                                storage.invokeAll(ctxInvoke, aoStatus, iL, iR, agent);
+
+                                break; // user-space request complete
+                                }
+                            catch (LockContentionException e)
+                                {
+                                // this request was involved in a deadlock; release acquired
+                                // locks allowing the winning thread to acquire all locks and
+                                // subsequently re-request the locks
+                                ctxInvoke.rollback(e, job.getRequest(), "processor = " + agent.getClass().getName());
+                                job.setProcessor(null); // force the creation of a new EP
+                                }
+                            }
+
+                        // Note: we executed user code without exception thus maintain any
+                        //       results to ensure the request is idempotent
+                        aoResult = aoStatus;
+
+                        // collect the results
+                        for (int i = iL; i < iR; i++)
+                            {
+                            // Note: result could be null if the result map returned by the
+                            //       entry processor does not include all keys
+                            Storage.EntryStatus status = (Storage.EntryStatus) aoStatus[i];
+                            aoResult[i] = status == null ? null : status.getResult();
+                            }
                         }
                     }
                 catch (HeuristicCommitException e)
@@ -6813,52 +7031,62 @@ public class PartitionedCache
             ctxInvoke = ensureInvocationContext(partMask);
             try
                 {
-                ctxInvoke.prepareAccess(context, storage,
-                    Storage.BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INVOKE);
-
-                Object[] aoStatus = null;
-                int      cEntries = 0;
-                while (true)
+                if (msgRequest instanceof ReadOnlyInvokeFilterRequest
+                        || storage.getAccessAuthorizer() == null
+                            && storage.canInvokeDirectly(msgRequest.deserializeProcessor(), ctxInvoke.getPrePinnedPartitions()))
                     {
-                    com.tangosol.util.InvocableMap.EntryProcessor agent = msgRequest.deserializeProcessor();
-                    try
-                        {
-                        // query to find and lock the matching entries
-                        QueryResult result = storage.query(msgRequest.getFilter(), Storage.QUERY_INVOKE, partMask, msgRequest.checkTimeoutRemaining());
-
-                        aoStatus = result.getResults();
-                        cEntries = result.getCount();
-
-                        // invoke the entry processor on the matching entries
-                        storage.invokeAll(ctxInvoke, aoStatus, 0, cEntries, agent);
-
-                        break; // user-space request complete
-                        }
-                    catch (LockContentionException e)
-                        {
-                        // this request was involved in a deadlock; release acquired
-                        // locks allowing the winning thread to acquire all locks and
-                        // subsequently re-request the locks
-                        ctxInvoke.rollback(e, msgRequest, "processor = " + agent.getClass().getName());
-                        msgRequest.setProcessor(null); // force the creation of a new EP
-                        }
+                    aoResult = invokeReadOnlyFilter(msgRequest, ctxInvoke, storage, partMask);
+                    cResults = aoResult.length;
                     }
-
-                // Note: we executed user code without exception thus maintain any
-                //       results to ensure the request is idempotent
-                aoResult = aoStatus;
-
-                for (int i = 0; i < cEntries; ++i)
+                else
                     {
-                    // Note: the Storage.EntryStatus result could be null if the result map
-                    //       returned by processAll() didn't include all the keys
-                    Storage.EntryStatus status    = (Storage.EntryStatus) aoStatus[i];
-                    Binary              binResult = status.getResult();
+                    ctxInvoke.prepareAccess(context, storage,
+                        Storage.BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INVOKE);
 
-                    if (binResult != null)
+                    Object[] aoStatus = null;
+                    int      cEntries = 0;
+                    while (true)
                         {
-                        aoResult[cResults++] =
-                            new SimpleMapEntry(status.getKey(), binResult);
+                        com.tangosol.util.InvocableMap.EntryProcessor agent = msgRequest.deserializeProcessor();
+                        try
+                            {
+                            // query to find and lock the matching entries
+                            QueryResult result = storage.query(msgRequest.getFilter(), Storage.QUERY_INVOKE, partMask, msgRequest.checkTimeoutRemaining());
+
+                            aoStatus = result.getResults();
+                            cEntries = result.getCount();
+
+                            // invoke the entry processor on the matching entries
+                            storage.invokeAll(ctxInvoke, aoStatus, 0, cEntries, agent);
+
+                            break; // user-space request complete
+                            }
+                        catch (LockContentionException e)
+                            {
+                            // this request was involved in a deadlock; release acquired
+                            // locks allowing the winning thread to acquire all locks and
+                            // subsequently re-request the locks
+                            ctxInvoke.rollback(e, msgRequest, "processor = " + agent.getClass().getName());
+                            msgRequest.setProcessor(null); // force the creation of a new EP
+                            }
+                        }
+
+                    // Note: we executed user code without exception thus maintain any
+                    //       results to ensure the request is idempotent
+                    aoResult = aoStatus;
+
+                    for (int i = 0; i < cEntries; ++i)
+                        {
+                        // Note: the Storage.EntryStatus result could be null if the result map
+                        //       returned by processAll() didn't include all the keys
+                        Storage.EntryStatus status    = (Storage.EntryStatus) aoStatus[i];
+                        Binary              binResult = status.getResult();
+
+                        if (binResult != null)
+                            {
+                            aoResult[cResults++] =
+                                new SimpleMapEntry(status.getKey(), binResult);
+                            }
                         }
                     }
                 }
@@ -6930,6 +7158,119 @@ public class PartitionedCache
         }
     
     /**
+     * Execute a marked synchronous invocation with the primary already pinned.
+     * The request type restricts the callback; only the owner decides whether
+     * the backing map requires coordination. Keep normal keyed scheduling.
+     */
+    protected void onReadOnlyInvoke(ReadOnlyInvokeRequest request, Response response,
+            Storage storage, int nPartition)
+        {
+        Binary            binKey  = request.getKey();
+        RequestContext    context = request.getRequestContext();
+        InvocationContext ctx     = ensureInvocationContext(nPartition);
+        Storage.EntryStatus status = null;
+
+        try
+            {
+            try
+                {
+                if (!isReadOnlyInvocationCompatible())
+                    {
+                    throw new UnsupportedOperationException("Unsupported read-only invocation version");
+                    }
+                InvocableMap.EntryProcessor agent = request.deserializeProcessor();
+                if (!InvocableMapHelper.isReadOnlyProcessor(agent))
+                    {
+                    throw new UnsupportedOperationException("Invalid read-only invocation");
+                    }
+
+                Map map = storage.getDirectInvocationMap(nPartition);
+                checkQuorum(request, map != null);
+                verifySubjectProofRequired(context, storage);
+
+                // EXECUTING promises a lock, even for a pure read. It
+                // does not, by itself, require write access or quorum.
+                if (map == null || storage.hasExecutingInterceptor())
+                    {
+                    status = ctx.lockEntry(storage, binKey, false);
+                    if (status == null)
+                        {
+                        response.setResult(Response.RESULT_RETRY);
+                        post(response);
+                        return;
+                        }
+                    }
+
+                Storage.BinaryEntry entry;
+                if (map == null)
+                    {
+                    // unknown backing maps may also write through a loader
+                    ctx.prepareAccess(context, storage, Storage.BinaryEntry.ACCESS_WRITE_ANY,
+                            StorageAccessAuthorizer.REASON_INVOKE);
+                    Binary value = storage.get(ctx, status, binKey);
+                    entry = storage.snapshotCoordinatedEntry(binKey, value);
+                    ctx.resetAccess();
+                    }
+                else
+                    {
+                    entry = storage.snapshotReadOnlyEntry(binKey, map);
+                    }
+
+                ctx.beginReadOnlyInvocation(context, entry);
+                Binary result = storage.invokeReadOnly(entry, agent, status != null);
+                response.setValue(result);
+                registerSingleResult(context, binKey, result);
+                request.setProcessedPartition(nPartition);
+                }
+            catch (HeuristicCommitException e)
+                {
+                onPartialCommit(response, e);
+                }
+            catch (Throwable e)
+                {
+                response.setResult(Response.RESULT_FAILURE);
+                response.setValue(tagException(e));
+                }
+
+            GuardSupport.reset();
+            if (status == null)
+                {
+                // expire/evict may enqueue unrelated out-of-band events even
+                // on a pure read; never enlist the observed entry to drain them
+                Set changes = getResourceCoordinator().finalizeInvoke();
+                if (changes == null || changes.isEmpty())
+                    {
+                    post(response);
+                    }
+                else
+                    {
+                    publishChanges(null, null, null, changes, instantiateBatchContext(response));
+                    }
+                }
+            else
+                {
+                // As for GET, read-through interceptors can enlist more
+                // than the requested key. Publish the whole storage change.
+                Collection statuses = ctx.getEntryStatuses();
+                if (statuses.size() == 1)
+                    {
+                    processChanges(context, binKey, status, request.getCacheId(), response);
+                    }
+                else
+                    {
+                    processChanges(context, null, request.getCacheId(), statuses,
+                            instantiateBatchContext(response));
+                    }
+                }
+            }
+        finally
+            {
+            ctx.resetAccess();
+            releaseInvocationContext(ctx);
+            }
+        }
+
+    /**
      * Called on the service or a daemon pool thread.
      */
     public void onInvokeRequest(PartitionedCache.InvokeRequest msgRequest)
@@ -6975,6 +7316,12 @@ public class PartitionedCache
         
         try
             {
+            if (msgRequest instanceof ReadOnlyInvokeRequest request)
+                {
+                onReadOnlyInvoke(request, msgResponse, storage, nPartition);
+                return;
+                }
+
             PartitionedCache.InvocationContext ctxInvoke = ensureInvocationContext(nPartition);
             Storage.EntryStatus       status    = null;
             try
@@ -6982,7 +7329,21 @@ public class PartitionedCache
                 while (true)
                     {
                     com.tangosol.util.InvocableMap.EntryProcessor agent = msgRequest.deserializeProcessor();
-        
+                    InvocableMapHelper.checkWritableProcessor(agent);
+
+                    if (storage.getAccessAuthorizer() == null
+                            && storage.canInvokeDirectly(agent, ctxInvoke.getPrePinnedPartitions()))
+                        {
+                        Storage.BinaryEntry entry = storage.snapshotReadOnlyEntry(binKey,
+                                storage.getDirectInvocationMap(nPartition));
+                        ctxInvoke.beginReadOnlyInvocation(context, entry);
+                        Binary result = storage.invokeReadOnly(entry, agent, false);
+                        msgResponse.setValue(result);
+                        registerSingleResult(context, binKey, result);
+                        msgRequest.setProcessedPartition(nPartition);
+                        break;
+                        }
+
                     status = ctxInvoke.lockEntry(storage, binKey, false);
                     if (status == null)
                         {
@@ -25720,6 +26081,10 @@ public class PartitionedCache
          * get/getAll/query/aggregate.
          */
         private boolean __m_ReadOnlyRequest;
+
+        private transient Storage.BinaryEntry m_entryReadOnly;
+        private transient RequestContext      m_contextReadOnly;
+        private transient Map<Storage, Map<Binary, Storage.BinaryEntry>> m_mapReadOnly;
         
         /**
          * Property StorageEntries
@@ -26568,6 +26933,89 @@ public class PartitionedCache
             {
             setReadOnlyRequest(true);
             }
+
+        /**
+         * Pin the application's view independently of any status used for
+         * read-through or expiry. Associated reads must also be authorized.
+         */
+        private void beginReadOnlyInvocation(RequestContext context, Storage.BinaryEntry entry)
+            {
+            markReadOnlyRequest();
+            m_entryReadOnly = entry;
+            m_contextReadOnly = context;
+            authorizeReadOnlyEntry(entry);
+            }
+
+        /**
+         * Keep every primary observation available to same-key and
+         * associated lookups, independently of the mutable working set.
+         */
+        private void beginReadOnlyBatch(RequestContext context, Storage storage, Storage.BinaryEntry[] entries)
+            {
+            if (entries.length == 0)
+                {
+                return;
+                }
+            markReadOnlyRequest();
+            m_entryReadOnly = entries[0];
+            m_contextReadOnly = context;
+            if (entries.length > 1)
+                {
+                m_mapReadOnly = new HashMap<>();
+                Map<Binary, Storage.BinaryEntry> primary = new HashMap<>(entries.length);
+                m_mapReadOnly.put(storage, primary);
+                for (Storage.BinaryEntry entry : entries)
+                    {
+                    primary.put(entry.getBinaryKey(), entry);
+                    }
+                }
+            for (Storage.BinaryEntry entry : entries)
+                {
+                authorizeReadOnlyEntry(entry);
+                }
+            }
+
+        private void authorizeReadOnlyEntry(Storage.BinaryEntry entry)
+            {
+            Storage storage = entry.getStorage();
+            StorageAccessAuthorizer authorizer = storage.getAccessAuthorizer();
+            if (authorizer != null)
+                {
+                authorizer.checkRead(entry, getService().getStorageAccessSubject(m_contextReadOnly, storage),
+                        StorageAccessAuthorizer.REASON_INVOKE);
+                }
+            }
+
+        private Storage.BinaryEntry getInvocationEntry(Storage storage, Binary key)
+            {
+            if (m_entryReadOnly.getStorage() == storage && m_entryReadOnly.getBinaryKey().equals(key))
+                {
+                return m_entryReadOnly;
+                }
+
+            if (m_mapReadOnly == null)
+                {
+                m_mapReadOnly = new HashMap<>();
+                }
+            Map<Binary, Storage.BinaryEntry> entries = m_mapReadOnly.computeIfAbsent(storage, ignored -> new HashMap<>());
+            Storage.BinaryEntry existing = entries.get(key);
+            if (existing != null)
+                {
+                return existing;
+                }
+
+            int nPartition = getKeyPartition(key);
+            Map map = storage.getDirectInvocationMap(nPartition);
+            if (map == null)
+                {
+                throw new UnsupportedOperationException("Associated read requires storage coordination");
+                }
+            getService().verifySubjectProofRequired(m_contextReadOnly, storage);
+            Storage.BinaryEntry entry = storage.snapshotReadOnlyEntry(key, map);
+            authorizeReadOnlyEntry(entry);
+            entries.put(key, entry);
+            return entry;
+            }
         
         /**
          * Process any potential changes made to the BinaryEntry objects in the
@@ -26852,6 +27300,9 @@ public class PartitionedCache
                 setAttempt(0);
                 setActive(false);
                 setReadOnlyRequest(false);
+                m_entryReadOnly   = null;
+                m_contextReadOnly = null;
+                m_mapReadOnly     = null;
                 setAllowReadThrough(true);
                 setCommitted(false);
                 getStorageMap().clear();
@@ -27325,8 +27776,16 @@ public class PartitionedCache
                 
                 PartitionedCache.InvocationContext ctx = (PartitionedCache.InvocationContext) get_Parent();
                 
-                Storage storage   = getStorage();
-                Map      mapStatus = (Map) ctx.getStorageStatusMap().get(storage);
+                Storage storage = getStorage();
+                if (ctx.m_entryReadOnly != null)
+                    {
+                    if (ctx != ctx.getService().getInvocationContext() || !isPartitionEnlisted(ctx.getKeyPartition(oKey)))
+                        {
+                        throw new IllegalStateException("Read outside the current invocation or pinned partition");
+                        }
+                    return ctx.getInvocationEntry(storage, (Binary) oKey);
+                    }
+                Map mapStatus = (Map) ctx.getStorageStatusMap().get(storage);
 
                 Map mapResource = SecurityHelper.doIfSecureInDoAsAction(storage.getBackingMapAction(),
                         storage::getBackingMapInternal);
@@ -27339,9 +27798,13 @@ public class PartitionedCache
                         ? super.getReadOnlyEntry(oKey) : null;
                     }
                 
+                if (ctx.isReadOnlyRequest() && !status.getBinaryEntry().isReadOnly())
+                    {
+                    throw new IllegalStateException("Cannot expose an enlisted writable entry to a read-only request");
+                    }
                 return status.getBinaryEntry();
                 }
-            
+
             // Declared at the super level
             protected boolean isPartitionEnlisted(int iPart)
                 {
@@ -27350,6 +27813,26 @@ public class PartitionedCache
                 return super.isPartitionEnlisted(iPart)
                     || ctx.getPinnedPartitions().contains(iPart);
                 }
+            }
+        }
+
+    /** Restricted bulk requests retain their parent's wire payload and jobs. */
+    public static class ReadOnlyInvokeAllRequest
+            extends InvokeAllRequest
+        {
+        public ReadOnlyInvokeAllRequest()
+            {
+            setMessageType(91);
+            }
+        }
+
+    /** Filter selection also requires an explicit, owner-validated declaration. */
+    public static class ReadOnlyInvokeFilterRequest
+            extends InvokeFilterRequest
+        {
+        public ReadOnlyInvokeFilterRequest()
+            {
+            setMessageType(92);
             }
         }
 
@@ -28724,6 +29207,19 @@ public class PartitionedCache
                     context.processPartialResult(null, msgResponse.getException());
                     }
                 }
+            }
+        }
+
+    /**
+     * A distinct wire type makes the restriction survive serialization and
+     * request cloning. Inherit InvokeRequest's keyed scheduling unchanged.
+     */
+    public static class ReadOnlyInvokeRequest
+            extends InvokeRequest
+        {
+        public ReadOnlyInvokeRequest()
+            {
+            setMessageType(90);
             }
         }
 
@@ -39840,6 +40336,7 @@ public class PartitionedCache
                                     //       becomes empty, as its presence is meaningful
                                     iter.remove();
                                     getDeferredRequestCounter().decrementAndGet();
+                                    decrementBacklog(getPartitionInfo(i).getTarget(), 1);
                                     }
                                 }
                             }
@@ -40565,6 +41062,27 @@ public class PartitionedCache
             __m_PartitionInfoArray = arrayInfo;
             }
 
+        private static boolean isReadOnlyInvocation(RequestMessage request)
+            {
+            return request instanceof ReadOnlyInvokeRequest || request instanceof ReadOnlyInvokeAllRequest
+                    || request instanceof ReadOnlyInvokeFilterRequest;
+            }
+
+        /**
+         * Check each submission, including retries, without changing order
+         * association or treating an unverified request as a pure read.
+         */
+        private void checkInvocationQuorum(RequestMessage request, boolean readOnly)
+            {
+            PartitionedCache service = getService();
+            if (isReadOnlyInvocation(request))
+                {
+                BinaryMap.checkReadOnlyInvocationVersion(service);
+                readOnly = !((AsyncContext) request.getRequestContext()).getCache().mayWriteOnRead();
+                }
+            service.checkQuorum(request, readOnly);
+            }
+
         /**
          * Submit the specified request message for processing.
         *
@@ -40576,7 +41094,7 @@ public class PartitionedCache
 
             try
                 {
-                ((PartitionedCache) get_Module()).checkQuorum(msgRequest, msgRequest.isReadOnly());
+                checkInvocationQuorum(msgRequest, msgRequest.isReadOnly());
 
                 doSubmit(msgRequest, prepareSubmit(msgRequest, nPartition, null));
 
@@ -40618,7 +41136,7 @@ public class PartitionedCache
 
             try
                 {
-                service.checkQuorum(msgRequest, msgRequest.isReadOnly());
+                checkInvocationQuorum(msgRequest, msgRequest.isReadOnly());
 
                 Map mapKeysByPID = service.splitKeysByPartition(setKeys.iterator());
 
@@ -40803,7 +41321,7 @@ public class PartitionedCache
             Map          mapMsgByOwner = new HashMap();
             try
                 {
-                service.checkQuorum(msgRequest, msgRequest.isReadOnly());
+                checkInvocationQuorum(msgRequest, msgRequest.isReadOnly());
 
                 boolean fClone = false;
                 for (int iPart = partitions.next(0); iPart >= 0; iPart = partitions.next(iPart + 1))
@@ -40989,6 +41507,24 @@ public class PartitionedCache
                             {
                             RequestMessage msgRequest = (RequestMessage) iter.next();
 
+                            if (isReadOnlyInvocation(msgRequest))
+                                {
+                                try
+                                    {
+                                    validateRequest(msgRequest);
+                                    checkInvocationQuorum(msgRequest, false);
+                                    }
+                                catch (RuntimeException error)
+                                    {
+                                    AsyncContext context = (AsyncContext) msgRequest.getRequestContext();
+                                    context.processException(error);
+                                    context.processCompletion();
+                                    getDeferredRequestCounter().decrementAndGet();
+                                    decrementBacklog(infoOld.getTarget(), 1);
+                                    --cDeferred;
+                                    continue;
+                                    }
+                                }
                             doSubmit(msgRequest, memberNew);
                             }
 
@@ -41088,7 +41624,7 @@ public class PartitionedCache
             // import com.tangosol.net.ServiceStoppedException;
             // import com.tangosol.util.Base;
 
-            PartitionedCache      service   = (PartitionedCache) get_Module();
+            PartitionedCache      service   = getService();
             AsyncContext ctx       = (AsyncContext) msgRequest.getRequestContext();
             BinaryMap   mapBinary = ctx.getCache();
 

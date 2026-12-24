@@ -23,6 +23,7 @@ import java.io.DataInput;
 import java.io.IOException;
 
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -64,6 +65,32 @@ public class RequestDeserializationTests
         NamedCache<Integer, Integer> cache = getNamedCache("dist-pool-test-worker");
         cache.put(0, 0);
         assertEquals(Set.of(0), cache.keySet(new WorkerFilter(values())));
+        }
+
+    @Test
+    public void shouldDecodeReadOnlyFilterOnWorker()
+        {
+        NamedCache<Integer, Integer> cache = getNamedCache("dist-pool-test-read-only");
+        cache.put(0, 0);
+        assertEquals(Map.of(0, 0), cache.invokeAll(new WorkerFilter(values()),
+                Processors.readOnly(entry -> entry.asBinaryEntry().isReadOnly() ? entry.getValue() : -1)));
+        }
+
+    @Test
+    public void shouldPreserveReadOnlyFilterOrderAcrossThreshold()
+            throws Exception
+        {
+        NamedCache<Integer, Integer> cache = getNamedCache("dist-pool-test-read-only-order");
+        var async = cache.async(AsyncNamedMap.OrderBy.id(4321));
+
+        cache.put(0, 0);
+        var first = async.invokeAll(largeFilter(),
+                Processors.readOnly(entry -> entry.asBinaryEntry().isReadOnly() ? entry.getValue() : -1));
+        var next  = async.invoke(0, Processors.put(Filters.always(), 1));
+
+        CompletableFuture.allOf(first, next).get(30, TimeUnit.SECONDS);
+        assertEquals(Map.of(0, 0), first.get());
+        assertEquals(Integer.valueOf(1), cache.get(0));
         }
 
     @Test

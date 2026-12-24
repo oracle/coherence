@@ -28,6 +28,7 @@ import com.tangosol.util.ConverterCollections;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
 import com.tangosol.util.ImmutableArrayList;
+import com.tangosol.util.InvocableMap;
 import com.tangosol.util.InvocableMapHelper;
 import com.tangosol.util.Listeners;
 import com.tangosol.util.MapTrigger;
@@ -1362,6 +1363,16 @@ public class ViewMap
             }
         }
 
+    private static boolean isReadOnlyInvocation(InvocableMap.EntryProcessor agent, AbstractAsynchronousProcessor asyncProc)
+        {
+        boolean readOnly = InvocableMapHelper.isReadOnlyProcessor(agent);
+        if (!readOnly && asyncProc instanceof InvocableMap.ReadOnlyEntryProcessor)
+            {
+            throw new UnsupportedOperationException("An asynchronous read-only processor requires a read-only delegate");
+            }
+        return readOnly;
+        }
+
     // From interface: com.tangosol.net.NamedCache
     public Object invoke(Object oKey, com.tangosol.util.InvocableMap.EntryProcessor agent)
         {
@@ -1385,6 +1396,8 @@ public class ViewMap
             throw new IllegalArgumentException("Processor must be specified");
             }
 
+        boolean fReadOnly = isReadOnlyInvocation(agent, asyncProc);
+
         PriorityTask taskHolder = agent instanceof PriorityTask ? (PriorityTask) agent : null;
 
         try
@@ -1400,16 +1413,20 @@ public class ViewMap
 
             if (asyncProc == null)
                 {
-                return convUp.convert(mapBinary.invoke(binKey, binAgent, taskHolder));
+                return convUp.convert(mapBinary.invoke(binKey, binAgent, taskHolder, fReadOnly));
                 }
             else
                 {
-                mapBinary.invokeAsync(binKey, binAgent, taskHolder, asyncProc, convUp);
+                mapBinary.invokeAsync(binKey, binAgent, taskHolder, asyncProc, convUp, fReadOnly);
                 return null;
                 }
             }
         catch (LicenseException e)
             {
+            if (fReadOnly)
+                {
+                throw e;
+                }
             reportMissingLicense("Invocation", e);
 
             return com.tangosol.util.InvocableMapHelper.invokeLocked(this, com.tangosol.util.InvocableMapHelper.makeEntry(this, oKey), agent);
@@ -1446,6 +1463,8 @@ public class ViewMap
             {
             throw new IllegalArgumentException("Processor must be specified");
             }
+
+        boolean fReadOnly = isReadOnlyInvocation(agent, asyncProc);
 
         PartitionSet partitions;
         if (filter instanceof KeyAssociatedFilter)
@@ -1489,17 +1508,21 @@ public class ViewMap
             if (asyncProc == null)
                 {
                 return ConverterCollections.getMap(
-                        mapBinary.invokeAll(filter, binAgent, partitions, taskHolder),
+                        mapBinary.invokeAll(filter, binAgent, partitions, taskHolder, fReadOnly),
                         convUp, convKeyDown, convUp, getValueToBinaryConverter());
                 }
             else
                 {
-                mapBinary.invokeAllAsync(filter, binAgent, partitions, taskHolder, asyncProc, convUp);
+                mapBinary.invokeAllAsync(filter, binAgent, partitions, taskHolder, asyncProc, convUp, fReadOnly);
                 return null;
                 }
             }
         catch (LicenseException e)
             {
+            if (fReadOnly)
+                {
+                throw e;
+                }
             reportMissingLicense("Invocation", e);
 
             return com.tangosol.util.InvocableMapHelper.invokeAllLocked(this,
@@ -1539,6 +1562,8 @@ public class ViewMap
             throw new IllegalArgumentException("Processor must be specified");
             }
 
+        boolean fReadOnly = isReadOnlyInvocation(agent, asyncProc);
+
         PriorityTask taskHolder = agent instanceof PriorityTask ? (PriorityTask) agent : null;
 
         try
@@ -1557,18 +1582,22 @@ public class ViewMap
             if (asyncProc == null)
                 {
                 return ConverterCollections.getMap(
-                        mapBinary.invokeAll(colBinKeys, binAgent, taskHolder),
+                        mapBinary.invokeAll(colBinKeys, binAgent, taskHolder, fReadOnly),
                         convUp, convKeyDown,
                         convUp, getValueToBinaryConverter());
                 }
             else
                 {
-                mapBinary.invokeAllAsync(colBinKeys, binAgent, taskHolder, asyncProc, convUp);
+                mapBinary.invokeAllAsync(colBinKeys, binAgent, taskHolder, asyncProc, convUp, fReadOnly);
                 return null;
                 }
             }
         catch (LicenseException e)
             {
+            if (fReadOnly)
+                {
+                throw e;
+                }
             reportMissingLicense("Invocation", e);
 
             return com.tangosol.util.InvocableMapHelper.invokeAllLocked(this,

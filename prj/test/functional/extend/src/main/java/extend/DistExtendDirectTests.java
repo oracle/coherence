@@ -33,6 +33,8 @@ import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.util.Base;
 import com.tangosol.util.CompositeKey;
 import com.tangosol.util.Filter;
+import com.tangosol.util.InvocableMap;
+import com.tangosol.util.Processors;
 
 import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.GreaterEqualsFilter;
@@ -112,6 +114,28 @@ public class DistExtendDirectTests
     public static void shutdown()
         {
         stopCacheServer("DistExtendDirectTests");
+        }
+
+    @Test
+    public void testReadOnlyProcessor()
+        {
+        NamedCache<String, Integer> cache = getNamedCache();
+        cache.clear();
+        try
+            {
+            cache.put("key", 42);
+            InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read =
+                    Processors.readOnly(e -> e.asBinaryEntry().isReadOnly() ? e.getValue() : -1);
+            assertEquals(Integer.valueOf(42), cache.invoke("key", read));
+            assertEquals(Map.of("key", 42), cache.invokeAll(Set.of("key"), read));
+            assertEquals(Map.of("key", 42), cache.invokeAll(AlwaysFilter.INSTANCE(), read));
+            assertThrows(RuntimeException.class, () -> cache.invoke("key", Processors.readOnly(e -> e.setValue(99))));
+            assertEquals(Integer.valueOf(42), cache.get("key"));
+            }
+        finally
+            {
+            cache.clear();
+            }
         }
 
     // ----- PartitionedFilter test -----------------------------------------

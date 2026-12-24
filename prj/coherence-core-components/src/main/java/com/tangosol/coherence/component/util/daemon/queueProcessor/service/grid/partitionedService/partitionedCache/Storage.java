@@ -26,6 +26,8 @@ import com.tangosol.internal.util.KeyIndexManager;
 import com.tangosol.internal.util.LockContentionException;
 import com.tangosol.internal.util.PartitionedIndexMap;
 import com.tangosol.internal.util.QueryResult;
+import com.tangosol.internal.util.processor.BinaryProcessors;
+import com.tangosol.internal.util.processor.CacheProcessors;
 import com.tangosol.internal.util.SimpleBinaryEntry;
 import com.tangosol.internal.net.security.StorageAccessAuthorizerPolicyResolver;
 import com.tangosol.internal.util.UnsafeSubSet;
@@ -44,6 +46,7 @@ import com.tangosol.net.cache.ConfigurableCacheMap;
 import com.tangosol.net.cache.LocalCache;
 import com.tangosol.net.cache.ReadWriteBackingMap;
 import com.tangosol.net.events.internal.StorageDispatcher;
+import com.tangosol.net.events.partition.cache.EntryProcessorEvent;
 import com.tangosol.net.internal.EntryInfo;
 import com.tangosol.net.internal.StorageVersion;
 import com.tangosol.net.internal.Trint;
@@ -96,6 +99,8 @@ import com.tangosol.util.aggregator.LongSum;
 import com.tangosol.util.comparator.EntryComparator;
 import com.tangosol.util.comparator.SafeComparator;
 import com.tangosol.util.extractor.AbstractExtractor;
+import com.tangosol.util.extractor.ChainedFragmentExtractor;
+import com.tangosol.util.extractor.FragmentExtractor;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.IndexAwareExtractor;
 import com.tangosol.util.extractor.KeyExtractor;
@@ -120,6 +125,7 @@ import com.tangosol.util.filter.NotEqualsFilter;
 import com.tangosol.util.filter.QueryRecorderFilter;
 import com.tangosol.util.filter.ScriptFilter;
 import com.tangosol.util.filter.WrapperQueryRecorderFilter;
+import com.tangosol.util.processor.ExtractorProcessor;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -586,6 +592,9 @@ public class Storage
      * that may be left uninitialized.
      */
     public static final int QUERY_AGGREGATE = 4;
+
+    /** Return invocation snapshots, without the final QUERY_INVOKE lock pass. */
+    public static final int QUERY_READ_ONLY_INVOKE = 5;
 
     /**
      * Property QUERY_ENTRIES
@@ -6833,6 +6842,309 @@ public class Storage
         }
 
     /**
+     * An ordinary request may use the snapshot path only for a known
+     * implementation. Do not inherit eligibility through a public subclass
+     * or wrapper, or change the contract of an explicit read-only request.
+     */
+    public boolean canInvokeDirectly(InvocableMap.EntryProcessor agent, PartitionSet parts)
+        {
+        Class<?> type = agent.getClass();
+        if (type != ExtractorProcessor.class && type != CacheProcessors.Get.class
+                && type != CacheProcessors.BinaryGet.class && type != CacheProcessors.GetOrDefault.class
+                && type != BinaryProcessors.BinaryGetProcessor.class
+                && type != BinaryProcessors.BinaryContainsValueProcessor.class)
+            {
+            return false;
+            }
+
+        if (hasExecutingInterceptor() || isSubjectProofRequired())
+            {
+            return false;
+            }
+
+        // An AbstractExtractor can override extractFromEntry and receive the
+        // actual entry. Other ValueExtractors only receive the value.
+        ValueExtractor extractor = null;
+        if (type == ExtractorProcessor.class)
+            {
+            extractor = ((ExtractorProcessor) agent).getExtractor();
+            if (extractor == null || isPersistentBackingMap()
+                    || (extractor instanceof AbstractExtractor && !isJournalExtractor(extractor)
+                        && extractor.getClass() != FragmentExtractor.class
+                        && extractor.getClass() != ChainedFragmentExtractor.class))
+                {
+                return false;
+                }
+            }
+
+        // Frozen entries cannot consult live indexes. Check the realized
+        // partition indexes: an IndexAwareExtractor may register a different
+        // key (notably IdentityExtractor for DeserializationAccelerator).
+        boolean indexed = isIndexed() && (extractor != null || type == CacheProcessors.Get.class
+                || type == CacheProcessors.GetOrDefault.class);
+        for (int part : parts)
+            {
+            if (getDirectInvocationMap(part) == null)
+                {
+                return false;
+                }
+            if (indexed)
+                {
+                Map indexes = getPartitionIndexMap(part);
+                if (indexes.containsKey(IdentityExtractor.INSTANCE)
+                        || (extractor != null && indexes.containsKey(extractor)))
+                    {
+                    return false;
+                    }
+                }
+            }
+        return true;
+        }
+
+    /**
+     * Return the known backing map from which a read-only invocation can
+     * capture value and expiry together, or null if coordination is needed.
+     */
+    public Map getDirectInvocationMap(int nPartition)
+        {
+        if (mayWriteOnRead())
+            {
+            return null;
+            }
+
+        Map map = getBackingMapInternal();
+        if (map.getClass() == ObservableSplittingBackingMap.class
+                || map.getClass() == com.tangosol.net.partition.ObservableSplittingBackingCache.class)
+            {
+            map = ((PartitionAwareBackingMap) map).getPartitionMap(nPartition);
+            }
+        if (map != null && map.getClass() == WrapperObservableMap.class)
+            {
+            map = ((WrapperObservableMap) map).getMap();
+            }
+        if (map == null)
+            {
+            return null;
+            }
+        Class clz = map.getClass();
+        return clz == LocalCache.class && ((LocalCache) map).getCacheLoader() == null
+                || clz == JournalBackingMap.class || clz == com.tangosol.util.ObservableHashMap.class
+                || clz == com.oracle.coherence.caffeine.CaffeineCache.class ? map : null;
+        }
+
+    /**
+     * Snapshot an eligible map. LocalCache mutates its entry in place under
+     * the map monitor; never hold that monitor across application callbacks.
+     */
+    public BinaryEntry snapshotReadOnlyEntry(Binary binKey, Map map)
+        {
+        Binary binValue;
+        long   lExpiry;
+        if (map instanceof ConfigurableCacheMap cache)
+            {
+            long ldtExpiry;
+            if (cache instanceof LocalCache)
+                {
+                synchronized (cache)
+                    {
+                    ConfigurableCacheMap.Entry entry = cache.getCacheEntry(binKey);
+                    binValue  = entry == null ? null : (Binary) entry.getValue();
+                    ldtExpiry = entry == null ? 0L : entry.getExpiryMillis();
+                    }
+                }
+            else
+                {
+                ConfigurableCacheMap.Entry entry = cache.getCacheEntry(binKey);
+                binValue  = entry == null ? null : (Binary) entry.getValue();
+                ldtExpiry = entry == null ? 0L : entry.getExpiryMillis();
+                }
+            lExpiry = binValue == null ? CacheMap.EXPIRY_DEFAULT : ldtExpiry == 0L
+                    ? CacheMap.EXPIRY_NEVER : getService().getClusterService().calcTimestamp(ldtExpiry);
+            }
+        else
+            {
+            binValue = (Binary) map.get(binKey);
+            lExpiry  = binValue == null ? CacheMap.EXPIRY_DEFAULT : ExternalizableHelper.decodeExpiry(binValue);
+            }
+
+        return snapshotReadOnlyEntry(binKey, binValue, lExpiry);
+        }
+
+    /**
+     * Capture the storage value after a coordinated GET has completed its
+     * loader or expiry work. Do not call the loader a second time.
+     */
+    public BinaryEntry snapshotCoordinatedEntry(Binary binKey, Binary binValue)
+        {
+        long lExpiry = CacheMap.EXPIRY_DEFAULT;
+        if (binValue != null)
+            {
+            ConfigurableCacheMap cache = getBackingConfigurableCache();
+            if (cache == null)
+                {
+                lExpiry = ExternalizableHelper.decodeExpiry(binValue);
+                }
+            else
+                {
+                ConfigurableCacheMap.Entry entry = cache.getCacheEntry(binKey);
+                long ldtExpiry = entry == null ? 0L : entry.getExpiryMillis();
+                lExpiry = ldtExpiry == 0L ? CacheMap.EXPIRY_NEVER
+                        : getService().getClusterService().calcTimestamp(ldtExpiry);
+                }
+            }
+        return snapshotReadOnlyEntry(binKey, binValue, lExpiry);
+        }
+
+    /**
+     * Freeze presence as well as value. A missing key must not re-read the
+     * backing map, nor can a later index hit replace the captured version.
+     */
+    public BinaryEntry snapshotReadOnlyEntry(Binary binKey, Binary binValue, long lExpiry)
+        {
+        BinaryEntry entry = instantiateBinaryEntry(binKey, binValue, true);
+        entry.updateOriginalBinaryValue(binValue);
+        entry.setExpiryValue(lExpiry);
+        entry.setForceExtract(true);
+        if (binValue == null)
+            {
+            entry.setState(entry.getState() | BinaryEntry.VALUE_NONE);
+            }
+        return entry;
+        }
+
+    /**
+     * The EXECUTING event contract guarantees exclusive entry ownership.
+     */
+    public boolean hasExecutingInterceptor()
+        {
+        StorageDispatcher dispatcher = getEventDispatcher();
+        return dispatcher != null && dispatcher.isSubscribed(EntryProcessorEvent.Type.EXECUTING);
+        }
+
+    /**
+     * Dispatch a read-only processor without exposing a transaction entry or
+     * relying on an EntryStatus for the result.
+     */
+    public Binary invokeReadOnly(BinaryEntry entry, InvocableMap.EntryProcessor agent, boolean fLocked)
+        {
+        if (TracingHelper.isEnabled())
+            {
+            TracingHelper.augmentSpan().setMetadata("agent.class", agent.getClass().getName());
+            }
+
+        PartitionedCache.EventsHelper events = getService().getEventsHelper();
+        if (fLocked)
+            {
+            // A newly registered interceptor must not run on a request
+            // already admitted without a lock.
+            events.onInvoking(this, Collections.singleton(entry), agent, null);
+            }
+        Binary binResult = (Binary) getConverterValueDown().convert(agent.process(entry));
+        StorageDispatcher dispatcher = getEventDispatcher();
+        if (dispatcher != null && dispatcher.isSubscribed(EntryProcessorEvent.Type.EXECUTED))
+            {
+            // The observer runs on another thread. Share only the captured
+            // bytes, never the callback's entry or converted object graph.
+            BinaryEntry snapshot = snapshotReadOnlyEntry(entry.getBinaryKey(),
+                    entry.getOriginalBinaryValue(), entry.getExpiryValue());
+            events.onInvoked(this, Collections.singleton(snapshot), agent, null);
+            }
+        return binResult;
+        }
+
+    /**
+     * Invoke one owner batch (or one partition job) without a writable
+     * entry. The SubSet tracks iterator removals for partial failures and
+     * execution events; removing an entry never removes its mapping.
+     */
+    public void invokeReadOnlyAll(BinaryEntry[] entries, InvocableMap.EntryProcessor agent,
+            boolean locked, Object[] results, int offset)
+        {
+        if (entries.length == 0)
+            {
+            return;
+            }
+        if (TracingHelper.isEnabled())
+            {
+            TracingHelper.augmentSpan().setMetadata("agent.class", agent.getClass().getName());
+            }
+
+        PartitionedCache.EventsHelper events = getService().getEventsHelper();
+        SubSet<BinaryEntry> working = new SubSet<>(new LinkedHashSet<>(Arrays.asList(entries)));
+        try
+            {
+            if (locked)
+                {
+                events.onInvoking(this, working, agent, null);
+                }
+            Map returned = agent.processAll(working);
+            if (returned != null && !returned.isEmpty())
+                {
+                Converter down = getConverterValueDown();
+                Map<Binary, Object> byBinary = null;
+                for (int i = 0; i < entries.length; ++i)
+                    {
+                    BinaryEntry entry = entries[i];
+                    Object value;
+                    if (entry.isKeyConverted() && returned.containsKey(entry.getKey()))
+                        {
+                        value = returned.get(entry.getKey());
+                        }
+                    else
+                        {
+                        // A custom processAll may use decorated Binary keys,
+                        // immutable result maps, or omit arbitrary entries.
+                        if (byBinary == null)
+                            {
+                            byBinary = new HashMap<>();
+                            Converter keyDown = getConverterKeyDown();
+                            for (Object item : returned.entrySet())
+                                {
+                                Map.Entry result = (Map.Entry) item;
+                                Object key = result.getKey();
+                                Binary binary = key instanceof Binary bin && ExternalizableHelper.isIntDecorated(bin)
+                                        ? bin : (Binary) keyDown.convert(key);
+                                byBinary.put(binary, result.getValue());
+                                }
+                            }
+                        if (!byBinary.containsKey(entry.getBinaryKey()))
+                            {
+                            continue;
+                            }
+                        value = byBinary.get(entry.getBinaryKey());
+                        }
+                    results[offset + i] = value instanceof Binary ? value : down.convert(value);
+                    }
+                }
+            }
+        catch (Throwable failure)
+            {
+            // The exception response sends only failed keys. Match the
+            // writable path's non-null completion markers in this slice.
+            Set removed = working.getRemoved();
+            for (int i = 0; i < entries.length; ++i)
+                {
+                results[offset + i] = removed.contains(entries[i]) ? Boolean.TRUE : null;
+                }
+            throw failure;
+            }
+        finally
+            {
+            StorageDispatcher dispatcher = getEventDispatcher();
+            if (dispatcher != null && dispatcher.isSubscribed(EntryProcessorEvent.Type.EXECUTED))
+                {
+                Set<BinaryEntry> snapshots = new LinkedHashSet<>();
+                for (BinaryEntry entry : working.getRemoved())
+                    {
+                    snapshots.add(snapshotReadOnlyEntry(entry.getBinaryKey(),
+                            entry.getOriginalBinaryValue(), entry.getExpiryValue()));
+                    }
+                events.onInvoked(this, snapshots, agent, null);
+                }
+            }
+        }
+
+    /**
      * Called on the service or a daemon pool thread after acquiring the key
      * lock.
      */
@@ -6895,6 +7207,8 @@ public class Storage
         // import java.util.Map;
         // import java.util.Map$Entry as java.util.Map.Entry;
         // import java.util.Set;
+
+        InvocableMapHelper.checkWritableProcessor(agent);
 
         if (iFrom == iTo)
             {
@@ -9764,6 +10078,71 @@ public class Storage
         return result;
         }
 
+    /**
+     * Partition-local selection for a read-only invocation. Apply the
+     * residual to the captured bytes, never to a newer forward-index value.
+     * If an index was involved, use the same backing-map submission fence
+     * as checkIndexConsistency, but recheck suspect matches against the
+     * frozen observation rather than fetching a second version.
+     */
+    private int selectReadOnlyEntries(Filter original, Filter remaining, Object[] candidates,
+            PartitionSet parts, long indexVersion)
+        {
+        if (candidates.length == 0)
+            {
+            return 0;
+            }
+
+        int part = parts.first();
+        Map map = getDirectInvocationMap(part);
+        if (map == null)
+            {
+            throw new IllegalStateException("Storage eligibility changed during read-only selection");
+            }
+
+        boolean keyOnly = remaining != null && isJournalPartition(parts) && isJournalComparison(remaining, true);
+        int count = 0;
+        for (int i = 0; i < candidates.length; ++i)
+            {
+            if ((i & 0x3FF) == 0x3FF)
+                {
+                getService().checkInterrupt();
+                }
+            Binary key = (Binary) candidates[i];
+            if (keyOnly && !InvocableMapHelper.evaluateEntry(remaining, instantiateBinaryEntry(key, null, true)))
+                {
+                continue;
+                }
+            BinaryEntry entry = snapshotReadOnlyEntry(key, map);
+            if (entry.isPresent() && (remaining == null || keyOnly || InvocableMapHelper.evaluateEntry(remaining, entry)))
+                {
+                candidates[count++] = entry;
+                }
+            }
+
+        if (count > 0 && original != null && remaining != original)
+            {
+            boolean changed = checkBackingMapVersion(getBackingMapInternal(), parts) > indexVersion
+                    && getVersion().isPartitionModified(indexVersion, part);
+            Map statuses = getEntryStatusMap();
+            if (changed || !statuses.isEmpty())
+                {
+                int kept = 0;
+                for (int i = 0; i < count; ++i)
+                    {
+                    BinaryEntry entry = (BinaryEntry) candidates[i];
+                    if ((!changed && !statuses.containsKey(entry.getBinaryKey()))
+                            || InvocableMapHelper.evaluateEntry(original, entry))
+                        {
+                        candidates[kept++] = entry;
+                        }
+                    }
+                count = kept;
+                }
+            }
+        return count;
+        }
+
     protected com.tangosol.internal.util.QueryResult queryInternal(com.tangosol.util.Filter filter, int nQueryType, com.tangosol.net.partition.PartitionSet partMask, long lIdxVersion)
         {
         // import com.tangosol.internal.util.QueryResult;
@@ -9788,6 +10167,13 @@ public class Storage
             }
 
         filter = result.getFilterRemaining();
+
+        if (nQueryType == QUERY_READ_ONLY_INVOKE)
+            {
+            int count = selectReadOnlyEntries(filterOrig, filter, aoResult, partMask, lIdxVersion);
+            result.setResults(aoResult, count);
+            return result;
+            }
 
         if (filterOrig instanceof LimitFilter)
             {
@@ -14870,6 +15256,11 @@ public class Storage
             // import com.tangosol.net.cache.CacheMap;
             // import com.tangosol.net.cache.ConfigurableCacheMap;
 
+            if ((getState() & (VALUE_READONLY | ORIG_NONE | VALUE_NONE)) == (VALUE_READONLY | ORIG_NONE | VALUE_NONE))
+                {
+                return CacheMap.EXPIRY_DEFAULT;
+                }
+
             long cExpiry;
             if (isExpiryInitialized())
                 {
@@ -15559,6 +15950,7 @@ public class Storage
             // and keep the update as a delta to a Binary;
             // seems like a long shot though ...
 
+            checkMutable();
             InvocableMapHelper.updateEntry(updater, this, oValue);
             }
 

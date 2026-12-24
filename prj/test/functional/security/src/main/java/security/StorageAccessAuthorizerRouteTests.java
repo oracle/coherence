@@ -34,6 +34,9 @@ import com.tangosol.internal.net.security.SubjectProofVerification;
 import com.tangosol.internal.net.security.X509PeerProofProvider;
 import com.tangosol.net.security.StorageAccessAuthorizer;
 import com.tangosol.coherence.component.util.SafeCluster;
+import com.tangosol.util.Filters;
+import com.tangosol.util.InvocableMap;
+import com.tangosol.util.Processors;
 import com.tangosol.util.ValueUpdater;
 import com.tangosol.util.aggregator.Count;
 import com.tangosol.util.extractor.IdentityExtractor;
@@ -64,6 +67,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -298,6 +302,58 @@ public class StorageAccessAuthorizerRouteTests
 
         assertContainsEvent(StorageAccessAuthorizer.REASON_INVOKE, "writeAny", "authorized-invoke", null);
         cache.destroy();
+        }
+
+    @Test
+    public void shouldAuthorizeReadOnlyInvokeBeforeExposingEntries()
+        {
+        String sCache = "authorized-read-only-invoke";
+        NamedCache<String, String> cache = getNamedCache(sCache);
+        cache.put("key", "value");
+        InvocableMap.ReadOnlyEntryProcessor<String, String, String> read =
+                Processors.readOnly(entry -> entry.asBinaryEntry().isReadOnly() ? entry.getValue() : "mutable");
+        int nReason = StorageAccessAuthorizer.REASON_INVOKE;
+
+        try
+            {
+            resetAuthorizer();
+            assertThat(cache.invoke("key", read), is("value"));
+            assertContainsEvent(nReason, "read", sCache, "key");
+            assertFalse(getEvents().stream().anyMatch(event -> event.getOperation().startsWith("write")));
+
+            resetAuthorizer();
+            assertThat(cache.invokeAll(Set.of("key"), read), is(Map.of("key", "value")));
+            assertContainsEvent(nReason, "read", sCache, "key");
+            assertFalse(getEvents().stream().anyMatch(event -> event.getOperation().startsWith("write")));
+
+            resetAuthorizer();
+            assertThat(cache.invokeAll(Filters.always(), read), is(Map.of("key", "value")));
+            assertContainsEvent(nReason, "readAny", sCache, null);
+            assertContainsEvent(nReason, "read", sCache, "key");
+            assertFalse(getEvents().stream().anyMatch(event -> event.getOperation().startsWith("write")));
+
+            setDeniedReasons(Set.of(nReason));
+            for (Runnable invoke : List.<Runnable>of(
+                    () -> cache.invoke("key", read),
+                    () -> cache.invokeAll(Set.of("key"), read),
+                    () -> cache.invokeAll(Filters.always(), read)))
+                {
+                try
+                    {
+                    invoke.run();
+                    fail("read-only invocation must honor the configured authorizer");
+                    }
+                catch (RuntimeException e)
+                    {
+                    assertContainsCause(e, SecurityException.class);
+                    }
+                }
+            }
+        finally
+            {
+            setDeniedReasons(Collections.emptySet());
+            cache.destroy();
+            }
         }
 
     @Test

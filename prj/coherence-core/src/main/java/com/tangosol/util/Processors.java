@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -37,6 +37,7 @@ import com.tangosol.util.processor.VersionedPut;
 import com.tangosol.util.processor.VersionedPutAll;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -52,6 +53,25 @@ import java.util.function.Consumer;
 @SuppressWarnings("rawtypes")
 public class Processors
     {
+    /**
+     * Target a lambda or method reference as a read-only processor for
+     * invocation by key, key collection or filter on a supporting partitioned cache.
+     *
+     * @param processor the processor
+     * @param <K> the key type
+     * @param <V> the value type
+     * @param <R> the result type
+     *
+     * @return the specified processor
+     * @see InvocableMap.ReadOnlyEntryProcessor
+     * @since 27.01
+     */
+    public static <K, V, R> InvocableMap.ReadOnlyEntryProcessor<K, V, R> readOnly(
+            InvocableMap.ReadOnlyEntryProcessor<K, V, R> processor)
+        {
+        return Objects.requireNonNull(processor);
+        }
+
     // -------- asynchronous processors -------------------------------------
 
     /**

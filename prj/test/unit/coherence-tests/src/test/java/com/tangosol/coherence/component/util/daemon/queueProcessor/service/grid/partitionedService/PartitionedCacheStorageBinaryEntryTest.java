@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -90,6 +90,43 @@ public class PartitionedCacheStorageBinaryEntryTest
         assertEquals(CacheMap.EXPIRY_NEVER, entry.getExpiry());
         }
 
+
+    @Test
+    public void shouldRejectUpdaterBeforeCallingUserCode()
+        {
+        Storage.BinaryEntry entry = new Storage.BinaryEntry()
+            {
+            public Object getValue()
+                {
+                return "value";
+                }
+            };
+        entry.ensureReadOnly();
+
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        org.junit.Assert.assertThrows(UnsupportedOperationException.class,
+                () -> entry.update((value, arg) -> calls.incrementAndGet(), "new"));
+        assertEquals(0, calls.get());
+        }
+
+    @Test
+    public void shouldNotExposeWritableStatusInReadOnlyContext()
+        {
+        PartitionedCache.InvocationContext ctx = new PartitionedCache.InvocationContext();
+        ctx.markReadOnlyRequest();
+
+        Storage storage = mock(Storage.class);
+        Storage.EntryStatus status = mock(Storage.EntryStatus.class);
+        Binary key = new Binary(new byte[] {1});
+        when(status.getBinaryEntry()).thenReturn(new Storage.BinaryEntry());
+        when(storage.getBackingMapInternal()).thenReturn(mock(com.tangosol.util.ObservableMap.class));
+        ctx.getStorageStatusMap().put(storage, java.util.Collections.singletonMap(key, status));
+
+        PartitionedCache.InvocationContext.StorageContext bmc =
+                new PartitionedCache.InvocationContext.StorageContext(null, ctx, true);
+        bmc.setStorage(storage);
+        org.junit.Assert.assertThrows(IllegalStateException.class, () -> bmc.getReadOnlyEntry(key));
+        }
 
     // ----- helper methods -------------------------------------------------
 

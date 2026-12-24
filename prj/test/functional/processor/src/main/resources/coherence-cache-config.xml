@@ -16,6 +16,18 @@ Cache Configuration used for the processor test suite.
  
   <caching-scheme-mapping>
     <cache-mapping>
+      <cache-name>roep-pof</cache-name>
+      <scheme-name>roep-pof</scheme-name>
+    </cache-mapping>
+    <cache-mapping>
+      <cache-name>roep-load</cache-name>
+      <scheme-name>roep-load</scheme-name>
+    </cache-mapping>
+    <cache-mapping>
+      <cache-name>roep-sliding</cache-name>
+      <scheme-name>roep-sliding</scheme-name>
+    </cache-mapping>
+    <cache-mapping>
       <cache-name>dist-std-test*</cache-name>
       <scheme-name>partitioned-std</scheme-name>
     </cache-mapping>
@@ -52,6 +64,40 @@ Cache Configuration used for the processor test suite.
   </caching-scheme-mapping>
 
   <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>roep-pof</scheme-name>
+      <service-name>ReadOnlyPof</service-name>
+      <serializer>pof</serializer>
+      <backing-map-scheme>
+        <local-scheme/>
+      </backing-map-scheme>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>roep-load</scheme-name>
+      <service-name>PartitionedWithPool</service-name>
+      <backing-map-scheme>
+        <read-write-backing-map-scheme>
+          <internal-cache-scheme>
+            <local-scheme/>
+          </internal-cache-scheme>
+          <cachestore-scheme>
+            <class-scheme>
+              <class-name>processor.ReadOnlyProcessorTests$Loader</class-name>
+            </class-scheme>
+          </cachestore-scheme>
+        </read-write-backing-map-scheme>
+      </backing-map-scheme>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>roep-sliding</scheme-name>
+      <service-name>PartitionedWithPool</service-name>
+      <backing-map-scheme>
+        <sliding-expiry>true</sliding-expiry>
+        <local-scheme>
+          <expiry-delay>1m</expiry-delay>
+        </local-scheme>
+      </backing-map-scheme>
+    </distributed-scheme>
     <distributed-scheme>
       <scheme-name>partitioned-std</scheme-name>
       <service-name>Partitioned</service-name>

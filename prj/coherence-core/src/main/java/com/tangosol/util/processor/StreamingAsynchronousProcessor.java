@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -11,6 +11,7 @@ import com.tangosol.internal.util.Daemons;
 import com.tangosol.net.NamedCache;
 
 import com.tangosol.util.InvocableMap.EntryProcessor;
+import com.tangosol.util.InvocableMapHelper;
 
 import java.util.Map;
 import java.util.Objects;
@@ -130,6 +131,7 @@ public class StreamingAsynchronousProcessor<K, V, R>
 
         Objects.requireNonNull(onPartial);
         f_onPartial = onPartial;
+        f_result = InvocableMapHelper.isReadOnlyProcessor(processor) ? getCompletableFuture() : null;
         }
 
     // ----- AsynchronousProcessor API ---------------------------------------
@@ -137,21 +139,51 @@ public class StreamingAsynchronousProcessor<K, V, R>
     @Override
     public void onResult(Map.Entry<K, R> entry)
         {
-        f_onPartial.accept(entry);
+        if (f_result == null)
+            {
+            f_onPartial.accept(entry);
+            }
+        else if (m_failure == null && !f_result.isDone())
+            {
+            try
+                {
+                f_onPartial.accept(entry);
+                }
+            catch (Throwable failure)
+                {
+                onException(failure);
+                }
+            }
         }
 
     @Override
     public void onException(Throwable eReason)
         {
+        if (f_result != null)
+            {
+            m_failure = eReason;
+            }
         }
 
     @Override
     public void onComplete()
         {
-        complete(() -> null);
+        Throwable failure = m_failure;
+        if (failure == null)
+            {
+            complete(() -> null);
+            }
+        else
+            {
+            completeExceptionally(failure);
+            }
         }
 
     // ---- data members ----------------------------------------------------
+
+    // Only restricted streams propagate failures and suppress callbacks after cancellation.
+    private final java.util.concurrent.CompletableFuture<Void> f_result;
+    private volatile Throwable m_failure;
 
     /**
      * The user-provided callback that will be invoked for each partial result.
