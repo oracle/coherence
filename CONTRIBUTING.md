@@ -1,5 +1,5 @@
 <!--
-  Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -9,6 +9,9 @@
 # Contributing to this repository
 
 We welcome your contributions! There are multiple ways to contribute.
+
+To trace service startup, message handling, cache writes and recovery, see
+[Coherence internals](prj/docs/internals/README.md).
 
 ## Opening issues
 

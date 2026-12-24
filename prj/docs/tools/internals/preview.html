@@ -1,0 +1,208 @@
+<!--
+  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coherence internals · @EDITION@</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; color: #202c32; font: 17px/1.6 system-ui, sans-serif }
+main { max-width: 1160px; margin: auto; padding: 0 5%; overflow-wrap: anywhere }
+section { padding: 40px 0; border-bottom: 2px solid #ccd6da }
+h1, h2, h3 { line-height: 1.2 }
+h1 { font-size: clamp(1.75rem, 4vw, 2.25rem); letter-spacing: -.03em; margin: 0 0 1em }
+h2 { margin: 1.9em 0 .5em }
+p, ol, ul { max-width: 82ch }
+a { color: #075b78; text-underline-offset: .18em }
+a:hover { text-decoration-thickness: 2px }
+code { font-size: .88em }
+pre { padding: 14px; background: #f2f6f7; white-space: pre-wrap }
+table { width: 100%; border-collapse: collapse; font-size: 15px }
+td, th { padding: 8px; text-align: left; border: 1px solid #d0dbde; vertical-align: top }
+th { background: #deeae9 }
+tr:nth-child(even) { background: #f5f8fa }
+figure { margin: 2em 0; overflow: auto }
+figure svg { display: block; width: 100%; min-width: 600px; margin: auto }
+:target > h1, h2:target { color: #096050 }
+[id] { scroll-margin-top: 12px }
+footer { margin: 2em 5%; font-size: .9em }
+
+#contents { color: white; background: #163b42; font-size: 15px }
+summary { cursor: pointer; font-weight: 600; padding: .7rem .8rem }
+summary::marker { color: #89ccbf }
+nav { padding: .8rem; overflow-y: auto; overscroll-behavior: contain }
+nav header { padding: .65rem .8rem 1rem; font-size: 1.1rem; font-weight: 650 }
+nav small { display: block; color: #a6dacf; font-size: .78rem; font-weight: 500 }
+#lookup { margin: 0 .6rem .8rem }
+#search { padding: .6rem; width: 100%; font: inherit; color: #163b42; border: 1px solid #bfd6d4; border-radius: 5px }
+#count { display: block; margin-top: .4rem; color: #bdeade; font-size: .8rem }
+#matches a { border-top: 1px solid #426268; padding: .65rem; font-size: .88rem }
+main :is(p,li,tr):target, main tr:target td { background: #fff1ba; color: #202c32 }
+nav details { border-top: 1px solid #426268 }
+nav details[open] { padding-bottom: .5rem }
+nav a { display: block; padding: .45rem .8rem .45rem 1.75rem; color: #e1eeec; text-decoration: none }
+nav a, summary { border-radius: 5px; overflow-wrap: anywhere }
+nav a:hover, summary:hover { background: #27535a }
+nav a[aria-current] { color: #133b3f; background: #bdeade; font-weight: 650 }
+#contents :focus-visible { outline: 2px solid #ffda91; outline-offset: -2px }
+#contents > summary { height: 3.25rem; line-height: 1.85rem; padding-inline: 1rem }
+#current { float: right; width: calc(100% - 7.5rem); color: #bdeade; text-align: right;
+           white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 500 }
+@media screen and (min-width: 950px) {
+    body { padding-left: 17rem }
+    #contents { position: fixed; inset: 0 auto 0 0; width: 17rem }
+    #contents[open] > summary { display: none }
+    nav { height: 100vh }
+}
+@media screen and (max-width: 949.98px) {
+    #contents { position: sticky; top: 0; z-index: 10 }
+    nav { position: absolute; width: 100%; top: 100%; background: #163b42;
+          max-height: calc(100vh - 3.25rem); max-height: calc(100dvh - 3.25rem);
+          box-shadow: 0 10px 22px #0b293533 }
+    nav header { padding-top: 0 }
+    nav a { padding-block: .65rem }
+    section { padding-block: 25px }
+    [id] { scroll-margin-top: 3.5rem }
+    td, th { padding: 5px }
+}
+@media print { #contents { display: none } }
+</style>
+</head>
+<body>
+<details id="contents" open>
+<summary>Contents <span id="current"></span></summary>
+<nav aria-label="Table of contents">
+<header>Coherence internals<small>@EDITION@</small></header>
+<div id="lookup" role="search" hidden>
+<input id="search" type="search" placeholder="Symbol, topic or ID" aria-label="Search the guide by symbol, topic or message ID" aria-describedby="count">
+<span id="count" role="status"></span>
+</div>
+<div id="matches"></div>
+@NAV@
+</nav>
+</details>
+<main>
+@CHAPTERS@
+</main>
+<footer>@FOOTER@</footer>
+<script>
+const contents = document.querySelector('#contents');
+const wide = window.matchMedia('(min-width: 950px)');
+const links = [...contents.querySelectorAll('a')];
+const chapters = links.map(link => document.getElementById(link.hash.slice(1)));
+let active;
+
+// Index the rendered text so an edition never needs a separate search file.
+const searchBox = document.getElementById('search');
+const results = document.getElementById('matches');
+const statusLine = document.getElementById('count');
+const groups = contents.querySelectorAll('nav details');
+const entries = [];
+chapters.forEach((chapter, i) => {
+    const title = links[i].textContent;
+    let heading = '', position = 0;
+    for (const node of chapter.querySelectorAll('h1,h2,h3,h4,p,li,tbody tr')) {
+        if (node.closest('figure') || node.parentElement.closest('li, tr')) continue;
+        const text = node.textContent.trim().replace(/\s+/g, ' ');
+        if (node.matches('h2,h3,h4')) heading = text;
+        const label = heading ? title + ' · ' + heading : title;
+        if (!node.id) node.id = chapter.id + '-match-' + (++position);
+        const id = node.cells?.[0]?.textContent.trim();
+        entries.push({node, text, label, id, keywords: (label + ' ' + text).toLowerCase()});
+    }
+});
+
+function search() {
+    const query = searchBox.value.trim().toLowerCase();
+    results.replaceChildren();
+    statusLine.textContent = '';
+    for (const group of groups) group.hidden = !!query;
+    if (!query) return;
+    const terms = query.split(/\s+/);
+    let count = 0;
+    for (const entry of entries) {
+        if (!terms.every(term => /^-?\d+$/.test(term)
+                ? entry.id === term : entry.keywords.includes(term))) continue;
+        if (++count > 30) continue;
+        const link = document.createElement('a');
+        link.href = '#' + entry.node.id;
+        const label = document.createElement('small');
+        label.textContent = entry.label;
+        link.append(label, entry.text.slice(0, 125) + (entry.text.length > 125 ? '…' : ''));
+        results.append(link);
+    }
+    statusLine.textContent = count > 30 ? 'First 30 of ' + count + ' matches'
+            : count === 1 ? '1 match' : count + ' matches';
+}
+searchBox.addEventListener('input', search);
+searchBox.addEventListener('keydown', event => {
+    if (event.key === 'Enter') results.querySelector('a')?.click();
+    if (event.key === 'Escape' && searchBox.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        searchBox.value = '';
+        search();
+    }
+});
+document.getElementById('lookup').hidden = false;
+
+function markChapter(index) {
+    if (index === active) return;
+    if (active !== undefined) links[active].removeAttribute('aria-current');
+    active = index;
+    const link = links[index];
+    link.setAttribute('aria-current', 'location');
+    document.getElementById('current').textContent = link.textContent;
+    if (wide.matches || !contents.open) link.closest('details').open = true;
+}
+function trackPosition() {
+    const top = wide.matches ? 24 : contents.offsetHeight + 20;
+    let index = 0;
+    while (index + 1 < chapters.length && chapters[index + 1].getBoundingClientRect().top <= top) index++;
+    markChapter(index);
+}
+function setLayout() {
+    contents.open = wide.matches;
+    for (const group of contents.querySelectorAll('nav details')) {
+        if (wide.matches) group.removeAttribute('name');
+        else group.setAttribute('name', 'chapters');
+    }
+    trackPosition();
+    links[active].closest('details').open = true;
+}
+function dismiss() {
+    if (!wide.matches) contents.open = false;
+}
+contents.addEventListener('click', event => {
+    if (event.target.closest('a')) dismiss();
+});
+contents.addEventListener('toggle', () => {
+    if (contents.open && !wide.matches && !searchBox.value.trim()) {
+        const link = links[active];
+        link.closest('details').open = true;
+        link.scrollIntoView({block: 'nearest'});
+    }
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !wide.matches && contents.open) {
+        dismiss();
+        contents.querySelector('summary').focus();
+    }
+});
+document.addEventListener('click', event => {
+    if (!contents.contains(event.target)) dismiss();
+});
+wide.addEventListener('change', setLayout);
+window.addEventListener('scroll', trackPosition, {passive: true});
+window.addEventListener('hashchange', trackPosition);
+setLayout();
+</script>
+</body>
+</html>

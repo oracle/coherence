@@ -1,0 +1,127 @@
+# Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+name: Coherence internals
+
+on:
+  pull_request:
+    branches-ignore: [gh-pages, 'p4-integ*', 'last-p4-*']
+  push:
+    branches-ignore: [gh-pages, 'p4-integ*', 'last-p4-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # Compare the pull request merge with its base, including earlier commits.
+      - name: Flag behavior evidence for maintainer review
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          git diff --name-only --no-renames -z HEAD^1 HEAD | \
+            python3 -B prj/docs/tools/internals/behavior.py --affected | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Run even on source-only changes. Chapters link directly to code and tests.
+      - name: Check navigation, links and catalog structure
+        run: |
+          python3 -B -m unittest discover -s prj/docs/tools/internals
+          python3 -B prj/docs/tools/internals/verify.py
+
+      - name: Install Pandoc and verify the Mermaid bundle
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pandoc
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.min.js -o mermaid.min.js
+          echo 'd0830a6c05546e9edb8fe20a8f545f3e0dc7c4c3134d584bad9c13a99d7a71e0  mermaid.min.js' | sha256sum --check
+
+      - name: Render the shared guide and check navigation and search
+        run: |
+          python3 -B prj/docs/tools/internals/render.py prj "$RUNNER_TEMP/internals.html" \
+            --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" \
+            --chrome google-chrome --mermaid "$RUNNER_TEMP/mermaid.min.js"
+          python3 -B prj/docs/tools/internals/check_preview.py "$RUNNER_TEMP/internals.html" --chrome google-chrome
+
+  # The main build discovers tests by convention. Require each catalog
+  # comparison explicitly, including on commits added to a pull request.
+  catalogs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: prj
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oracle-actions/setup-java@v1
+        with:
+          website: oracle.com
+          release: 25
+
+      - name: Build Coherence and the internals test modules
+        run: |
+          make coherence ARGS="--batch-mode --no-transfer-progress"
+          mvn -B -ntp -nsu -Pmodules,-coherence -pl test/unit/coherence-core-tests,test/unit/coherence-tests,coherence-grpc \
+            -am -DskipTests clean install
+
+      - name: Check inline and delayed cache proxy cleanup
+        run: |
+          mvn -B -ntp -nsu -Pmodules,-coherence -pl test/unit/coherence-core-tests \
+            -Dtest=NamedCacheProxyCleanupTest \
+            -Dcoherence.cluster="internals-cleanup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" test
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path("test/unit/coherence-core-tests/target/surefire-reports")
+          suite = ET.parse(reports / "TEST-com.tangosol.util.NamedCacheProxyCleanupTest.xml")
+          for method in ("shouldRemoveOnlyTheChannelListener", "shouldReleaseTheChannelLock"):
+              for index in (1, 2):
+                  name = f"{method}(boolean)[{index}]"
+                  case = suite.find(f".//testcase[@name='{name}']")
+                  if case is None or any(case.find(tag) is not None for tag in ("skipped", "error", "failure")):
+                      raise SystemExit(f"Missing or unsuccessful cleanup check {name}")
+                  print(f"Passed {name}")
+          PY
+
+      - name: Compare the checked-in catalogs with the Java registries and protobuf descriptors
+        run: |
+          mvn -B -ntp -nsu -Pmodules,-coherence -pl test/unit/coherence-tests,coherence-grpc \
+            -Dtest=GridMessageCatalogTest,ExtendMessageCatalogTest,TransportCatalogTest,GrpcMessageCatalogTest \
+            -Dcoherence.cluster="internals-catalog-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -Dcoherence.catalog.update=false test
+          git diff --exit-code -- docs/internals/reference
+
+      # Surefire can accept a partial match for a comma-separated selector.
+      - name: Require all four catalog comparisons
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for suite in ("GridMessageCatalogTest", "ExtendMessageCatalogTest",
+                        "TransportCatalogTest", "GrpcMessageCatalogTest"):
+              module = "coherence-grpc" if suite == "GrpcMessageCatalogTest" else "test/unit/coherence-tests"
+              reports = Path(module, "target", "surefire-reports")
+              report = next(reports.glob(f"TEST-*.{suite}.xml"), None)
+              if report is None:
+                  raise SystemExit(f"Missing {suite} report in {reports}")
+              case = ET.parse(report).find(".//testcase[@name='shouldMatchCheckedInCatalog']")
+              if case is None or any(case.find(tag) is not None for tag in ("skipped", "error", "failure")):
+                  raise SystemExit(f"Missing or unsuccessful catalog comparison in {report}")
+              print(f"Passed {suite}.shouldMatchCheckedInCatalog")
+          PY

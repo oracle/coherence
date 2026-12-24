@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "packets": [
+    {"name":"TYPE_DIAGNOSTIC","id":232718544,"hex":"0x0DDF00D0","decoder":"com.tangosol.coherence.component.net.packet.DiagnosticPacket","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/DiagnosticPacket.java"},
+    {"name":"TYPE_ACK","id":232718545,"hex":"0x0DDF00D1","decoder":"com.tangosol.coherence.component.net.packet.notifyPacket.Ack","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/notifyPacket/Ack.java"},
+    {"name":"TYPE_BROADCAST","id":232718546,"hex":"0x0DDF00D2","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Broadcast","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Broadcast.java"},
+    {"name":"TYPE_DIRECTED_FEW","id":232718547,"hex":"0x0DDF00D3","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Directed","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Directed.java"},
+    {"name":"TYPE_DIRECTED_MANY","id":232718548,"hex":"0x0DDF00D4","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Directed","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Directed.java"},
+    {"name":"TYPE_DIRECTED_ONE","id":232718549,"hex":"0x0DDF00D5","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Directed","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Directed.java"},
+    {"name":"TYPE_REQUEST","id":232718550,"hex":"0x0DDF00D6","decoder":"com.tangosol.coherence.component.net.packet.notifyPacket.Request","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/notifyPacket/Request.java"},
+    {"name":"TYPE_SEQUEL_FEW","id":232718551,"hex":"0x0DDF00D7","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Sequel","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Sequel.java"},
+    {"name":"TYPE_SEQUEL_MANY","id":232718552,"hex":"0x0DDF00D8","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Sequel","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Sequel.java"},
+    {"name":"TYPE_SEQUEL_ONE","id":232718553,"hex":"0x0DDF00D9","decoder":"com.tangosol.coherence.component.net.packet.messagePacket.Sequel","handler":null,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/packet/messagePacket/Sequel.java"},
+    {"name":"TYPE_NAME_SERVICE","id":232718554,"hex":"0x0DDF00DA","decoder":null,"handler":"Cluster.NameService.onDatagramLookup","source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/Cluster.java"},
+    {"name":"TYPE_TEST_MULTICAST","id":1952805748,"hex":"0x74657374","decoder":null,"handler":"Cluster.PacketListenerBU.onPacket","source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/Cluster.java"}
+  ],
+  "trintConstants": [
+    {"name":"TRINT_DOMAIN_SPAN","value":16777216,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/Packet.java"},
+    {"name":"TRINT_MAX_VALUE","value":16777215,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/Packet.java"},
+    {"name":"TRINT_MAX_VARIANCE","value":8388608,"source":"../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/Packet.java"}
+  ],
+  "socketMessageBus": {
+    "protocolId": 1522655233,
+    "minimumVersion": 0,
+    "defaultMaximumVersion": 5,
+    "peerIdentityMaximumVersion": 6,
+    "framingConstants": [
+      {"name":"CONNECT_MIGRATE","value":1,"source":"../../../coherence-core/src/main/java/com/oracle/coherence/common/internal/net/socketbus/AbstractSocketBus.java"},
+      {"name":"CONNECT_NEW","value":0,"source":"../../../coherence-core/src/main/java/com/oracle/coherence/common/internal/net/socketbus/AbstractSocketBus.java"},
+      {"name":"MSG_RECEIPT","value":1,"source":"../../../coherence-core/src/main/java/com/oracle/coherence/common/internal/net/socketbus/BufferedSocketBus.java"},
+      {"name":"MSG_SYNC","value":2,"source":"../../../coherence-core/src/main/java/com/oracle/coherence/common/internal/net/socketbus/BufferedSocketBus.java"},
+      {"name":"SYNC_CMD_DUMP","value":1,"source":"../../../coherence-core/src/main/java/com/oracle/coherence/common/internal/net/socketbus/BufferedSocketBus.java"},
+      {"name":"SYNC_CMD_NONE","value":0,"source":"../../../coherence-core/src/main/java/com/oracle/coherence/common/internal/net/socketbus/BufferedSocketBus.java"}
+    ],
+    "versions": [
+      {"version":0,"headerBytes":4,"lengthBytes":4,"receiptFrameBytes":13,"peerIdentity":false},
+      {"version":1,"headerBytes":4,"lengthBytes":4,"receiptFrameBytes":13,"peerIdentity":false},
+      {"version":2,"headerBytes":4,"lengthBytes":4,"receiptFrameBytes":13,"peerIdentity":false},
+      {"version":3,"headerBytes":4,"lengthBytes":4,"receiptFrameBytes":13,"peerIdentity":false},
+      {"version":4,"headerBytes":4,"lengthBytes":4,"receiptFrameBytes":13,"peerIdentity":false},
+      {"version":5,"headerBytes":16,"lengthBytes":8,"receiptFrameBytes":25,"peerIdentity":false},
+      {"version":6,"headerBytes":16,"lengthBytes":8,"receiptFrameBytes":25,"peerIdentity":true}
+    ]
+  }
+}
