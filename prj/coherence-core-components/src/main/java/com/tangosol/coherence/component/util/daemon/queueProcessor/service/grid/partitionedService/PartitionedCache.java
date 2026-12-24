@@ -25055,6 +25055,61 @@ public class PartitionedCache
             }
         }
 
+    /**
+     * Whole requests on a concurrent service must acquire locks in binary key
+     * order. Only partition jobs can defer sorting to their own ordered maps.
+     * Decide once per receiving message: the live worker count can change
+     * between wire decode and dispatch, or between dispatch and the worker's
+     * safe copy for a local request. A retry clone makes its own decision.
+     */
+    public abstract static class SplittableKeySetRequest
+            extends KeySetRequest
+        {
+        protected SplittableKeySetRequest(String sName, com.tangosol.coherence.Component parent, boolean fInit)
+            {
+            super(sName, parent, fInit);
+            }
+
+        @Override
+        protected Set instantiateKeySet(int cKeys)
+            {
+            return ((PartitionedCache) getService()).isConcurrent() && !ensureSplitDecision(cKeys)
+                    ? Collections.newSetFromMap(new SafeSortedMap())
+                    : super.instantiateKeySet(cKeys);
+            }
+
+        @Override
+        public void onReceived()
+            {
+            if (ensureSplitDecision(getKeySet().size()))
+                {
+                scheduleJobs();
+                }
+            else
+                {
+                getService().getDaemonPool().add(this);
+                }
+            }
+
+        protected boolean isTaskSplitWorthy(int cKeys)
+            {
+            return ((PartitionedCache) getService()).isTaskSplitWorthy(cKeys);
+            }
+
+        protected abstract void scheduleJobs();
+
+        private boolean ensureSplitDecision(int cKeys)
+            {
+            if (m_fSplit == null)
+                {
+                m_fSplit = isTaskSplitWorthy(cKeys);
+                }
+            return m_fSplit;
+            }
+
+        private transient Boolean m_fSplit;
+        }
+
     // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache$InvokeAllRequest
     
     /**
@@ -25062,7 +25117,7 @@ public class PartitionedCache
      */
     @SuppressWarnings({"deprecation", "rawtypes", "unused", "unchecked", "ConstantConditions", "DuplicatedCode", "ForLoopReplaceableByForEach", "IfCanBeSwitch", "RedundantArrayCreation", "RedundantSuppression", "SameParameterValue", "TryFinallyCanBeTryWithResources", "TryWithIdenticalCatches", "UnnecessaryBoxing", "UnnecessaryUnboxing", "UnusedAssignment"})
     public static class InvokeAllRequest
-            extends    com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.KeySetRequest
+            extends SplittableKeySetRequest
         {
         // ---- Fields declarations ----
         
@@ -25276,61 +25331,13 @@ public class PartitionedCache
             return __m_ProcessorBinary;
             }
         
-        // Declared at the super level
-        protected java.util.Set instantiateKeySet(int cKeys)
-            {
-            // import com.tangosol.util.SafeSortedMap;
-            // import java.util.Collections;
-            
-            PartitionedCache service = (PartitionedCache) get_Module();
-            
-            // see comments in PutAllRequest.instantiateEntryMap
-            return service.isConcurrent() && !isTaskSplitWorthy(cKeys)
-                ? Collections.newSetFromMap(new SafeSortedMap())
-                : super.instantiateKeySet(cKeys);
-            }
-        
-        /**
-         * Return true iff this request should be split into sub-tasks.
-        * 
-        * @param cEntries the number of entries this request will operate upon.
-         */
+        @Override
         protected boolean isTaskSplitWorthy(int cKeys)
             {
-            // Until COH-10615 is addressed, async requests should not be split worthy
-            return !isAsyncOperation() && ((PartitionedCache) getService()).isTaskSplitWorthy(cKeys);
+            // COH-10615: asynchronous invocations cannot be split
+            return !isAsyncOperation() && super.isTaskSplitWorthy(cKeys);
             }
-        
-        // Declared at the super level
-        /**
-         * This is the event that is executed when a Message is received.
-        * <p>
-        * It is the main processing event of the Message called by the
-        * <code>Service.onMessage()</code> event. With regards to the use of
-        * Message components within clustered Services, Services are designed
-        * by dragging Message components into them as static children. These
-        * Messages are the components that a Service can send to other running
-        * instances of the same Service within a cluster. When the onReceived
-        * event is invoked by a Service, it means that the Message has been
-        * received; the code in the onReceived event is therefore the Message
-        * specific logic for processing a received Message. For example, when
-        * onReceived is invoked on a Message named FindData, the onReceived
-        * event should do the work to "find the data", because it is being
-        * invoked by the Service that received the "find the data" Message.
-         */
-        public void onReceived()
-            {
-            PartitionedCache service = (PartitionedCache) getService();
-            if (isTaskSplitWorthy(getKeySet().size()))
-                {
-                scheduleJobs();
-                }
-            else
-                {
-                service.getDaemonPool().add(this);
-                }
-            }
-        
+
         // Declared at the super level
         public void read(com.tangosol.io.ReadBuffer.BufferInput input)
                 throws java.io.IOException
@@ -25361,6 +25368,7 @@ public class PartitionedCache
         /**
          * Split this task into jobs and schedule them with the daemon pool.
          */
+        @Override
         protected void scheduleJobs()
             {
             // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
@@ -36217,7 +36225,7 @@ public class PartitionedCache
      */
     @SuppressWarnings({"deprecation", "rawtypes", "unused", "unchecked", "ConstantConditions", "DuplicatedCode", "ForLoopReplaceableByForEach", "IfCanBeSwitch", "RedundantArrayCreation", "RedundantSuppression", "SameParameterValue", "TryFinallyCanBeTryWithResources", "TryWithIdenticalCatches", "UnnecessaryBoxing", "UnnecessaryUnboxing", "UnusedAssignment"})
     public static class RemoveAllRequest
-            extends    com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.KeySetRequest
+            extends SplittableKeySetRequest
         {
         // ---- Fields declarations ----
         private static com.tangosol.util.ListMap __mapChildren;
@@ -36357,51 +36365,7 @@ public class PartitionedCache
             {
             return -1;
             }
-        
-        // Declared at the super level
-        protected java.util.Set instantiateKeySet(int cKeys)
-            {
-            // import com.tangosol.util.SafeSortedMap;
-            // import java.util.Collections;
-            
-            PartitionedCache service = (PartitionedCache) get_Module();
-            
-            // see comments in PutAllRequest.instantiateKeySet
-            return service.isConcurrent() && !service.isTaskSplitWorthy(cKeys)
-                ? Collections.newSetFromMap(new SafeSortedMap())
-                : super.instantiateKeySet(cKeys);
-            }
-        
-        // Declared at the super level
-        /**
-         * This is the event that is executed when a Message is received.
-        * <p>
-        * It is the main processing event of the Message called by the
-        * <code>Service.onMessage()</code> event. With regards to the use of
-        * Message components within clustered Services, Services are designed
-        * by dragging Message components into them as static children. These
-        * Messages are the components that a Service can send to other running
-        * instances of the same Service within a cluster. When the onReceived
-        * event is invoked by a Service, it means that the Message has been
-        * received; the code in the onReceived event is therefore the Message
-        * specific logic for processing a received Message. For example, when
-        * onReceived is invoked on a Message named FindData, the onReceived
-        * event should do the work to "find the data", because it is being
-        * invoked by the Service that received the "find the data" Message.
-         */
-        public void onReceived()
-            {
-            PartitionedCache service = (PartitionedCache) getService();
-            if (service.isTaskSplitWorthy(getKeySet().size()))
-                {
-                scheduleJobs();
-                }
-            else
-                {
-                service.getDaemonPool().add(this);
-                }
-            }
-        
+
         // Declared at the super level
         public void run()
             {
@@ -36411,6 +36375,7 @@ public class PartitionedCache
         /**
          * Split this task into jobs and schedule with the daemon pool.
          */
+        @Override
         protected void scheduleJobs()
             {
             // import Component.Util.DaemonPool as com.tangosol.coherence.component.util.DaemonPool;
