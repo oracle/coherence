@@ -6,6 +6,10 @@
 ///////////////////////////////////////////////////////////////////////////////
 = Planned Member Removal
 :toc: left
+:drain-recovery: docs/core/08_safe_member_drain.adoc#recover-drain
+ifdef::env-github[]
+:drain-recovery: ../../../docs/core/08_safe_member_drain.adoc#recover-drain
+endif::[]
 
 == Why Drain a Member?
 
@@ -100,7 +104,7 @@ the process. A programmatic subsequent `shutdown()` request also resumes a
 retained operation. Cancellation alone does not terminate the process.
 
 For the Java and REST recovery procedures, see
-<<docs/core/08_safe_member_drain.adoc#recover-drain,Recover from a Timeout>>.
+<<{drain-recovery},Recover from a Timeout>>.
 
 SIGKILL and external termination deadlines can still kill a held JVM. For safe
 Operator scale-in, drain before initiating Pod deletion. This example demonstrates
@@ -195,7 +199,7 @@ the surviving services to recover before another reduction.
 If the drain blocks, times out or loses contact, the script exits without
 requesting termination. Exiting the script does not cancel the drain. Read
 the member's current drain status, verify the target UID and operation ID,
-and <<docs/core/08_safe_member_drain.adoc#recover-drain,resume or cancel>>
+and <<{drain-recovery},resume or cancel>>
 the retained operation. If the admission response was lost, use the original
 request UUID, target UID and timeout to resolve the request. To repeat the
 exercise, wait for cancellation and normal placement to resume first.
