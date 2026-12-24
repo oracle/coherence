@@ -954,11 +954,11 @@ Registries · [PartitionedCache](grid-messages.md#partitionedcache) ·
 | Source | [BinaryMap](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/BinaryMap.java) issues the operation. [PartitionedCache](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCache.java) checks previous work and processes the remaining entries. See the [map](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/message/requestMessage/distributedCacheRequest/MapRequest.java) and [key set](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/message/requestMessage/distributedCacheRequest/KeySetRequest.java) polls. |
 | Initiator | The caller registers a request context and groups entries or keys by owner. A single-key shortcut can bypass the bulk request. |
 | Recipient | The owner checks stored results for this request, pins eligible partitions and processes the remaining entries using storage invocation state. |
-| Thread | Type 71 queues the request on the daemon pool. Type 75 can split a large key set into jobs. Follow `processChanges` through backup and response publication. |
+| Thread | Type 71 queues the request on the daemon pool. Type 75 shares the [split decision](#invoke-and-aggregate-explicit-keys) with type 61. For a whole request on a concurrent service, check that the worker acquires locks in binary key order. Follow `processChanges` through backup and response publication. |
 | Version | The map request carries values as well as keys. The key set request names removals. Both can answer with [70](#partial-map-and-value-results), including rejected partitions. |
 | Outcome | The polls retain keys from rejected partitions for another attempt. A non-null removal marker can establish that at least one key was removed. |
 | Failure | A partial commit can leave changes and return an exception. Compare the SUID, saved results and failed keys before rerunning the entire batch. |
-| Test | [ScheduledBackupTests.testBackupFromPutAll](../../../test/functional/partition/src/main/java/partition/ScheduledBackupTests.java) checks scheduled copies. It does not prove replay of the original bulk result. |
+| Test | [ScheduledBackupTests.testBackupFromPutAll](../../../test/functional/partition/src/main/java/partition/ScheduledBackupTests.java) checks scheduled copies. It does not prove replay of the original bulk result. [PartitionedCacheBulkLockOrderTest](../../../test/unit/coherence-tests/src/test/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCacheBulkLockOrderTest.java) checks that a change in worker count preserves the dispatch decision for removals. |
 | Owner | Cache and backup maintainers |
 | Question | Which keys were rejected before processing and which already have results? |
 
@@ -1082,7 +1082,7 @@ Type 90 targets one key, 91 a collection of keys and 92 a filter. Compare
 | Source | [ViewMap.isReadOnlyInvocation](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/ViewMap.java) checks the processor. [BinaryMap](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/BinaryMap.java) selects the request. Follow [PartitionedCache.onReadOnlyInvoke or prepareReadOnlyBatch](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCache.java) on the owner. |
 | Initiator | Check the [ReadOnlyEntryProcessor contract](../../../coherence-core/src/main/java/com/tangosol/util/InvocableMap.java) on the actual processor. Extend and gRPC pass the processor to the server, which checks its declaration after deserialization. |
 | Recipient | The owner checks the processor and version again. A direct read uses a snapshot. A backing map that can load a value may require write quorum and coordinated access. A filter can inspect entries beyond the result set, so check read access before selection. |
-| Thread | A worker can run a partition job for explicit keys. An EXECUTING interceptor can require a lock even on the direct path. The lock does not grant the processor write access. |
+| Thread | Type 91 inherits the [type 61 dispatch path](#invoke-and-aggregate-explicit-keys). Asynchronous invocations stay whole. An EXECUTING interceptor can require a lock even on the direct path. The lock does not grant the processor write access. |
 | Version | Explicit read-only invocation requires cluster members at 27.01 or later. Check `isReadOnlyInvocationCompatible` during an upgrade. The new types inherit the payloads of 63, 61 and 62 respectively. Type 92 has its own entry in the [worker decode check](../protocols/transport.md#decide-whether-the-body-moves). |
 | Outcome | For 90, look for a saved result before the ownership pin. For 91, check the rejected partitions and any results recovered for completed work. For 92, inspect the query selection and the processor results separately. |
 | Failure | A failed ownership pin can request a retry before the processor runs. An invalid processor declaration or incompatible member can reject execution. A read-through can enlist other entries, so inspect pending changes before concluding that the invocation published nothing. |
@@ -1096,6 +1096,18 @@ A second attempt arrives at a new owner. Compare `InvokeRequest` (63)
 and `InvokeAllRequest` (61) with `AggregateAllRequest` (51) before
 deciding whether to execute again.
 
+For types 61, 75 and 91, check when `SplittableKeySetRequest` first
+decides whether to split the work. A remote request can make that
+decision while decoding the keys. A local request can make it at
+dispatch, before a worker copies the keys. The key count must exceed
+the split threshold and the pool must have more than one worker.
+Asynchronous invocations stay whole.
+
+The request keeps that decision even if the worker count changes.
+A whole request on a concurrent service uses binary key order to
+acquire locks. Partition jobs order the keys in their own maps.
+A retry clone makes a fresh decision.
+
 Registries · [PartitionedCache](grid-messages.md#partitionedcache) ·
 [PagedTopic](grid-messages.md#pagedtopic)
 
@@ -1104,11 +1116,11 @@ Registries · [PartitionedCache](grid-messages.md#partitionedcache) ·
 | Source | [PartitionedCache](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCache.java) implements the three handlers. Compare [BinaryMap.invokeAll](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/BinaryMap.java) and [Storage](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/Storage.java) with the [filter path](#filter-requests). |
 | Initiator | The caller targets one key or groups explicit keys by owner. The invoke requests carry a processor. Aggregation supplies an aggregator and a key set. |
 | Recipient | Type 63 checks `postPriorResult` first. Type 61 extracts saved results for the requested partitions, processes remaining keys and combines prior and new results. Type 51 aggregates pinned keys. |
-| Thread | The daemon pool can split 61 into jobs. For a streaming 51, inspect granularity. The partition path supplies an aggregator per partition and combines partials until the aggregator asks to stop. |
+| Thread | `SplittableKeySetRequest.onReceived` dispatches type 61. For a streaming 51, inspect granularity. The partition path supplies an aggregator per partition and combines partials until the aggregator asks to stop. |
 | Version | For asynchronous invocation check the ownership versions read with the processor. Single invocation returns 2, bulk invocation [69 and aggregation 70](#partial-map-and-value-results). |
 | Outcome | An entirely saved invocation can reply without rerunning the processor. For aggregation, distinguish a member's partial value from the caller's combined result. |
 | Failure | Inspect prior keys even if the remaining invocation failed. Check rejected partitions separately from partial commit exceptions and final unpin failures. |
-| Test | [PartitionedCacheFinalFollowupTest](../../../test/unit/coherence-tests/src/test/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCacheFinalFollowupTest.java) preserves prior results when remaining work fails. [PartitionedCacheStreamingQueryTest](../../../test/unit/coherence-tests/src/test/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCacheStreamingQueryTest.java) checks explicit key aggregation by partition. |
+| Test | [PartitionedCacheFinalFollowupTest](../../../test/unit/coherence-tests/src/test/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCacheFinalFollowupTest.java) preserves prior results when remaining work fails. [PartitionedCacheStreamingQueryTest](../../../test/unit/coherence-tests/src/test/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCacheStreamingQueryTest.java) checks explicit key aggregation by partition. [PartitionedCacheBulkLockOrderTest](../../../test/unit/coherence-tests/src/test/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCacheBulkLockOrderTest.java) varies the worker count, checks the split threshold and verifies that a retry decides independently. |
 | Owner | Invocation and aggregation maintainers |
 | Question | Which keys actually ran the processor again, and which results came from the first attempt? |
 
