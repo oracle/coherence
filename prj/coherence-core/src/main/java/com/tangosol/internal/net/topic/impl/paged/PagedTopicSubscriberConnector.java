@@ -694,14 +694,23 @@ public class PagedTopicSubscriberConnector<V>
     @Override
     public Map<Integer, SeekResult> seekToTimestamp(ConnectedSubscriber<V> subscriber, Map<Integer, Instant> map)
         {
+        // capture the tails before searching so a fallback cannot skip a concurrently published element
+        Map<Integer, Position>   mapTails  = getTopicTails();
         Map<Integer, SeekResult> mapResult = new HashMap<>();
         for (Map.Entry<Integer, Instant> entry : map.entrySet())
             {
             int        nChannel = entry.getKey();
             Position   position = getPositionAfterTimestamp(nChannel, entry.getValue());
-            SeekResult result   = seekToPosition(subscriber, nChannel, position);
-            mapResult.put(nChannel, result);
-            subscriber.updateSeekedChannel(nChannel, result);
+            if (position == null)
+                {
+                position = mapTails.get(nChannel);
+                }
+            if (position != null)
+                {
+                SeekResult result = seekToPosition(subscriber, nChannel, position);
+                mapResult.put(nChannel, result);
+                subscriber.updateSeekedChannel(nChannel, result);
+                }
             }
         return mapResult;
         }
