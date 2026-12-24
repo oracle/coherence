@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -56,11 +56,11 @@ import com.tangosol.util.UUID;
 
 import io.grpc.Channel;
 import io.grpc.Status;
-import io.grpc.StatusException;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
 import java.net.ConnectException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -129,7 +129,8 @@ public class GrpcConnectionV1
     @Override
     public boolean isConnected()
         {
-        return m_observer != null && !m_observer.isDone();
+        LockingStreamObserver<ProxyRequest> observer = m_observer;
+        return observer != null && !observer.isDone();
         }
 
     @Override
@@ -141,49 +142,53 @@ public class GrpcConnectionV1
 
     public void closeInternal(Throwable closeWithError)
         {
-        GrpcRemoteService<?> service = f_service;
-        if (service != null)
+        LockingStreamObserver<ProxyRequest> observer;
+        List<StreamObserver<?>> pending = new ArrayList<>();
+        f_lock.lock();
+        try
             {
-            service.removeServiceListener(f_serviceListener);
+            if (m_closed)
+                {
+                return;
+                }
+            m_closed       = true;
+            observer       = m_observer;
+            m_observer     = null;
+            m_initResponse = null;
+            m_uuid         = null;
+            m_listeners.clear();
+            if (f_service != null)
+                {
+                f_service.removeServiceListener(f_serviceListener);
+                }
+
+            // a terminal reply can claim a request while close is draining the map
+            m_mapFuture.forEach((id, handler) ->
+                {
+                if (m_mapFuture.remove(id, handler))
+                    {
+                    pending.add(handler);
+                    }
+                });
+            }
+        finally
+            {
+            f_lock.unlock();
             }
 
+        // let a result callback that already found its handler finish before delivering the terminal error
+        f_observerLock.lock();
+        f_observerLock.unlock();
         Throwable error = closeWithError == null
                 ? new RequestIncompleteException("Channel was closed")
                 : closeWithError;
-        m_mapFuture.values().forEach(f -> f.onError(error));
-        if (!m_closed)
-            {
-            f_lock.lock();
-            try
-                {
-                if (!m_closed)
-                    {
-                    m_closed = true;
-                    m_mapFuture.values().forEach(f -> f.onError(error));
-                    m_mapFuture.clear();
-    
-                    if (m_observer != null && !m_observer.isDone())
-                        {
-                        m_observer.onCompleted();
-                        }
+        pending.forEach(handler -> notifyError(handler, error));
 
-                    if (!m_mapFuture.isEmpty())
-                        {
-                        m_mapFuture.values().forEach(f -> f.onError(new RequestIncompleteException("channel closed")));
-                        m_mapFuture.clear();
-                        }
-                    dispatchDisconnected();
-                    m_listeners.clear();
-                    m_observer     = null;
-                    m_initResponse = null;
-                    m_uuid         = null;
-                    }
-                }
-            finally
-                {
-                f_lock.unlock();
-                }
+        if (observer != null && !observer.isDone())
+            {
+            observer.onCompleted();
             }
+        dispatchDisconnected();
         }
 
     @Override
@@ -276,12 +281,14 @@ public class GrpcConnectionV1
                 }
             else
                 {
-                StreamObserver<Message> handler = (StreamObserver<Message>) m_mapFuture.get(id);
+                boolean fResult = responseCase == ProxyResponse.ResponseCase.MESSAGE;
+                StreamObserver<Message> handler = (StreamObserver<Message>)
+                        (fResult ? m_mapFuture.get(id) : m_mapFuture.remove(id));
                 if (handler != null)
                     {
                     try
                         {
-                        if (responseCase == ProxyResponse.ResponseCase.MESSAGE)
+                        if (fResult)
                             {
                             Message message = response.getMessage().unpack(f_responseType);
                             handler.onNext(message);
@@ -290,15 +297,13 @@ public class GrpcConnectionV1
                             }
                         else
                             {
-                            // The response is a terminal type, so we remove the handler from the map
-                            m_mapFuture.remove(id);
                             switch (responseCase)
                                 {
                                 case INIT:
                                     m_initResponse = response.getInit();
                                     m_uuid         = new UUID(m_initResponse.getUuid().toByteArray());
                                     handler.onNext(m_initResponse);
-                                    handler.onCompleted();
+                                    notifyCompleted(handler);
                                     break;
                                 case ERROR:
                                     ErrorMessage error = response.getError();
@@ -307,30 +312,27 @@ public class GrpcConnectionV1
                                         {
                                         cause = BinaryHelper.fromByteString(error.getError(), m_serializer);
                                         }
-                                    try
-                                        {
-                                        throw new RequestIncompleteException(error.getMessage(), cause);
-                                        }
-                                    catch(Throwable t)
-                                        {
-                                        handler.onError(t);
-                                        }
+                                    var failure = new RequestIncompleteException(error.getMessage(), cause);
+                                    notifyError(handler, failure);
                                     break;
                                 case COMPLETE:
-                                    handler.onCompleted();
+                                    notifyCompleted(handler);
                                     break;
                                 case RESPONSE_NOT_SET:
                                 default:
-                                    handler.onError(new RequestIncompleteException("Unexpected response case: " + responseCase));
+                                    notifyError(handler, new RequestIncompleteException("Unexpected response case: " + responseCase));
                                 }
                             }
                         }
                     catch (Exception e)
                         {
-                        handler.onError(e);
+                        if (!fResult || m_mapFuture.remove(id, handler))
+                            {
+                            notifyError(handler, e);
+                            }
                         }
                     }
-                else
+                else if (!m_closed)
                     {
                     Logger.err("Failed to find handler for response: " + id);
                     }
@@ -345,56 +347,31 @@ public class GrpcConnectionV1
     @Override
     public void onError(Throwable t)
         {
-        f_observerLock.lock();
-        try
+        CompletableFuture<ProxyResponse> connectFuture = m_connectFuture;
+        if (connectFuture != null)
             {
-            if (m_connectFuture != null)
-                {
-                m_connectFuture.completeExceptionally(t);
-                }
-
-            if (!m_closed)
-                {
-                ErrorsHelper.logIfNotCancelled(t);
-                closeInternal(t);
-                }
-            else
-                {
-                Status.Code code = null;
-
-                if (t instanceof StatusRuntimeException sre)
-                    {
-                    code = sre.getStatus().getCode();
-                    }
-                else if (t instanceof StatusException se)
-                    {
-                    code = se.getStatus().getCode();
-                    }
-
-                if (code != Status.Code.UNAVAILABLE)
-                    {
-                    Logger.err("onError called after close() has been called", t);
-                    }
-                }
+            connectFuture.completeExceptionally(t);
             }
-        finally
+
+        if (!m_closed)
             {
-            f_observerLock.unlock();
+            ErrorsHelper.logIfNotCancelled(t);
+            closeInternal(t);
+            }
+        else
+            {
+            Status.Code code = Status.fromThrowable(t).getCode();
+            if (code != Status.Code.UNAVAILABLE && code != Status.Code.CANCELLED)
+                {
+                Logger.err("onError called after close() has been called", t);
+                }
             }
         }
 
     @Override
     public void onCompleted()
         {
-        f_observerLock.lock();
-        try
-            {
-            closeInternal(null);
-            }
-        finally
-            {
-            f_observerLock.unlock();
-            }
+        closeInternal(null);
         }
 
     @Override
@@ -450,6 +427,30 @@ public class GrpcConnectionV1
 
     // ----- helper methods -------------------------------------------------
 
+    private void notifyError(StreamObserver<?> observer, Throwable error)
+        {
+        try
+            {
+            observer.onError(error);
+            }
+        catch (Exception e)
+            {
+            Logger.err("Request observer threw from onError", e);
+            }
+        }
+
+    private void notifyCompleted(StreamObserver<?> observer)
+        {
+        try
+            {
+            observer.onCompleted();
+            }
+        catch (Exception e)
+            {
+            Logger.err("Request observer threw from onCompleted", e);
+            }
+        }
+
     private  <T extends Message> T send(Message message, LockingStreamObserver<ProxyRequest> observer)
         {
         CompletableFuture<T> future  = poll(message, observer);
@@ -490,10 +491,10 @@ public class GrpcConnectionV1
 
     private <T extends Message> void poll(Message message, StreamObserver<T> observer, LockingStreamObserver<ProxyRequest> sender)
         {
+        long    nId         = m_nMessageId.incrementAndGet();
+        boolean fRegistered = false;
         try
             {
-            long nId = m_nMessageId.incrementAndGet();
-
             ProxyRequest.Builder builder = ProxyRequest.newBuilder().setId(nId);
             if (message instanceof InitRequest)
                 {
@@ -508,13 +509,22 @@ public class GrpcConnectionV1
                 builder.setMessage(Any.pack(message));
                 }
 
-            m_mapFuture.put(nId, observer);
             ProxyRequest request = builder.build();
+            m_mapFuture.put(nId, observer);
+            fRegistered = true;
+            // the stream may have been detached while this request was being registered
+            if (!m_fActive || (!request.hasInit() && sender != m_observer))
+                {
+                throw new RequestIncompleteException("Channel was closed");
+                }
             sender.onNext(request);
             }
         catch (Exception e)
             {
-            observer.onError(e);
+            if (!fRegistered || m_mapFuture.remove(nId, observer))
+                {
+                notifyError(observer, e);
+                }
             }
         }
 
@@ -535,6 +545,7 @@ public class GrpcConnectionV1
             f_lock.lock();
             try(Timeout ignored = Timeout.after(f_requestTimeout))
                 {
+                assertActive();
                 observer = m_observer;
                 while (observer == null)
                     {
@@ -568,11 +579,12 @@ public class GrpcConnectionV1
                     long                           nMillis = f_requestTimeout <= 0
                             ? GrpcDependencies.DEFAULT_DEADLINE_MILLIS
                             : f_requestTimeout;
-                    m_connectFuture = handler.getFuture();
+                    CompletableFuture<ProxyResponse> connectFuture = handler.getFuture();
+                    m_connectFuture = connectFuture;
                     try
                         {
                         poll(request, handler, observer);
-                        awaitFuture(m_connectFuture, nMillis);
+                        awaitFuture(connectFuture, nMillis);
                         }
                     catch (Exception e)
                         {
@@ -591,7 +603,19 @@ public class GrpcConnectionV1
                             }
                         throw Exceptions.ensureRuntimeException(e);
                         }
-                    m_connectFuture = null;
+                    finally
+                        {
+                        m_mapFuture.values().remove(handler);
+                        m_connectFuture = null;
+                        }
+                    if (m_closed)
+                        {
+                        if (f_service != null)
+                            {
+                            f_service.addServiceListener(f_serviceListener);
+                            }
+                        m_closed = false;
+                        }
                     m_observer = observer;
 
                     if (f_nHeartbeatInterval > 0L)
@@ -847,9 +871,9 @@ public class GrpcConnectionV1
      * <p/>
      * This must be thread safe as calls must be synchronized.
      */
-    private LockingStreamObserver<ProxyRequest> m_observer;
+    private volatile LockingStreamObserver<ProxyRequest> m_observer;
 
-    private CompletableFuture<ProxyResponse> m_connectFuture;
+    private volatile CompletableFuture<ProxyResponse> m_connectFuture;
 
     /**
      * The name of the protocol this connection is using.
