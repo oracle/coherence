@@ -6890,8 +6890,8 @@ public abstract class PartitionedService
                     String sGUID = aBackupInfos[i].getId();
                     int    iPart = GUIDHelper.getPartition(sGUID);
 
-                    // clean up all backups possible as not all are used to recover
-                    if (iPart < getPartitionCount())
+                    // leave backups outside the cleanup mask available for recovery retries
+                    if (iPart < getPartitionCount() && parts.contains(iPart))
                         {
                         VersionedOwnership owners       = getPartitionConfig(iPart);
                         int                nMemberStore = GUIDHelper.getMemberId(sGUID);
