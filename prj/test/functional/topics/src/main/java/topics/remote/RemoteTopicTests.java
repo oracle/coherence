@@ -39,6 +39,7 @@ import com.tangosol.net.Member;
 import com.tangosol.net.MemberIdentity;
 import com.tangosol.net.Session;
 import com.tangosol.net.topic.NamedTopic;
+import com.tangosol.net.topic.Position;
 import com.tangosol.net.topic.Publisher;
 import com.tangosol.net.topic.Subscriber;
 import com.tangosol.util.Binary;
@@ -49,6 +50,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import topics.AbstractNamedTopicTests;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedList;
@@ -60,6 +62,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
+import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 
 @RunWith(Parameterized.class)
@@ -102,6 +105,86 @@ public class RemoteTopicTests
         }
 
     // ----- test methods ---------------------------------------------------
+
+    @Test
+    public void shouldReplayElementAfterSeekByTimestamp() throws Exception
+        {
+        NamedTopic<String> topic = ensureTopic(m_sSerializer + "-rewindable");
+
+        try (Subscriber<String> subscriber = topic.createSubscriber(Subscriber.CompleteOnEmpty.enabled());
+             Publisher<String> publisher = topic.createPublisher(Publisher.OrderBy.id(0)))
+            {
+            publisher.publish("tail").get(1, TimeUnit.MINUTES);
+            Subscriber.Element<String> tail = subscriber.receive().get(1, TimeUnit.MINUTES);
+
+            assertThat(subscriber.receive().get(1, TimeUnit.MINUTES), is(nullValue()));
+            Position position = subscriber.seek(tail.getChannel(), tail.getTimestamp().minusMillis(1));
+            assertThat(position, is(notNullValue()));
+            Subscriber.Element<String> replayed = subscriber.receive().get(1, TimeUnit.MINUTES);
+            assertThat(replayed, is(notNullValue()));
+            assertThat(replayed.getPosition(), is(tail.getPosition()));
+            assertThat(replayed.getValue(), is("tail"));
+            }
+        }
+
+    @Test
+    public void shouldRollBackOneCommittedElementOnTimestampSeek() throws Exception
+        {
+        NamedTopic<String> topic = ensureTopic(m_sSerializer + "-rewindable");
+
+        try (Subscriber<String> subscriber = topic.createSubscriber(Subscriber.inGroup("billing"),
+                                                                   Subscriber.CompleteOnEmpty.enabled());
+             Publisher<String> publisher = topic.createPublisher(Publisher.OrderBy.id(0)))
+            {
+            publisher.publish("pending").get(1, TimeUnit.MINUTES);
+            Subscriber.Element<String> pending = subscriber.receive().get(1, TimeUnit.MINUTES);
+            assertThat(pending.commit().getStatus(), is(Subscriber.CommitResultStatus.Committed));
+
+            subscriber.seek(pending.getChannel(), pending.getTimestamp().minusMillis(1));
+            Subscriber.Element<String> replayed = subscriber.receive().get(1, TimeUnit.MINUTES);
+            assertThat(replayed, is(notNullValue()));
+            assertThat(replayed.getPosition(), is(pending.getPosition()));
+            assertThat(replayed.getValue(), is("pending"));
+            }
+        }
+
+    @Test
+    public void shouldSeekToTailAtOrAfterTailTimestamp() throws Exception
+        {
+        NamedTopic<String> topic = ensureTopic();
+
+        try (Subscriber<String> subscriber = topic.createSubscriber();
+             Publisher<String> publisher = topic.createPublisher(Publisher.OrderBy.id(0)))
+            {
+            publisher.publish("tail").get(1, TimeUnit.MINUTES);
+            Subscriber.Element<String> tail = subscriber.receive().get(1, TimeUnit.MINUTES);
+            int nChannel = tail.getChannel();
+
+            subscriber.seekToHead(nChannel);
+            assertThat(subscriber.seek(nChannel, tail.getTimestamp()), is(tail.getPosition()));
+            subscriber.seekToHead(nChannel);
+            assertThat(subscriber.seek(nChannel, tail.getTimestamp().plusMillis(1)), is(tail.getPosition()));
+
+            publisher.publish("next").get(1, TimeUnit.MINUTES);
+            assertThat(subscriber.receive().get(1, TimeUnit.MINUTES).getValue(), is("next"));
+            }
+        }
+
+    @Test
+    public void shouldSeekByTimestampOnEmptyChannel() throws Exception
+        {
+        NamedTopic<String> topic = ensureTopic();
+        int nChannel = 0;
+
+        try (Subscriber<String> subscriber = topic.createSubscriber();
+             Publisher<String> publisher = topic.createPublisher(Publisher.OrderBy.id(nChannel)))
+            {
+            assertThat(subscriber.seek(nChannel, Instant.EPOCH), is(nullValue()));
+
+            publisher.publish("first").get(1, TimeUnit.MINUTES);
+            assertThat(subscriber.receive().get(1, TimeUnit.MINUTES).getValue(), is("first"));
+            }
+        }
 
     @Test
     @SuppressWarnings("unchecked")
