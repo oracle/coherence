@@ -1537,6 +1537,8 @@ public class NamedTopicSubscriber<V>
                 {
                 TopicChannel channel = m_aChannel[nChannel];
                 channel.setHead(positionHead);
+                // an empty poll at the old head says nothing about the new head
+                channel.setPopulated();
                 }
             }
         m_queueValuesPrefetched.removeIf(e -> e.getChannel() == nChannel);
