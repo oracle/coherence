@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -28,11 +28,11 @@ import com.tangosol.net.topic.TopicDependencies;
 import java.time.Instant;
 
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -211,21 +211,20 @@ public class RemoteSubscriber<V>
     @Override
     public Map<Integer, SeekResult> seekToPosition(ConnectedSubscriber<V> subscriber, Map<Integer, Position> map)
         {
-        List<Map.Entry<Integer, SeekResult>> list;
-        list = f_remoteChannel.send(NamedTopicFactory.TYPE_ID_SEEK, NamedTopicFactory.SeekRequest.class, request ->
-            {
-            request.setPositions(map);
-            });
-        return list.stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        return sendSeek(request -> request.setPositions(map));
         }
 
     @Override
     public Map<Integer, SeekResult> seekToTimestamp(ConnectedSubscriber<V> subscriber, Map<Integer, Instant> map)
         {
-        return f_remoteChannel.send(NamedTopicFactory.TYPE_ID_SEEK, NamedTopicFactory.SeekRequest.class, request ->
-            {
-            request.setTimestamps(map);
-            });
+        return sendSeek(request -> request.setTimestamps(map));
+        }
+
+    private Map<Integer, SeekResult> sendSeek(Consumer<NamedTopicFactory.SeekRequest> configureRequest)
+        {
+        Collection<Map.Entry<Integer, SeekResult>> entries =
+                f_remoteChannel.send(NamedTopicFactory.TYPE_ID_SEEK, NamedTopicFactory.SeekRequest.class, configureRequest);
+        return entries.stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
         }
 
     @Override
