@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.net;
@@ -12,7 +12,14 @@ import com.tangosol.io.pof.PofReader;
 import com.tangosol.io.pof.PofWriter;
 import com.tangosol.io.pof.PortableException;
 
+import com.tangosol.util.ConverterCollections;
+
 import java.io.IOException;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 
 /**
@@ -92,6 +99,23 @@ public class RequestIncompleteException
     */
     public void setPartialResult(Object oPartialResult)
         {
+        // detach the lazy results returned by ViewMap from its non-serializable converters
+        try
+            {
+            if (oPartialResult instanceof ConverterCollections.ConverterSet)
+                {
+                oPartialResult = new HashSet<>((Set<?>) oPartialResult);
+                }
+            else if (oPartialResult instanceof ConverterCollections.ConverterMap)
+                {
+                oPartialResult = new HashMap<>((Map<?, ?>) oPartialResult);
+                }
+            }
+        catch (RuntimeException e)
+            {
+            // a failed conversion must not mask the original request failure
+            oPartialResult = null;
+            }
         m_oPartialResult = oPartialResult;
         }
 
