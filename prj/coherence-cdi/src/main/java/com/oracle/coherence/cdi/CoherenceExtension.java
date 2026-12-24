@@ -22,6 +22,7 @@ import com.tangosol.util.MapEvent;
 import jakarta.annotation.Priority;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.BeforeDestroyed;
 import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.context.Initialized;
 
@@ -509,6 +510,13 @@ public class CoherenceExtension
         }
 
     void shutdown(@Observes @Priority(Interceptor.Priority.LIBRARY_AFTER) Shutdown event)
+        {
+        m_lifecycle.containerClosing();
+        }
+
+    // Helidon MP fires this event without firing Shutdown. Both callbacks join the same stop.
+    void beforeApplicationDestroyed(@Observes @Priority(Interceptor.Priority.LIBRARY_AFTER)
+                                    @BeforeDestroyed(ApplicationScoped.class) Object event)
         {
         m_lifecycle.containerClosing();
         }

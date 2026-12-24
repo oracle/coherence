@@ -209,7 +209,7 @@ public final class CdiLifecycle implements Extension
                 {
                 f_startFinished.join();
                 if (m_standalone) shutdownLauncher();
-                else CoherenceLifecycle.shutdownManaged(m_instance);
+                else m_instance.shutdownManaged();
                 // STARTED may still be running and may itself wait for STOPPED.
                 // Seal admission after core shutdown and wait outside all lifecycle locks.
                 int phase;
@@ -241,7 +241,7 @@ public final class CdiLifecycle implements Extension
             thread.setContextClassLoader(m_loader);
             new DoAsAction<>(m_subject, (PrivilegedAction<Void>) () ->
                 {
-                CoherenceLifecycle.shutdownManaged(m_instance);
+                m_instance.shutdownManaged();
                 return null;
                 }).run();
             }

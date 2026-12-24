@@ -70,7 +70,8 @@ public final class CoherenceLifecycle
         {
         synchronized (LOCK)
             {
-            if (s_jvmShutdown != null || s_draining != null || s_releasing || s_cleanup != null && !s_cleanup.isDone())
+            if (f_pending != null || s_jvmShutdown != null || s_draining != null
+                    || s_releasing || s_cleanup != null && !s_cleanup.isDone())
                 {
                 throw new IllegalStateException("Coherence member shutdown is already in progress");
                 }
@@ -258,23 +259,8 @@ public final class CoherenceLifecycle
     /**
      * Finish a committed container stop under the calling framework identity.
      * Only the caller of an explicit shutdown or resume may retry evacuation.
-     *
-     * @param instance  the exact instance published to the container
      */
-    public static void shutdownManaged(Coherence instance)
-        {
-        CoherenceLifecycle owner;
-        synchronized (LOCK) { owner = INSTANCES.get(instance); }
-        if (owner == null)
-            {
-            // Deregistration precedes shared cleanup. Join the original attempt.
-            instance.shutdown().toCompletableFuture().join();
-            return;
-            }
-        owner.awaitManagedShutdown();
-        }
-
-    private void awaitManagedShutdown()
+    public void shutdownManaged()
         {
         ShutdownDrain resumed = null;
         while (true)
@@ -286,7 +272,14 @@ public final class CoherenceLifecycle
                 }
             catch (RuntimeException failure)
                 {
-                if (f_owner.isClosed()) throw failure;
+                if (f_owner.isClosed())
+                    {
+                    // An explicit retry may have closed the member while this caller
+                    // was waking up. Report the outcome of the attempt that closed it.
+                    f_owner.whenClosed().join();
+                    awaitShutdown();
+                    return;
+                    }
                 Logger.err("Member shutdown failed. Waiting for explicit recovery", failure);
                 Throwable cause = failure instanceof java.util.concurrent.CompletionException
                         ? failure.getCause() : failure;
@@ -418,13 +411,13 @@ public final class CoherenceLifecycle
                             {
                             new DoAsAction<>(owner.f_subject, (PrivilegedAction<Void>) () ->
                                 {
-                                owner.shutdown().toCompletableFuture().join();
+                                owner.shutdownManaged();
                                 return null;
                                 }).run();
                             }
                         catch (Throwable error)
                             {
-                            Logger.err("Coherence shutdown retained storage after failure", error);
+                            Logger.err("Coherence JVM shutdown failed", error);
                             // do not release a JVM hook after unsuccessful drain
                             owner.f_owner.whenClosed().handle((value, failure) -> null).join();
                             }

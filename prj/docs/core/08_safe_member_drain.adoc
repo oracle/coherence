@@ -13,6 +13,7 @@ primary and backup partitions to other members. Choose how to start the drain
 based on who decides when the process can stop.
 
 * If Coherence manages the process lifetime, <<drain-on-shutdown,configure drain on shutdown>>.
+* For a CDI server, see <<cdi-drain,CDI>> or <<helidon-mp-drain,Helidon MP>>.
 * If your application decides when to stop, <<local-drain,start a drain in Java>>.
 * If an external controller removes the member, <<rest-drain,use the management REST API>> or <<jmx-drain,use JMX>>.
 * For a managed deployment, see <<ec2-scale-in,Amazon EC2 Auto Scaling>> or <<operator-scale-in,Coherence Operator>>.
@@ -87,9 +88,38 @@ checking its current drain status and member identity.
 [[drain-on-shutdown]]
 == Configure Drain Before Shutdown
 
-Applications can let Coherence own startup, lifetime, JVM signal handling and
-shutdown ordering. To allow two minutes for evacuation, configure the timeout
-before calling `run()`.
+A plain Coherence server can drain when it receives SIGTERM. Set
+`coherence.server.drain.timeout` on the member you plan to remove. For
+example, to allow two minutes per attempt, add this JVM option to the
+command that starts `com.tangosol.net.Coherence`.
+
+[source,shell]
+----
+-Dcoherence.server.drain.timeout=2m
+----
+
+Alternatively, set the environment variable before starting the server.
+
+[source,shell]
+----
+export COHERENCE_SERVER_DRAIN_TIMEOUT=2m
+----
+
+Plain Coherence checks the system property before the environment variable.
+Specify a duration with units, from `1ms` to `7d`. An invalid value, including
+zero or a negative duration, prevents member creation. Omit the setting for
+ordinary shutdown. A remote client ignores the server setting.
+
+The server reads this value once during bootstrap. To check the effective
+policy, call `coherence.getConfiguration().getDrainTimeout()`. Changing the
+property after startup has no effect. Plan a separate procedure for stopping
+the whole cluster. Draining every member would leave no survivors.
+
+=== Configure the Timeout in Java
+
+An explicit `withDrainOnShutdown` timeout takes precedence over the external
+setting. The following example lets Coherence own startup, JVM signal
+handling and shutdown ordering.
 
 [source,java]
 ----
@@ -108,7 +138,7 @@ application needs to initialize sessions first, call `startAndWait()`, initializ
 the application, then wait for the instance to close with `whenClosed().join()`.
 
 `shutdown()` returns a `CompletionStage<Void>` that completes after cleanup.
-`close()` waits for the same operation. SIGTERM handling uses the same sequence.
+`close()` waits for the same operation.
 If evacuation fails, the shutdown attempt completes exceptionally with a
 `DrainException`. Storage stays active and `whenClosed()` remains pending.
 A later `shutdown()` can resume a timed-out attempt. Shutdown also adopts an
@@ -121,20 +151,54 @@ sharing that member with the same timeout and shutdown hook setting. A conflict
 fails the request before any storage closes. An ordinary instance-local close
 does not drain other instances.
 
-During JVM shutdown, a failed drain holds the shutdown hooks open. External
-deadlines and forced termination still apply. Drain the target before initiating
-Pod deletion when working with Coherence Operator.
+=== Recover a Server After SIGTERM
 
-Framework integrations can select `withShutdownHook(false)` on the configuration
-builder and request shutdown before destroying their dependent resources.
-Coherence's underlying hooks then wait for the framework to close the member.
+If the drain times out, the JVM shutdown hooks keep waiting. Check the target
+UUID and operation ID, correct the cause, then <<recover-drain,resume the
+retained drain>> through JMX or REST from another process. Coherence rechecks
+readiness after a successful resume and finishes shutdown. You do not need to
+send another signal. If admission failed without creating a drain, an
+authorized caller must issue a new shutdown request after correcting the cause.
+
+The configured timeout limits one attempt. The wait for recovery can be
+indefinite. Forced termination and process manager deadlines still apply.
+With Coherence Operator, drain before Pod deletion.
+
+=== Integrate a Container Lifecycle
+
+If the host can postpone shutdown, stop accepting requests, finish work that
+uses caches, and await `coherence.shutdown()` before closing the container.
+On failure, keep the container open and handle the failure.
+
+For a container that has committed to stopping, build its server configuration
+with `buildForManagedServer()`. When draining is enabled, this method disables
+the automatic Coherence shutdown hook and gives the container responsibility
+for initiating shutdown. The following fragments show the two lifecycle
+callbacks. Keep the same instance for both callbacks.
+
+[source,java]
+----
+var config = CoherenceConfiguration.builder().buildForManagedServer();
+var coherence = Coherence.clusterMember(config);
+coherence.start().join();
+
+// In the container's stop callback, after finishing cache-dependent work
+coherence.shutdownManaged();
+----
+
+Call `shutdownManaged()` synchronously before destroying beans or session
+providers. It waits through drain failure and explicit recovery just like
+the JVM hook. A repeated callback joins the same stop. Keep a separate
+administrative path available for recovery. Never block a Coherence service
+thread or lifecycle observer on this call.
 
 [[cdi-drain]]
 == Configure Drain in a CDI Server
 
 For a Java 21 application that uses CDI 4 Full and `coherence-cdi-server`,
-add a bean that observes the configuration builder. The following example
-allows two minutes for each drain attempt.
+use the same system property or environment variable as a plain server.
+To override that setting in Java, observe the configuration builder. The
+following example allows two minutes for each drain attempt.
 
 [source,java]
 ----
@@ -175,11 +239,38 @@ outlast a process manager's termination deadline.
 If another runtime owns CDI, stop accepting requests and await
 `coherence.shutdown()` on the injected member before closing the container.
 On failure, keep the container open and correct the cause before retrying.
-For direct container close, the extension observes the CDI `Shutdown` event
-synchronously at priority 3000. Application observers with lower priority
-numbers can finish work that requires live caches first. A previous observer
-can interrupt event delivery. CDI cannot veto termination once teardown
-starts. Use the host's stop procedure when a failure must postpone removal.
+For direct container close, the extension observes `Shutdown` and
+`@BeforeDestroyed(ApplicationScoped.class)` synchronously at priority 3000.
+Both notifications share a single stop. Observers with lower priority numbers
+can finish work that requires live caches first. An earlier observer can
+interrupt event delivery. CDI cannot veto termination once teardown starts.
+
+[[helidon-mp-drain]]
+== Configure Drain in Helidon MP
+
+For a Helidon MP 4 application running a storage member, include
+`coherence-cdi-server` and `coherence-mp-config` from the same Coherence
+distribution. Use Helidon's MicroProfile Config YAML support
+(`helidon-config-yaml-mp`). Add the following setting to the application's
+`src/main/resources/application.yaml` file.
+
+[source,yaml]
+----
+coherence:
+  server:
+    drain:
+      timeout: 2m
+----
+
+The Coherence MicroProfile Config resolver reads the setting from Helidon.
+With the default source priorities, a system property overrides the
+environment variable, which overrides the YAML value. A CDI observer that
+calls `withDrainOnShutdown` takes precedence over all three.
+
+The CDI extension requests managed shutdown before Helidon destroys the
+application scope. Let Helidon close the container. Keep JMX or a management
+endpoint on a surviving member available in case the HTTP server has already
+stopped when you need to <<recover-drain,resume a drain>>.
 
 [[local-drain]]
 == Use the Local Member API

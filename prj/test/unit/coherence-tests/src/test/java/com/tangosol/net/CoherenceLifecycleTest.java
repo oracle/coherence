@@ -43,6 +43,52 @@ public class CoherenceLifecycleTest
         }
 
     @Test
+    public void shouldApplyExternalTimeoutOnlyToMembersAndBeforeRegistration()
+        {
+        String previous = System.getProperty(Coherence.PROP_DRAIN_TIMEOUT);
+        try
+            {
+            var builder = CoherenceConfiguration.builder().named("external-policy");
+            var ordinary = builder.buildForManagedServer();
+            System.setProperty(Coherence.PROP_DRAIN_TIMEOUT, "bad");
+            assertThrows(IllegalArgumentException.class, () -> Coherence.clusterMember(builder.build()));
+            try (var client = Coherence.client(builder.build()))
+                {
+                assertTrue(client.getConfiguration().getDrainTimeout().isEmpty());
+                }
+            try (var unchanged = Coherence.clusterMember(ordinary))
+                {
+                assertTrue(unchanged.getConfiguration().getDrainTimeout().isEmpty());
+                }
+            System.setProperty(Coherence.PROP_DRAIN_TIMEOUT, "30s");
+            try (var server = Coherence.clusterMember(builder.build()))
+                {
+                System.setProperty(Coherence.PROP_DRAIN_TIMEOUT, "1s");
+                assertEquals(Duration.ofSeconds(30), server.getConfiguration().getDrainTimeout().orElseThrow());
+                assertTrue(server.getConfiguration().isShutdownHookEnabled());
+                server.shutdownManaged();
+                server.shutdownManaged();
+                assertTrue(server.isClosed());
+                }
+            try (var explicit = Coherence.clusterMember(builder.withDrainOnShutdown(policy).build()))
+                {
+                assertEquals(policy, explicit.getConfiguration().getDrainTimeout().orElseThrow());
+                }
+            }
+        finally
+            {
+            if (previous == null)
+                {
+                System.clearProperty(Coherence.PROP_DRAIN_TIMEOUT);
+                }
+            else
+                {
+                System.setProperty(Coherence.PROP_DRAIN_TIMEOUT, previous);
+                }
+            }
+        }
+
+    @Test
     public void shouldCloseWithoutStartingAnUnstartedInstance() throws Exception
         {
         var owner = owner("ordinary", null);
@@ -50,6 +96,31 @@ public class CoherenceLifecycleTest
         lifecycle.shutdown().toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertTrue(owner.isClosed());
         assertTrue(owner.whenClosed().isDone());
+        verifyNoInteractions(member);
+        }
+
+    @Test
+    public void shouldRejectStartupOnceShutdownHasClaimedAnUnstartedInstance() throws Exception
+        {
+        var owner = owner("late-start", null);
+        var stopping = new CountDownLatch(1);
+        var release = new CompletableFuture<Void>();
+        var lifecycle = lifecycle(owner, () ->
+            {
+            stopping.countDown();
+            release.join();
+            });
+        var shutdown = lifecycle.shutdown().toCompletableFuture();
+        try
+            {
+            assertTrue(stopping.await(5, TimeUnit.SECONDS));
+            assertThrows(IllegalStateException.class, lifecycle::starting);
+            }
+        finally
+            {
+            release.complete(null);
+            shutdown.get(5, TimeUnit.SECONDS);
+            }
         verifyNoInteractions(member);
         }
 
@@ -255,7 +326,10 @@ public class CoherenceLifecycleTest
             public void onEvent(com.tangosol.net.events.CoherenceLifecycleEvent event)
                 {
                 if (event.getType() == com.tangosol.net.events.CoherenceLifecycleEvent.Type.STOPPING)
-                    observed.set(assertThrows(IllegalStateException.class, target::close));
+                    {
+                    assertThrows(IllegalStateException.class, target::close);
+                    observed.set(assertThrows(IllegalStateException.class, target::shutdownManaged));
+                    }
                 }
             };
         var source = Coherence.clusterMember(CoherenceConfiguration.builder().named("callback-source")
@@ -415,11 +489,13 @@ public class CoherenceLifecycleTest
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             assertTrue(owner.whenClosed().isDone());
             var concurrent = CompletableFuture.runAsync(() -> CoherenceLifecycle.cleanup(calls::incrementAndGet));
+            var managed = CompletableFuture.runAsync(lifecycle::shutdownManaged);
             assertThrows(java.util.concurrent.TimeoutException.class, () -> concurrent.get(100, TimeUnit.MILLISECONDS));
+            assertThrows(java.util.concurrent.TimeoutException.class, () -> managed.get(100, TimeUnit.MILLISECONDS));
             var next = lifecycle(owner("next", null), null);
             assertThrows(IllegalStateException.class, next::starting);
             release.complete(null);
-            CompletableFuture.allOf(concurrent, shutdown).get(5, TimeUnit.SECONDS);
+            CompletableFuture.allOf(concurrent, managed, shutdown).get(5, TimeUnit.SECONDS);
             CoherenceLifecycle.cleanup(calls::incrementAndGet);
             assertEquals(1, calls.get());
             next.starting();
@@ -430,6 +506,96 @@ public class CoherenceLifecycleTest
             assertEquals(2, calls.get());
             }
         finally { release.complete(null); }
+        }
+
+    @Test
+    public void shouldJoinAFailedAttemptUntilExplicitResume() throws Exception
+        {
+        var owner = owner("managed-recovery", policy);
+        var lifecycle = lifecycle(owner, null);
+        lifecycle.starting();
+        var drain = mock(CoherenceLifecycle.ShutdownDrain.class);
+        var timeout = status(DrainStatus.State.TIMED_OUT);
+        var ready = new DefaultDrainStatus(Map.of("id", timeout.getId().toString(), "attempt", 2,
+                "state", "DRAINED", "readyToStop", true));
+        var resumed = new CompletableFuture<DrainStatus>();
+        var waiting = new CountDownLatch(2);
+        when(member.drain(any())).thenReturn(drain);
+        when(drain.getId()).thenReturn(timeout.getId());
+        when(drain.whenDrained()).thenReturn(CompletableFuture.failedFuture(new DrainException(timeout)))
+                .thenReturn(resumed);
+        when(drain.whenReady()).thenAnswer(ignored -> { waiting.countDown(); return resumed; });
+        when(drain.commitShutdown()).thenReturn(ready);
+
+        var failed = lifecycle.shutdown().toCompletableFuture();
+        assertThrows(CompletionException.class, failed::join);
+        when(member.getCurrentDrain()).thenReturn(Optional.of(drain));
+        var first = CompletableFuture.runAsync(lifecycle::shutdownManaged);
+        var second = CompletableFuture.runAsync(lifecycle::shutdownManaged);
+        try
+            {
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            assertFalse(first.isDone());
+            assertFalse(second.isDone());
+            assertFalse(owner.isClosed());
+            resumed.complete(ready);
+            CompletableFuture.allOf(first, second).get(5, TimeUnit.SECONDS);
+            assertTrue(owner.isClosed());
+            assertTrue(failed.isCompletedExceptionally());
+            verify(member, times(1)).drain(any());
+            verify(drain, never()).resume(any());
+            verify(drain, times(1)).commitShutdown();
+            }
+        finally
+            {
+            owner.whenClosed().complete(null);
+            }
+        }
+
+    @Test
+    public void shouldJoinRecoveryThatClosesBeforeTheManagedWaiterHandlesFailure() throws Exception
+        {
+        var owner = owner("fast-recovery", policy);
+        var lifecycle = lifecycle(owner, null);
+        lifecycle.starting();
+        var timeout = status(DrainStatus.State.TIMED_OUT);
+        var ready = status(DrainStatus.State.DRAINED);
+        var drain = mock(MemberDrain.class);
+        var failed = new AtomicBoolean();
+        var handling = new CountDownLatch(1);
+        var recovered = new CountDownLatch(1);
+        when(member.drain(any())).thenReturn(drain);
+        when(drain.whenDrained()).thenAnswer(ignored ->
+            {
+            failed.set(true);
+            return CompletableFuture.failedFuture(new DrainException(timeout));
+            });
+        when(drain.getStatus()).thenReturn(timeout, ready);
+        when(drain.resume(policy)).thenReturn(CompletableFuture.completedFuture(ready));
+        // let the explicit retry overtake the waiter as it checks for closure
+        when(owner.isClosed()).thenAnswer(ignored ->
+            {
+            if (failed.compareAndSet(true, false))
+                {
+                handling.countDown();
+                assertTrue(recovered.await(5, TimeUnit.SECONDS));
+                }
+            return owner.whenClosed().isDone();
+            });
+        var waiter = CompletableFuture.runAsync(lifecycle::shutdownManaged);
+        try
+            {
+            assertTrue(handling.await(5, TimeUnit.SECONDS));
+            when(member.getCurrentDrain()).thenReturn(Optional.of(drain));
+            lifecycle.shutdown().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+        finally
+            {
+            recovered.countDown();
+            }
+        waiter.get(5, TimeUnit.SECONDS);
+        assertTrue(owner.isClosed());
+        verify(drain).resume(policy);
         }
 
     @Test
@@ -446,7 +612,7 @@ public class CoherenceLifecycleTest
         when(drain.whenDrained()).thenReturn(CompletableFuture.failedFuture(new DrainException(timeout)));
         when(drain.whenReady()).thenAnswer(ignored -> { listening.countDown(); return resumed; });
         when(member.drain(any())).thenReturn(drain);
-        var waiter = CompletableFuture.runAsync(() -> CoherenceLifecycle.shutdownManaged(owner));
+        var waiter = CompletableFuture.runAsync(lifecycle::shutdownManaged);
         try
             {
             assertTrue(listening.await(5, TimeUnit.SECONDS));
@@ -523,7 +689,7 @@ public class CoherenceLifecycleTest
         when(drain.getStatus()).thenReturn(ready);
         javax.security.auth.Subject.callAs(caller, () ->
             {
-            CoherenceLifecycle.shutdownManaged(owner);
+            lifecycle.shutdownManaged();
             return null;
             });
         assertSame(caller, observed.get());

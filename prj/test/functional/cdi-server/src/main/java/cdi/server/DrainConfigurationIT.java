@@ -42,6 +42,38 @@ import static org.junit.jupiter.api.Assertions.*;
 public class DrainConfigurationIT
     {
     @Test
+    void shouldUseServerPropertyUnlessAnObserverSuppliesTheTimeout()
+        {
+        String previous = System.setProperty(Coherence.PROP_DRAIN_TIMEOUT, "15s");
+        try
+            {
+            try (var container = initializer().initialize())
+                {
+                var config = CoherenceExtension.ensureCoherence(container.getBeanManager()).getConfiguration();
+                assertEquals(Duration.ofSeconds(15), config.getDrainTimeout().orElseThrow());
+                assertFalse(config.isShutdownHookEnabled());
+                }
+            try (var container = initializer().addBeanClasses(Policy.class).initialize())
+                {
+                var config = CoherenceExtension.ensureCoherence(container.getBeanManager()).getConfiguration();
+                assertEquals(Duration.ofMinutes(2), config.getDrainTimeout().orElseThrow());
+                assertFalse(config.isShutdownHookEnabled());
+                }
+            }
+        finally
+            {
+            if (previous == null)
+                {
+                System.clearProperty(Coherence.PROP_DRAIN_TIMEOUT);
+                }
+            else
+                {
+                System.setProperty(Coherence.PROP_DRAIN_TIMEOUT, previous);
+                }
+            }
+        }
+
+    @Test
     void shouldCustomizeOnlyTheAssembledServerBuilder()
         {
         try (var container = initializer().addBeanClasses(Policy.class, ExtraSession.class).initialize())

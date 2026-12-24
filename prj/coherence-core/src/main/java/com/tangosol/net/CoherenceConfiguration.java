@@ -7,6 +7,8 @@
 package com.tangosol.net;
 
 import com.tangosol.application.Context;
+import com.tangosol.coherence.config.Config;
+import com.tangosol.internal.net.DrainOptions;
 import com.tangosol.net.events.EventInterceptor;
 
 import java.time.Duration;
@@ -372,7 +374,7 @@ public interface CoherenceConfiguration
          */
         public Builder withDrainOnShutdown(Duration timeout)
             {
-            m_drainTimeout = com.tangosol.internal.net.DrainOptions.validateTimeout(timeout);
+            m_drainTimeout = DrainOptions.validateTimeout(timeout);
             return this;
             }
 
@@ -414,6 +416,71 @@ public interface CoherenceConfiguration
                 }
 
             return new SimpleConfig(this, mapConfig);
+            }
+
+        /**
+         * Build the configuration for a container-managed cluster member.
+         * Resolve {@link Coherence#PROP_DRAIN_TIMEOUT} once unless the application
+         * supplied a drain timeout. When draining is enabled, the container
+         * owns shutdown and must call {@link Coherence#shutdownManaged()} before
+         * destroying dependent resources. Otherwise the hook setting is unchanged.
+         * This method does not change the builder.
+         *
+         * @return the effective server configuration
+         * @throws IllegalArgumentException if the configured duration is invalid
+         *         or outside the range of one millisecond to seven days
+         * @since 27.01
+         */
+        public CoherenceConfiguration buildForManagedServer()
+            {
+            return forServer(build(), true);
+            }
+
+        // Resolve only at server bootstrap. A generic builder may also be used by clients.
+        static CoherenceConfiguration forServer(CoherenceConfiguration config, boolean managed)
+            {
+            Optional<Duration> timeout = config.getDrainTimeout();
+            boolean resolved = timeout.isPresent() || config instanceof ServerConfiguration;
+            if (!resolved)
+                {
+                timeout = Optional.ofNullable(Config.getProperty(Coherence.PROP_DRAIN_TIMEOUT))
+                        .map(Builder::parseDrainTimeout);
+                }
+
+            // Plain members only need a delegate when the property supplies a new policy.
+            if (!managed && (resolved || timeout.isEmpty()))
+                {
+                return config;
+                }
+            boolean hook = (!managed || timeout.isEmpty()) && config.isShutdownHookEnabled();
+            return new ServerConfiguration(config, timeout, hook);
+            }
+
+        private static Duration parseDrainTimeout(String value)
+            {
+            try
+                {
+                // Config.getDuration falls back to ordinary shutdown on a typo.
+                Duration duration = new com.oracle.coherence.common.util.Duration(value).asJavaDuration();
+                return DrainOptions.validateTimeout(duration);
+                }
+            catch (IllegalArgumentException e)
+                {
+                throw new IllegalArgumentException("Invalid " + Coherence.PROP_DRAIN_TIMEOUT + ": " + value, e);
+                }
+            }
+
+        // Preserve a custom builder's sessions and interceptors. An empty timeout is also a snapshot.
+        private record ServerConfiguration(CoherenceConfiguration delegate, Optional<Duration> timeout,
+                                           boolean hook) implements CoherenceConfiguration
+            {
+            public String getName() { return delegate.getName(); }
+            public String getDefaultSessionName() { return delegate.getDefaultSessionName(); }
+            public Map<String, SessionConfiguration> getSessionConfigurations() { return delegate.getSessionConfigurations(); }
+            public Iterable<EventInterceptor<?>> getInterceptors() { return delegate.getInterceptors(); }
+            public Optional<Context> getApplicationContext() { return delegate.getApplicationContext(); }
+            public Optional<Duration> getDrainTimeout() { return timeout; }
+            public boolean isShutdownHookEnabled() { return hook; }
             }
 
         // ----- data members -----------------------------------------------

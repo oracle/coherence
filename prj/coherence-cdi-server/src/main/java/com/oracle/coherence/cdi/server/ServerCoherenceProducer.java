@@ -9,15 +9,8 @@ package com.oracle.coherence.cdi.server;
 import com.oracle.coherence.cdi.CoherenceProducer;
 import com.oracle.coherence.cdi.Name;
 
-import com.tangosol.application.Context;
 import com.tangosol.net.Coherence;
 import com.tangosol.net.CoherenceConfiguration;
-import com.tangosol.net.SessionConfiguration;
-import com.tangosol.net.events.EventInterceptor;
-
-import java.time.Duration;
-import java.util.Map;
-import java.util.Optional;
 
 import jakarta.annotation.Priority;
 
@@ -68,20 +61,6 @@ public class ServerCoherenceProducer
         {
         CoherenceConfiguration.Builder builder = createConfigurationBuilder(beanManager, true);
         beanManager.getEvent().fire(builder);
-        CoherenceConfiguration config = builder.named(Coherence.DEFAULT_NAME).build();
-        return config.getDrainTimeout().isPresent() && config.isShutdownHookEnabled()
-                ? new ManagedConfiguration(config) : config;
-        }
-
-    // Build once, including for application-provided builders. Only CDI owns this stop.
-    private record ManagedConfiguration(CoherenceConfiguration delegate) implements CoherenceConfiguration
-        {
-        public String getName() { return delegate.getName(); }
-        public String getDefaultSessionName() { return delegate.getDefaultSessionName(); }
-        public Map<String, SessionConfiguration> getSessionConfigurations() { return delegate.getSessionConfigurations(); }
-        public Iterable<EventInterceptor<?>> getInterceptors() { return delegate.getInterceptors(); }
-        public Optional<Context> getApplicationContext() { return delegate.getApplicationContext(); }
-        public Optional<Duration> getDrainTimeout() { return delegate.getDrainTimeout(); }
-        public boolean isShutdownHookEnabled() { return false; }
+        return builder.named(Coherence.DEFAULT_NAME).buildForManagedServer();
         }
     }

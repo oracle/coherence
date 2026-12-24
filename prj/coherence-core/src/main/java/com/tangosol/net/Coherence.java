@@ -126,7 +126,9 @@ public class Coherence
      */
     private Coherence(CoherenceConfiguration config, Mode mode)
         {
-        f_config     = Objects.requireNonNull(config);
+        Objects.requireNonNull(config);
+        f_config     = mode == Mode.ClusterMember
+                ? CoherenceConfiguration.Builder.forServer(config, false) : config;
         f_mode       = mode;
         f_sName      = config.getName();
         f_lifecycle  = new CoherenceLifecycle(this, this::closeInternal, Coherence::closeSharedResources);
@@ -1299,9 +1301,38 @@ public class Coherence
     /**
      * Close this {@link Coherence} instance.
      */
-    @SuppressWarnings({"OptionalAssignedToNull"})
     @Override
     public void close()
+        {
+        close(false);
+        }
+
+    /**
+     * Complete a committed container shutdown before the container destroys
+     * resources used by this instance. Join an existing attempt or start one
+     * under the caller's security context. Wait for cleanup before returning.
+     * <p>
+     * If evacuation fails, storage remains available and this method can
+     * block indefinitely. An authorized caller can retry with {@link #shutdown()}
+     * or resume the retained drain from another thread. After a successful
+     * resume, Coherence rechecks readiness before closing. Repeated container
+     * notifications do not retry a failed drain.
+     * <p>
+     * Use {@link #shutdown()} instead if the caller can postpone teardown
+     * and handle a failed attempt. Never block a Coherence service thread.
+     *
+     * @throws IllegalStateException if called from a lifecycle callback that
+     *         would block its own completion
+     * @throws java.util.concurrent.CompletionException if cleanup fails after closure
+     * @see CoherenceConfiguration.Builder#buildForManagedServer()
+     * @since 27.01
+     */
+    public void shutdownManaged()
+        {
+        close(true);
+        }
+
+    private void close(boolean fManaged)
         {
         if (CoherenceLifecycle.isShutdownThread())
             {
@@ -1310,7 +1341,14 @@ public class Coherence
             }
         if (m_fStarting && Thread.currentThread() == m_startupThread)
             throw new IllegalStateException("Use asynchronous shutdown() from a startup lifecycle callback");
-        shutdown().toCompletableFuture().join();
+        if (fManaged)
+            {
+            f_lifecycle.shutdownManaged();
+            }
+        else
+            {
+            shutdown().toCompletableFuture().join();
+            }
         }
 
     /**
@@ -1573,20 +1611,10 @@ public class Coherence
             // ignored
             }
 
-        Coherence coherence;
-        if (mode == null)
-            {
-            coherence = Coherence.clusterMember();
-            }
-        else
-            {
-            coherence = Coherence.builder(CoherenceConfiguration.create(), mode).build();
-            }
-
-        coherence.start().join();
-
-        // block forever (or until the Coherence instance is shutdown)
-        coherence.whenClosed().join();
+        Coherence coherence = mode == null
+                ? Coherence.clusterMember()
+                : Coherence.builder(CoherenceConfiguration.create(), mode).build();
+        coherence.run();
         }
 
     // ----- Object methods -------------------------------------------------
@@ -2540,6 +2568,16 @@ public class Coherence
      * The system property to use to set the default timeout to wait for Coherence instances to start.
      */
     public static final String PROP_START_TIMEOUT = "coherence.startup.timeout";
+
+    /**
+     * Default timeout per drain attempt for cluster members, for example
+     * {@code 2m}. Omit the property for ordinary shutdown. An explicit
+     * {@link CoherenceConfiguration.Builder#withDrainOnShutdown(java.time.Duration)}
+     * takes precedence.
+     *
+     * @since 27.01
+     */
+    public static final String PROP_DRAIN_TIMEOUT = "coherence.server.drain.timeout";
 
     /**
      * The default start up timeout.
