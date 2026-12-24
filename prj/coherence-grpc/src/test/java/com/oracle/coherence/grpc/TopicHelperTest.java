@@ -7,15 +7,23 @@
 
 package com.oracle.coherence.grpc;
 
+import com.google.protobuf.Timestamp;
+
 import com.oracle.coherence.grpc.messages.topic.v1.PublishedValueStatus;
+import com.oracle.coherence.grpc.messages.topic.v1.TopicElement;
 
 import com.tangosol.internal.net.topic.PublishResult;
 import com.tangosol.internal.net.topic.SimplePublishResult;
+import com.tangosol.internal.net.topic.impl.paged.model.PageElement;
+import com.tangosol.internal.net.topic.impl.paged.model.PagedPosition;
 
 import com.tangosol.io.DefaultSerializer;
 import com.tangosol.net.grpc.GrpcDiagnosticsPolicy;
+import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.LongArray;
 import com.tangosol.util.SimpleLongArray;
+
+import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
@@ -30,6 +38,26 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class TopicHelperTest
     {
+    @Test
+    void shouldPreserveTopicElementTimestamp()
+        {
+        DefaultSerializer serializer = new DefaultSerializer();
+        PagedPosition     position   = new PagedPosition(4, 2);
+        TopicElement      message    = TopicElement.newBuilder()
+                .setChannel(1)
+                .setPosition(TopicHelper.toProtobufPosition(position))
+                .setTimestamp(Timestamp.newBuilder().setSeconds(1_700_000_000L).setNanos(123_000_000))
+                .setValue(BinaryHelper.toByteString(ExternalizableHelper.toBinary("element", serializer)))
+                .build();
+
+        PageElement<String> element = PageElement.fromBinary(TopicHelper.fromProtobufTopicElement(message), serializer);
+
+        assertEquals(1, element.getChannel());
+        assertEquals(position, element.getPosition());
+        assertEquals("element", element.getValue());
+        assertEquals(Instant.ofEpochMilli(1_700_000_000_123L), element.getTimestamp());
+        }
+
     @Test
     void shouldCreateSafePublishErrorWithoutSerializedThrowable()
         {

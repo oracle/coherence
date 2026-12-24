@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -119,6 +119,28 @@ public abstract class AbstractSimpleSubscriberTests
                 assertThat(element.getPosition(), is(status.getPosition()));
                 assertThat(element.getValue(), is("Element-0"));
                 }
+            }
+        }
+
+    @Test
+    public void shouldPreserveElementTimestamp() throws Exception
+        {
+        NamedTopic<String> topic = ensureTopic();
+
+        try (SimpleSubscriber<String> simple = SimpleSubscriber.createSubscriber(topic);
+             Subscriber<String> subscriber = topic.createSubscriber();
+             Publisher<String> publisher = topic.createPublisher())
+            {
+            publisher.publish("element").get(2, TimeUnit.MINUTES);
+
+            Subscriber.Element<String> expected = subscriber.receive().get(2, TimeUnit.MINUTES);
+            Subscriber.Element<String> actual   = simple.receive();
+
+            assertThat(actual, is(notNullValue()));
+            assertThat(actual.getChannel(), is(expected.getChannel()));
+            assertThat(actual.getPosition(), is(expected.getPosition()));
+            assertThat(actual.getValue(), is(expected.getValue()));
+            assertThat(actual.getTimestamp(), is(expected.getTimestamp()));
             }
         }
 
