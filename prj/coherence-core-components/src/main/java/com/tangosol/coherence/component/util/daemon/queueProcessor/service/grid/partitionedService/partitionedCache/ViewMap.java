@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1868,16 +1868,16 @@ public class ViewMap
                 Converter convUp      = getFromBinaryConverter();
                 Converter convNotUsed = NullImplementation.getConverter();
 
+                // keep the converted results without the live converters when the exception crosses the wire
                 switch (nResponseType)
                     {
                     case BinaryMap.RESPONSE_SET:
-                        oResult = ConverterCollections.getSet((Set) oResult,
-                                                              convUp, convNotUsed);
+                        oResult = new HashSet(ConverterCollections.getSet((Set) oResult, convUp, convNotUsed));
                         break;
 
                     case BinaryMap.RESPONSE_MAP:
-                        oResult = ConverterCollections.getMap((Map) oResult,
-                                                              convUp, convKeyDown, convUp, convNotUsed);
+                        oResult = new HashMap(ConverterCollections.getMap((Map) oResult,
+                                                                          convUp, convKeyDown, convUp, convNotUsed));
                         break;
 
                     default:
