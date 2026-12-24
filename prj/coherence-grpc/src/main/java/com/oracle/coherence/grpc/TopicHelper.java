@@ -693,6 +693,6 @@ public abstract class TopicHelper
         Instant       instant   = Instant.ofEpochSecond(timestamp.getSeconds(), timestamp.getNanos());
 
         return PageElement.toBinary(element.getChannel(), position.getPage(),
-                position.getOffset(), instant.getEpochSecond(), BinaryHelper.toBinary(element.getValue()));
+                position.getOffset(), instant.toEpochMilli(), BinaryHelper.toBinary(element.getValue()));
         }
     }
