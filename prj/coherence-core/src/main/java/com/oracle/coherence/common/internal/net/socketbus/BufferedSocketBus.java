@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -21,6 +21,7 @@ import com.oracle.coherence.common.util.SafeClock;
 import java.io.DataInput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
 
 import java.util.Arrays;
 
@@ -376,7 +377,8 @@ public abstract class BufferedSocketBus
                 {
                 return true; // nothing to flush
                 }
-            else if (f_cbQueued.get() == 0 && (cWriter == 1 || (cWriter <= deps.getDirectWriteThreadThreshold() && fSocketWrite)))
+            else if (isTransportReady() && f_cbQueued.get() == 0
+                    && (cWriter == 1 || (cWriter <= deps.getDirectWriteThreadThreshold() && fSocketWrite)))
                 {
                 // SS thread isn't writing, so this is the current head.  Even if the SS thread never sees this
                 // batch we want to overwrite any historic batch with the current head to avoid building up
@@ -433,7 +435,7 @@ public abstract class BufferedSocketBus
             boolean fResult = false;
             if (m_cbWrite        == m_cbHeartbeatLast &&    // we've sent nothing since the last check
                 f_cbQueued.get() == 0 &&                    // we have no outbound traffic queued up
-                m_state          == ConnectionState.ACTIVE) // COH-25350 - messages can be sent on the connection
+                isTransportReady())
                 {
                 // prevent the network infrastructure from closing the idle socket
 
@@ -724,7 +726,8 @@ public abstract class BufferedSocketBus
         @Override
         protected void checkHealth(long ldtNow)
             {
-            if (m_state == null || m_state.ordinal() > ConnectionState.ACTIVE.ordinal())
+            SocketChannel channel = getTransportChannel();
+            if (channel == null || m_state == null || m_state.ordinal() > ConnectionState.ACTIVE.ordinal())
                 {
                 return;
                 }
@@ -853,7 +856,7 @@ public abstract class BufferedSocketBus
                         "{0} dropping connection with {1} after {2} fatal ack timeout health(read={3}, write={4}), receiptWait={5}: {6}",
                         getLocalEndPoint(), getPeer(), dur, fReadHealthy, fWriteHealthy, oReceiptUnacked, BufferedConnection.this));
 
-                scheduleDisconnect(new IOException("fatal ack timeout after " + dur));
+                scheduleTransportDisconnect(channel, new IOException("fatal ack timeout after " + dur));
                 }
             else if (ldtNow >= ldtAckTimeout)
                 {
@@ -908,7 +911,7 @@ public abstract class BufferedSocketBus
                 // reset ack timeout
                 m_ldtAckTimeout = ldtNow + cMillisTimeout;
 
-                migrate(new IOException("ack timeout after " + dur));
+                migrateTransport(channel, new IOException("ack timeout after " + dur));
                 }
             // else; progressing towards timeout
             }

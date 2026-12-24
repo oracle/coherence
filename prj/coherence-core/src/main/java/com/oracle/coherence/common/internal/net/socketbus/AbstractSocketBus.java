@@ -262,7 +262,7 @@ public abstract class AbstractSocketBus
                 {
                 if (f_mapConnections.putIfAbsent(peer, conn) == null)
                     {
-                    conn.connect();
+                    conn.connect(null);
                     }
                 else
                     {
@@ -488,6 +488,12 @@ public abstract class AbstractSocketBus
 
         for (Connection conn : getConnections())
             {
+            SocketChannel deferred = conn.m_channelDeferredInbound;
+            if (deferred != null)
+                {
+                closeChannel(deferred);
+                }
+
             try
                 {
                 conn.m_channel.close();
@@ -1351,11 +1357,11 @@ public abstract class AbstractSocketBus
             }
 
         /**
-         * Perform the actual connect to the peer
+         * Open an outbound socket, optionally to replace a failed transport.
          *
-         * @throws IOException on an I/O error
+         * @param channelFailed  the failed transport, or null for the initial dial
          */
-        private void connect()
+        private void connect(SocketChannel channelFailed)
             {
             ConnectionState state = m_state;
             if (state != null && state.ordinal() >= ConnectionState.DEFUNCT.ordinal())
@@ -1391,6 +1397,7 @@ public abstract class AbstractSocketBus
                 onException(e);
                 }
 
+            HandshakeHandler handler = new HandshakeHandler(channel, this, channelFailed);
             try
                 {
                 // emit connect event; allowing operations to be scheduled against the endpoint
@@ -1401,13 +1408,12 @@ public abstract class AbstractSocketBus
                 // else this is a re-connect and open has already been issued
 
                 // register initial I/O handler
-                SelectionService.Handler handler = new HandshakeHandler(channel, this);
-                getSelectionService().register(channel, handler);
                 m_handler = handler;
+                getSelectionService().register(channel, handler);
                 }
             catch (IOException e)
                 {
-                scheduleDisconnect(e);
+                scheduleShutdown(e, false, null, channel, handler);
                 }
             }
 
@@ -1419,6 +1425,14 @@ public abstract class AbstractSocketBus
         public void scheduleDisconnect(Throwable eReason)
             {
             scheduleShutdown(eReason, false, /*continuation*/ null);
+            }
+
+        /**
+         * Disconnect only if the transport checked by the timeout is still current.
+         */
+        protected void scheduleTransportDisconnect(SocketChannel channel, Throwable reason)
+            {
+            scheduleShutdown(reason, false, null, channel, null);
             }
 
         /**
@@ -1434,6 +1448,13 @@ public abstract class AbstractSocketBus
         public void scheduleShutdown(final Throwable eReason,
                  final boolean fRelease, Continuation<Void> continuation)
             {
+            scheduleShutdown(eReason, fRelease, continuation, null, null);
+            }
+
+        private void scheduleShutdown(final Throwable eReason, final boolean fRelease,
+                                      Continuation<Void> continuation, SocketChannel expectedChannel,
+                                      HandshakeHandler expectedHandshake)
+            {
             invoke(new AbstractContinuationFrame<Void>(continuation)
                 {
                 @Override
@@ -1444,6 +1465,12 @@ public abstract class AbstractSocketBus
 
                     synchronized (Connection.this)
                         {
+                        if ((expectedChannel != null && expectedChannel != m_channel)
+                                || (expectedHandshake != null && !expectedHandshake.ownsHandshake(Connection.this)))
+                            {
+                            return null;
+                            }
+                        closeDeferredInboundMigration();
                         handlerNext = m_next;
                         switch (m_state)
                             {
@@ -1574,7 +1601,8 @@ public abstract class AbstractSocketBus
                  lockWrite.lock();
                  try
                     {
-                    if (handlerNext != null && !handlerNext.getChannel().socket().isInputShutdown() &&
+                    if (handlerNext != null && handlerNext.getChannel().isOpen()
+                        && !handlerNext.getChannel().socket().isInputShutdown() &&
                         AbstractSocketBus.this.m_nState == BusState.OPEN)
                         {
                         // replace with pending connection
@@ -1598,12 +1626,12 @@ public abstract class AbstractSocketBus
                             try
                                 {
                                 handlerNext.m_connection.open(); // emits CONNECT event
-                                getSelectionService().register(handlerNext.getChannel(), handlerNext);
                                 handlerNext.m_connection.m_handler = handlerNext;
+                                getSelectionService().register(handlerNext.getChannel(), handlerNext);
                                 }
                             catch (IOException e)
                                 {
-                                handlerNext.m_connection.scheduleDisconnect(e);
+                                handlerNext.disconnectHandshake(handlerNext.m_connection, e);
                                 }
                             }
                         handlerNext = null;
@@ -1774,6 +1802,26 @@ public abstract class AbstractSocketBus
             }
 
         /**
+         * Return the socket associated with a transport observation.
+         */
+        protected final SocketChannel getTransportChannel()
+            {
+            return m_channel;
+            }
+
+        /**
+         * Return whether the current socket may carry application traffic.
+         *
+         * @return true once the current socket's MessageBus handshake has completed
+         */
+        protected final boolean isTransportReady()
+            {
+            SocketChannel channel = m_channel;
+            return m_state == ConnectionState.ACTIVE && m_handler == this
+                    && channel != null && channel.isOpen();
+            }
+
+        /**
          * Force the SelectionService to process this channel.
          *
          * @throws IOException  if an I/O error occurs
@@ -1799,7 +1847,11 @@ public abstract class AbstractSocketBus
                 case ACTIVE:
                     synchronized (Connection.this)
                         {
-                        getSelectionService().register(m_channel, m_handler);
+                        if (!isTransportReady())
+                            {
+                            return false;
+                            }
+                        getSelectionService().register(m_channel, this);
                         }
                     return true;
 
@@ -1984,6 +2036,11 @@ public abstract class AbstractSocketBus
 
                 case ACTIVE:
                     {
+                    if (!isTransportReady())
+                        {
+                        return 0;
+                        }
+
                     SocketChannel chan    = m_channel;
                     long          cbWrite = 0;
                     long          cb;
@@ -2091,6 +2148,11 @@ public abstract class AbstractSocketBus
                     return 0; // not ready yet
 
                 case ACTIVE:
+                    if (!isTransportReady())
+                        {
+                        return 0;
+                        }
+
                     int cb = m_channel.write(src);
                     m_cbWrite += cb;
                     return cb;
@@ -2112,6 +2174,11 @@ public abstract class AbstractSocketBus
                     return 0; // not ready yet
 
                 case ACTIVE:
+                    if (!isTransportReady())
+                        {
+                        return 0;
+                        }
+
                     // TODO: consider insulating against scatter/gather issue
                     // see write above
 
@@ -2165,6 +2232,11 @@ public abstract class AbstractSocketBus
                     return 0; // not ready yet
 
                 case ACTIVE:
+                    if (!isTransportReady())
+                        {
+                        return 0;
+                        }
+
                     int cb = m_channel.read(dst);
                     if (cb >= 0)
                         {
@@ -2219,6 +2291,7 @@ public abstract class AbstractSocketBus
                         ? depsDriver.getSocketReconnectDelayMillis()
                         : 0;
 
+                closeDeferredInboundMigration();
                 SocketChannel chan  = m_channel;
                 String        sChan = chan.toString(); // to preserve port info for subsequent logging
 
@@ -2257,7 +2330,7 @@ public abstract class AbstractSocketBus
                                         if (m_nState == BusState.OPEN && m_state.ordinal() < ConnectionState.DEFUNCT.ordinal()
                                                 && m_channel == chan)
                                             {
-                                            connect();
+                                            connect(chan);
                                             }
                                         }
                                     }, cMillisDelay);
@@ -2265,6 +2338,47 @@ public abstract class AbstractSocketBus
                             }
                         }
                     }, cMillisDelay);
+                }
+            }
+
+        /**
+         * Apply a timeout only to the transport on which it was observed.
+         */
+        protected synchronized void migrateTransport(SocketChannel channel, Throwable reason)
+            {
+            if (m_channel == channel && m_state != null && m_state.ordinal() < ConnectionState.DEFUNCT.ordinal())
+                {
+                migrate(reason);
+                }
+            }
+
+        /**
+         * Return the installed outbound migration handshake, under the connection monitor.
+         */
+        private HandshakeHandler getOutboundMigration()
+            {
+            SelectionService.Handler handler = m_handler;
+            if (m_state == ConnectionState.ACTIVE && handler instanceof HandshakeHandler)
+                {
+                HandshakeHandler handshake = (HandshakeHandler) handler;
+                if (handshake.f_channelFailed != null && m_channel == handshake.getChannel() && m_channel.isOpen())
+                    {
+                    return handshake;
+                    }
+                }
+            return null;
+            }
+
+        /**
+         * Close the parked inbound candidate under the connection monitor.
+         */
+        private void closeDeferredInboundMigration()
+            {
+            SocketChannel channel = m_channelDeferredInbound;
+            if (channel != null)
+                {
+                m_channelDeferredInbound = null;
+                closeChannel(channel);
                 }
             }
 
@@ -2316,6 +2430,10 @@ public abstract class AbstractSocketBus
          */
         public final int onReady(int nOps)
             {
+            if (!isTransportReady())
+                {
+                return 0;
+                }
             try
                 {
                 return onReadySafe(nOps);
@@ -2440,7 +2558,12 @@ public abstract class AbstractSocketBus
         /**
          * The channel connecting this bus to the peer.
          */
-        private SocketChannel m_channel;
+        private volatile SocketChannel m_channel;
+
+        /**
+         * The one inbound candidate parked while an elected outbound migration completes.
+         */
+        private volatile SocketChannel m_channelDeferredInbound;
 
         /**
          * For testing purposes only, force the connection to drop all output traffic.
@@ -2527,8 +2650,14 @@ public abstract class AbstractSocketBus
          */
         public HandshakeHandler(SocketChannel channel, Connection connection)
             {
+            this(channel, connection, null);
+            }
+
+        private HandshakeHandler(SocketChannel channel, Connection connection, SocketChannel channelFailed)
+            {
             super(channel);
-            this.m_connection = connection;
+            m_connection = connection;
+            f_channelFailed = channelFailed;
 
             int cbNegotiate = 4 + // (int) protocol id
                            2 + // (short) min ver
@@ -2551,6 +2680,56 @@ public abstract class AbstractSocketBus
         public int onReadySafe(int nOps)
                 throws IOException
             {
+            Connection connection = m_connection;
+            if (connection == null)
+                {
+                return processHandshake(nOps);
+                }
+
+            synchronized (connection)
+                {
+                if (!ownsHandshake(connection))
+                    {
+                    closeRetiredSocket(connection);
+                    return 0;
+                    }
+                return processHandshake(nOps);
+                }
+            }
+
+        private boolean ownsHandshake(Connection connection)
+            {
+            return connection.m_channel == getChannel() && connection.m_handler == this
+                    && connection.m_state != null
+                    && connection.m_state.ordinal() < ConnectionState.DEFUNCT.ordinal();
+            }
+
+        /**
+         * A stale handshake has no authority over a socket that has become ready.
+         * The caller holds the connection monitor.
+         */
+        private void closeRetiredSocket(Connection connection)
+            {
+            if (connection.m_channel != getChannel() || connection.m_state == null
+                    || connection.m_state.ordinal() >= ConnectionState.DEFUNCT.ordinal())
+                {
+                closeChannel(getChannel());
+                }
+            }
+
+        private void disconnectHandshake(Connection connection, Throwable reason)
+            {
+            synchronized (connection)
+                {
+                if (ownsHandshake(connection))
+                    {
+                    connection.scheduleShutdown(reason, false, null, getChannel(), this);
+                    }
+                }
+            }
+
+        private int processHandshake(int nOps) throws IOException
+            {
             SocketChannel  channel    = getChannel();
             Connection     connection = m_connection;
             ByteBuffer     headerOut  = m_headerOut;
@@ -2568,8 +2747,6 @@ public abstract class AbstractSocketBus
                             channel.socket()));
                     return OP_CONNECT;
                     }
-
-                connection.m_cReconnectAttempts = 0;
 
                 getLogger().log(makeRecord(Level.FINEST, "{0} socket connected for {1} on {2}",
                         AbstractSocketBus.this.getLocalEndPoint(),
@@ -2654,11 +2831,23 @@ public abstract class AbstractSocketBus
                 }
             else
                 {
-                ConnectionState state = connection.m_state;
-                if (connection.m_channel == getChannel() &&
-                    state != null && state.ordinal() < ConnectionState.DEFUNCT.ordinal())
+                synchronized (connection)
                     {
-                    connection.onException(eReason);
+                    if (ownsHandshake(connection))
+                        {
+                        if (eReason instanceof IOException && !(eReason instanceof SSLException))
+                            {
+                            connection.migrate(eReason);
+                            }
+                        else
+                            {
+                            disconnectHandshake(connection, eReason);
+                            }
+                        }
+                    else
+                        {
+                        closeRetiredSocket(connection);
+                        }
                     }
                 }
 
@@ -2841,12 +3030,6 @@ public abstract class AbstractSocketBus
             //    which isn't required to appear in order wrt the close arrived
             //    first.
 
-            // TODO: now that we have migration support we don't technically
-            // need to worry about seniority during simultaneous connect, we
-            // can let any new connection simply close any existing connection
-            // this will simply trigger a migration.  Note it is possible that
-            // two peers could do this indefinitely, i.e. closing each others
-            // connections, we may need to add in some migration backoff
             ByteBuffer headerIn = m_headerIn;
 
             headerIn.flip();
@@ -2983,7 +3166,13 @@ public abstract class AbstractSocketBus
                             (lIdThatRx == 0 || connOld.m_lIdentityPeer == 0 || connOld.m_lIdentityPeer == lIdThatRx) && // peer id may still be unknown, and we learn it now
                             connOld.m_state.ordinal() < ConnectionState.DEFUNCT.ordinal())
                             {
-                            SocketChannel chanOld = connOld.m_channel;
+                            final SocketChannel chanOld;
+                            final HandshakeHandler outboundAtIntroduction;
+                            synchronized (connOld)
+                                {
+                                chanOld = connOld.m_channel;
+                                outboundAtIntroduction = connOld.getOutboundMigration();
+                                }
                             SocketChannel chanNew = getChannel();
 
                             scheduleUnsafeTask(chanOld, new Runnable()
@@ -2993,8 +3182,31 @@ public abstract class AbstractSocketBus
                                     {
                                     synchronized (connOld)
                                         {
-                                        if (connOld.m_channel == chanOld && connOld.m_state.ordinal() <= ConnectionState.ACTIVE.ordinal())
+                                        SocketChannel current = connOld.m_channel;
+                                        HandshakeHandler outbound = connOld.getOutboundMigration();
+                                        boolean fOverlappingDial = outbound != null && outbound.f_channelFailed == chanOld;
+
+                                        // keep handoff and I/O serialized on the current socket's selector
+                                        if (current != m_channelOwner && fOverlappingDial)
                                             {
+                                            m_channelOwner = current;
+                                            scheduleUnsafeTask(current, this, 0);
+                                            return;
+                                            }
+
+                                        if (m_nState == BusState.OPEN && chanNew.isOpen()
+                                                && connOld.m_state.ordinal() <= ConnectionState.ACTIVE.ordinal()
+                                                && current == m_channelOwner && (current == chanOld || fOverlappingDial)
+                                                && (outboundAtIntroduction == null || outboundAtIntroduction == outbound))
+                                            {
+                                            if (outbound != null && comparePeerSeniority(peer, uuidPeer) < 0)
+                                                {
+                                                // keep the losing inbound socket dormant until the winner resolves
+                                                connOld.closeDeferredInboundMigration();
+                                                connOld.m_channelDeferredInbound = chanNew;
+                                                return;
+                                                }
+
                                             if (connOld.m_state == ConnectionState.ACTIVE)
                                                 {
                                                 // to get this far we know that the TCP connection went down without the user choosing
@@ -3039,21 +3251,23 @@ public abstract class AbstractSocketBus
                                             m_headerOut.put((byte) 0).flip(); // accept indicator
 
                                             m_connection = connOld;
-                                            closeChannel(chanOld);
+                                            connOld.closeDeferredInboundMigration();
+                                            closeChannel(current);
 
                                             connOld.onMigration();
 
+                                            connOld.m_handler = HandshakeHandler.this;
                                             connOld.m_channel = chanNew;
 
                                             // re-register this channel on the original handler to resume processing
                                             try
                                                 {
                                                 getSelectionService().register(getChannel(), HandshakeHandler.this);
-                                                connOld.m_handler = HandshakeHandler.this;
                                                 }
                                             catch (IOException e)
                                                 {
                                                 closeChannel(chanNew);
+                                                disconnectHandshake(connOld, e);
                                                 }
                                             }
                                         else
@@ -3062,6 +3276,8 @@ public abstract class AbstractSocketBus
                                             }
                                         }
                                     }
+
+                                private SocketChannel m_channelOwner = chanOld;
                                 }, /*cMillis*/ 0);
                             return 0;
                             }
@@ -3124,6 +3340,7 @@ public abstract class AbstractSocketBus
                                 {
                                 // common case, simply open the new connection
                                 m_connection = connection = connNew;
+                                connection.m_handler = this;
                                 connection.open();
                                 }
                             }
@@ -3235,8 +3452,8 @@ public abstract class AbstractSocketBus
                                                         try
                                                             {
                                                             // Enable read/write interest for the new channel
-                                                            getSelectionService().register(channelNew, handlerNew);
                                                             connOld.m_handler = handlerNew;
+                                                            getSelectionService().register(channelNew, handlerNew);
                                                             }
                                                         catch (IOException ioe)
                                                             {
@@ -3391,7 +3608,7 @@ public abstract class AbstractSocketBus
                             // since we'd previously known our peer's id we  must have initiated a migration
                             // and the peer responded with CONNECT_NEW indicating that they didn't have a
                             // matching connection.  lId should be 0 if its not that is some form of protocol error
-                            connection.scheduleDisconnect(new IOException(
+                            disconnectHandshake(connection, new IOException(
                                     "connection migration rejected by peer; no existing connection"));
                             return OP_READ;
                             }
@@ -3407,7 +3624,7 @@ public abstract class AbstractSocketBus
                             if (connection.f_lIdentity != lIdThisRx)
                                 {
                                 // but we've been recycled, i.e. not the the same logical connection
-                                connection.scheduleDisconnect(new IOException(
+                                disconnectHandshake(connection, new IOException(
                                         "connection migration failed; mismatch on local identity " +
                                         connection.f_lIdentity + "/" + lIdThisRx));
                                 return OP_READ;
@@ -3423,7 +3640,7 @@ public abstract class AbstractSocketBus
                             else if (nProt > 3 && connection.m_lIdentityPeer != lIdThatRx)
                                 {
                                 // should not be possible; this is basically an assertion
-                                connection.scheduleDisconnect(new IOException(
+                                disconnectHandshake(connection, new IOException(
                                         "connection migration failed (protocol error); mismatch on remote identity " +
                                         connection.m_lIdentityPeer + "/" + lIdThatRx));
                                 return OP_READ;
@@ -3472,21 +3689,22 @@ public abstract class AbstractSocketBus
             Connection connection = m_connection;
             synchronized (connection)
                 {
-                switch (connection.m_state)
+                if (!ownsHandshake(connection))
                     {
-                    case OPEN:
-                        connection.m_state = ConnectionState.ACTIVE;
-                        // fall through
-
-                    case ACTIVE: // because of migration
-                        // switch out the handlers
-                        getSelectionService().register(getChannel(), connection);
-                        connection.m_handler = connection;
-                        break;
-
-                    default:
-                        throw new IllegalStateException("state = " + connection.m_state);
+                    closeRetiredSocket(connection);
+                    return 0;
                     }
+                if (m_nState != BusState.OPEN)
+                    {
+                    closeChannel(getChannel());
+                    return 0;
+                    }
+
+                getSelectionService().register(getChannel(), connection);
+                connection.m_state = ConnectionState.ACTIVE;
+                connection.m_handler = connection;
+                connection.m_cReconnectAttempts = 0;
+                connection.closeDeferredInboundMigration();
                 }
 
             return 0;
@@ -3531,13 +3749,23 @@ public abstract class AbstractSocketBus
                             "{0} close due to exception during handshake phase {1} on {2}",
                             getLocalEndPoint(), phase, channel.socket()));
                     }
+                closeChannel(channel);
                 }
             else
                 {
-                connection.scheduleDisconnect(eReason);
+                synchronized (connection)
+                    {
+                    if (ownsHandshake(connection))
+                        {
+                        disconnectHandshake(connection, eReason);
+                        closeChannel(channel);
+                        }
+                    else
+                        {
+                        closeRetiredSocket(connection);
+                        }
+                    }
                 }
-
-            closeChannel(channel);
             }
 
         // ----- data members -------------------------------------------
@@ -3552,6 +3780,11 @@ public abstract class AbstractSocketBus
          *
          */
         protected Connection m_connection;
+
+        /**
+         * The failed channel that this outbound handshake replaces, if any.
+         */
+        private final SocketChannel f_channelFailed;
 
         /**
          * The handshake state.
