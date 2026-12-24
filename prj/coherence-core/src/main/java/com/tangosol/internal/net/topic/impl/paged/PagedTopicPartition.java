@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -2076,7 +2076,8 @@ public class PagedTopicPartition
         long          lPageSub         = subscription.getPage();
         int           nOffsetSub       = subscription.getPosition();
 
-        if (lPageCommitted > lPageSub || (lPageCommitted == lPageSub && nOffsetCommitted > nOffsetSub))
+        // the subscription points at the next element to read, so an equal commit must also roll back
+        if (lPageCommitted > lPageSub || (lPageCommitted == lPageSub && nOffsetCommitted >= nOffsetSub))
             {
             PagedPosition posRollback = new PagedPosition(lPageSub, nOffsetSub);
             PagedPosition posCommit;
