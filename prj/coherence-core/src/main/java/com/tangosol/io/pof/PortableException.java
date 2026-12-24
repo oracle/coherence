@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2021, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.io.pof;
@@ -92,8 +92,7 @@ public class PortableException
     // ----- SerializationSupport methods -----------------------------------
 
     /**
-    * Returns the original type, iff the type is a subclass of {@code PortableException},
-    * during deserialization opposed to a new {@code PortableException} with the metadata of the original exception.
+    * Restores the original subtype when a {@code PortableException} represents another type.
     *
     * @return a reconstructed {@code PortableException} subclass, if possible, otherwise returns the current
     *         instance
@@ -104,6 +103,11 @@ public class PortableException
     public Object readResolve()
             throws ObjectStreamException
         {
+        if (getClass().getName().equals(m_sName))
+            {
+            return this;
+            }
+
         Class<?> clzOriginalType;
         try
             {
