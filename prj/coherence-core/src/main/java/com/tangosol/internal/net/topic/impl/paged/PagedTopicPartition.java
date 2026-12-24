@@ -2076,7 +2076,8 @@ public class PagedTopicPartition
         long          lPageSub         = subscription.getPage();
         int           nOffsetSub       = subscription.getPosition();
 
-        if (lPageCommitted > lPageSub || (lPageCommitted == lPageSub && nOffsetCommitted > nOffsetSub))
+        // the subscription points at the next element to read, so an equal commit must also roll back
+        if (lPageCommitted > lPageSub || (lPageCommitted == lPageSub && nOffsetCommitted >= nOffsetSub))
             {
             PagedPosition posRollback = new PagedPosition(lPageSub, nOffsetSub);
             PagedPosition posCommit;
