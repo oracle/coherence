@@ -8146,13 +8146,25 @@ public abstract class ExternalizableHelper
                 }
 
             String sMax = xml.getSafeElement("serialization-maxbuffer").getString("0");
-            cbMax = (int) parseMemorySize(sMax, POWER_0);
+            try
+                {
+                cbMax = (int) parseMemorySize(sMax, POWER_0);
+                }
+            catch (RuntimeException e)
+                {
+                err("Unable to parse serialization-maxbuffer \"" + sMax + "\":");
+                err(e);
+                }
 
             fPof = xml.getSafeElement("enable-pof-serialization").getBoolean(fPof);
 
             sLambda = xml.getSafeElement("lambdas-serialization").getString("");
             }
-        catch (Throwable e) {}
+        catch (Throwable e)
+            {
+            err("Unable to apply ExternalizableHelper serialization configuration:");
+            err(e);
+            }
 
         FORCE_RESOLVING_STREAMS  = fResolve;
         USE_XMLBEAN_CLASS_CACHE  = fCache;
