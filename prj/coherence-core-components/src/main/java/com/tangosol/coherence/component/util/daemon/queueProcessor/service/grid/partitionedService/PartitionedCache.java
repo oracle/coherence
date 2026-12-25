@@ -46666,6 +46666,13 @@ public class PartitionedCache
             
             PartitionedCache   service    = (PartitionedCache) getService();
             MemberSet setMembers = service.getServiceMemberSet();
+
+            // ClusterService may clear the sender's version before this service
+            // processes its departure. A peer advertising continuous aggregation
+            // always writes the 21.06 event fields ahead of the aggregation state.
+            // Choose the layout once so a departure cannot split the two reads.
+            boolean fAggregates = service.isContinuousAggregationCompatible(getFromMember());
+            boolean fEvents     = fAggregates || service.isVersionCompatible(getFromMember(), 21, 6, 0);
             
             long lCacheId = com.tangosol.util.ExternalizableHelper.readLong(input);
             
@@ -46776,19 +46783,19 @@ public class PartitionedCache
                     }
             
                 // event history
-                if (service.isVersionCompatible(getFromMember(), 21, 6, 0))
+                if (fEvents)
                     {
                     setEventsStoreBinary((ReadBuffer) readServiceReadBuffer(input, "events store", true));
                     }
                 }
             
             // latest event version
-            if (service.isVersionCompatible(getFromMember(), 21, 6, 0))
+            if (fEvents)
                 {
                 setMapEventVersion(com.tangosol.util.ExternalizableHelper.readLong(input));
                 }
 
-            if (service.isContinuousAggregationCompatible(getFromMember()))
+            if (fAggregates)
                 {
                 int cStates = com.tangosol.util.ExternalizableHelper.readInt(input);
                 java.util.Map.Entry[] aState = new java.util.Map.Entry[cStates];
