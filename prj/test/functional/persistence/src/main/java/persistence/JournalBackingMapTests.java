@@ -149,6 +149,49 @@ public class JournalBackingMapTests
         }
 
     @Test
+    public void testTruncateDirectJournalWrites()
+            throws IOException
+        {
+        File       fileActive   = FileHelper.createTempDir();
+        File       fileSnapshot = FileHelper.createTempDir();
+        File       fileTrash    = FileHelper.createTempDir();
+        Properties props        = createPersistenceProperties(fileActive, fileSnapshot, fileTrash);
+        Cluster    cluster      = CacheFactory.getCluster();
+
+        CoherenceClusterMember   member  = startMember("JournalBacking-1", cluster, props);
+        ConfigurableCacheFactory factory = ensureFactory();
+
+        try
+            {
+            NamedCache<String, String> first = factory.ensureCache("journal-backing-map", null);
+            waitForServiceReady(member, (DistributedCacheService) first.getCacheService(), first);
+            first.put("shared", "keep");
+
+            // create the second extent after the service owns its partitions
+            NamedCache<String, String> second = factory.ensureCache("journal-backing-map-two", null);
+            second.putAll(java.util.Map.of("shared", "remove", "other", "remove"));
+            assertEquals(2, second.size());
+
+            second.truncate();
+            assertEquals(0, second.size());
+            assertNull(second.get("shared"));
+            assertNull(second.get("other"));
+            assertEquals("keep", first.get("shared"));
+
+            second.put("shared", "replacement");
+            assertEquals("replacement", second.get("shared"));
+            }
+        finally
+            {
+            stopAllApplications();
+            CacheFactory.shutdown();
+            FileHelper.deleteDirSilent(fileActive);
+            FileHelper.deleteDirSilent(fileSnapshot);
+            FileHelper.deleteDirSilent(fileTrash);
+            }
+        }
+
+    @Test
     public void testMultiCacheSameKeyRestartRecovery()
             throws IOException
         {
