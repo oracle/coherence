@@ -42,6 +42,12 @@ case "$1" in
     cp "$scripts/run-buildah.sh" "$project/coherence-docker/run-buildah.sh"
     cd "$project"
     args=(-B -DskipTests -Dproject.official=true "-Ddocker.image.name=$image" -Ddocker.image.arch=amd64)
+    if [[ " ${VARIANTS} " == *" -java21 "* ]]; then
+      python3 "$scripts/download_jdk.py" 21 25
+      args+=("-Djava.21.url=file:///run/coherence-jdk21/jdk-21"
+             "-Djava.base.url=file:///run/coherence-jdk25/jdk-25")
+    fi
+    unset JDK_21_DOWNLOAD_TOKEN JDK_25_DOWNLOAD_TOKEN JDK_BASE_DOWNLOAD_TOKEN
     # The tagged 14.1.2 recipe accepts a URL prefix but cannot send a JMS header.
     if [[ "$VERSION" == 14.1.2-0-* ]]; then
       args+=("-Djava.ea.base.url=file:///run/coherence-jdk21/jdk-21")

@@ -28,10 +28,11 @@ done
 case "$1" in
   BUILD)
     script=build-images.sh
-    if [[ "$COHERENCE_VERSION" == 14.1.2-0-* ]]; then
+    if [[ "${JAVA_EA_BASE_URL:-}" == file:///run/coherence-jdk21/* || "${JAVA_21_URL:-}" == file:///run/coherence-jdk21/* ]]; then
       options+=(--mount "type=bind,src=$RUNNER_TEMP/coherence-jdk21,dst=/run/coherence-jdk21,readonly")
-    else
-      options+=(-e JDK_BASE_DOWNLOAD_TOKEN -e JDK_21_DOWNLOAD_TOKEN)
+    fi
+    if [[ "${JAVA_BASE_URL:-}" == file:///run/coherence-jdk25/* ]]; then
+      options+=(--mount "type=bind,src=$RUNNER_TEMP/coherence-jdk25,dst=/run/coherence-jdk25,readonly")
     fi
     ;;
   PUSH)
