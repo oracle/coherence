@@ -1,0 +1,118 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+name: Publish official CE images
+
+on:
+  # The release job pushes a tag named for the exact Maven version.
+  push:
+    tags: ['14.1.1-0-*', '14.1.2-0-*', '15.1.1-0-*', '26.1.0-0-*', '26.10', '26.10.*']
+  # Maintenance tags can point at commits that predate this workflow.
+  schedule:
+    - cron: '19 7 * * *'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      snapshot:
+        required: true
+        type: boolean
+    secrets:
+      COHERENCE_CE_OCIR_USERNAME:
+        required: true
+      COHERENCE_CE_OCIR_AUTH_TOKEN:
+        required: true
+      JDK_BASE_DOWNLOAD_TOKEN:
+        required: false
+      JDK_21_DOWNLOAD_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REPOSITORY: phx.ocir.io/odx-stateservice/coherence-ce
+
+jobs:
+  plan:
+    if: github.repository == 'oracle/coherence' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+      publisher: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        with:
+          ref: ${{ inputs.snapshot && github.sha || 'refs/heads/main' }}
+          persist-credentials: false
+          sparse-checkout: |
+            tools/images
+            prj/coherence-bom
+      - id: plan
+        env:
+          SNAPSHOT: ${{ inputs.snapshot || false }}
+        run: python3 tools/images/plan.py >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.images != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
+    concurrency:
+      group: publish-ce-image-${{ matrix.image.version }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ matrix.image.version }}
+      VARIANTS: ${{ matrix.image.variants }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.publisher }}
+          persist-credentials: false
+          sparse-checkout: tools/images
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.image.ref }}
+          path: source
+          persist-credentials: false
+      - name: Check the source version and public destination
+        id: check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          bash tools/images/publish.sh check
+      - uses: actions/setup-java@v4
+        if: steps.check.outputs.build == 'true' && matrix.image.java == 8
+        with:
+          distribution: temurin
+          java-version: '8'
+      - uses: oracle-actions/setup-java@v1
+        if: steps.check.outputs.build == 'true' && matrix.image.java != 8
+        with:
+          website: oracle.com
+          release: ${{ matrix.image.java }}
+          uri: ${{ matrix.image.java == 21 && vars.COHERENCE_IMAGE_JDK21_BASE_URL && format('{0}_linux-x64_bin.tar.gz', vars.COHERENCE_IMAGE_JDK21_BASE_URL) || '' }}
+      - name: Build the official architecture images
+        if: steps.check.outputs.build == 'true'
+        env:
+          JDK_BASE_DOWNLOAD_TOKEN: ${{ secrets.JDK_BASE_DOWNLOAD_TOKEN }}
+          JDK_21_DOWNLOAD_TOKEN: ${{ secrets.JDK_21_DOWNLOAD_TOKEN }}
+          LEGACY_JDK21_BASE_URL: ${{ vars.COHERENCE_IMAGE_JDK21_BASE_URL }}
+        run: |
+          sudo apt-get install -y qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64
+          grep -q '^enabled' /proc/sys/fs/binfmt_misc/qemu-aarch64
+          bash tools/images/publish.sh build
+      - name: Publish the multi-architecture manifests
+        if: steps.check.outputs.build == 'true'
+        env:
+          OCIR_USERNAME: ${{ secrets.COHERENCE_CE_OCIR_USERNAME }}
+          OCIR_AUTH_TOKEN: ${{ secrets.COHERENCE_CE_OCIR_AUTH_TOKEN }}
+        run: bash tools/images/publish.sh push
+      - name: Pull and verify each platform anonymously
+        if: steps.check.outputs.build == 'true' || github.event_name != 'schedule' || github.run_attempt > 1
+        run: bash tools/images/publish.sh verify
