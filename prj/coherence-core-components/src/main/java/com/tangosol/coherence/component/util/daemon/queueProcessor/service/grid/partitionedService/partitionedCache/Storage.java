@@ -3728,6 +3728,8 @@ public class Storage
                                 status, evt,
                                 coordinator.getIdCounter().incrementAndGet());
 
+                        // retain the accounting obligation independently of persisted raw events
+                        holder.setVersionSubmitted(!fExpiryOnly);
                         fabric.add(holder, queueByThd, status.getEventQueue());
                         break;
                         }
@@ -7603,7 +7605,7 @@ public class Storage
 
         PartitionedCache           service   = getService();
         PartitionedCache.PartitionControl ctrl      = (PartitionedCache.PartitionControl) service.getPartitionControl(iPartition);
-        PersistentStore   store     = ctrl.getPersistentBackupStore();
+        PersistentStore   store     = null;
         long              lExtentId = getCacheId();
         Object            oToken    = null;
 
@@ -7626,11 +7628,17 @@ public class Storage
                         // insert into the persistent-store
                         if (isPersistent() && service.isBackupPersistence())
                             {
+                            if (store == null)
+                                {
+                                // the transfer may only have created the backup store directory
+                                store = ctrl.ensureOpenPersistentStore(null, false, true);
+                                ctrl.ensureBackupPersistentExtent(lExtentId);
+                                }
                             oToken = store.begin();
 
                             if ("locks".equals(sDescr))
                                 {
-                                Lease  lease       = (Lease)  iter.next();
+                                Lease  lease       = (Lease) entry.getValue();
                                 Binary binLeaseKey = (Binary) lease.getResourceKey();
 
                                 com.tangosol.persistence.CachePersistenceHelper.registerLock(store, lExtentId, binLeaseKey,
@@ -7639,15 +7647,20 @@ public class Storage
                                 }
                             else if ("listeners".equals(sDescr))
                                 {
-                                Member  member = (Member)  entry.getKey();
-                                Boolean FLite  = (Boolean) entry.getValue();
+                                Map mapMembers = (Map) entry.getValue();
+                                for (Iterator iterMembers = mapMembers.entrySet().iterator(); iterMembers.hasNext(); )
+                                    {
+                                    java.util.Map.Entry entryMember = (java.util.Map.Entry) iterMembers.next();
+                                    Member  member = (Member) entryMember.getKey();
+                                    boolean fLite  = ((Boolean) entryMember.getValue()).booleanValue();
 
-                                com.tangosol.persistence.CachePersistenceHelper.registerListener(store, lExtentId, binKey,
-                                                                                                 service.getServiceMemberSet().getServiceJoinTime(member.getId()),
-                                                                                                 FLite.booleanValue(), oToken);
+                                    com.tangosol.persistence.CachePersistenceHelper.registerListener(store, lExtentId, binKey,
+                                            service.getServiceMemberSet().getServiceJoinTime(member.getId()), fLite, oToken);
+                                    }
                                 }
 
                             store.commit(oToken);
+                            oToken = null;
                             }
 
                         iter.remove();
@@ -7657,13 +7670,21 @@ public class Storage
                 }
             catch (ConcurrentModificationException e)
                 {
+                if (oToken != null)
+                    {
+                    store.abort(oToken);
+                    oToken = null;
+                    }
                 _trace("Failed to move " + sDescr + ": " + e + "; trying again", 2);
                 }
             catch (Throwable t)
                 {
                 // ensure the persistence transaction is aborted if there is a
                 // non-persistence-related failure
-                store.abort(oToken);
+                if (oToken != null)
+                    {
+                    store.abort(oToken);
+                    }
                 throw Base.ensureRuntimeException(t);
                 }
             }

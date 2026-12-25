@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.internal.util;
 
@@ -247,6 +247,48 @@ public class BMEventFabric
             return m_lEventId;
             }
 
+        /**
+        * Return whether this holder has a local version submission to complete.
+        * Unlike the status's raw event list, this survives event persistence.
+        *
+        * @return true if a version was submitted for this observation
+        */
+        public boolean isVersionSubmitted()
+            {
+            return m_fVersionSubmitted;
+            }
+
+        /**
+        * Record the accounting obligation before linking this holder.
+        *
+        * @param fSubmitted  true if a version was submitted
+        */
+        public void setVersionSubmitted(boolean fSubmitted)
+            {
+            m_fVersionSubmitted = fSubmitted;
+            }
+
+        /**
+        * Return whether this holder's local version submission has completed.
+        * Access is protected by the row lock or the fabric gate.
+        *
+        * @return true if the submission has completed
+        */
+        public boolean isVersionCommitted()
+            {
+            return m_fVersionCommitted;
+            }
+
+        /**
+        * Record completion of this holder's local version submission.
+        *
+        * @param fCommitted  true if the submission has completed
+        */
+        public void setVersionCommitted(boolean fCommitted)
+            {
+            m_fVersionCommitted = fCommitted;
+            }
+
         // ----- object methods -------------------------------------------
 
         /**
@@ -275,5 +317,17 @@ public class BMEventFabric
         * the point of event generation).
         */
         protected long     m_lEventId;
+
+        /**
+        * Whether the version submission has completed, even if later event
+        * processing failed before the holder could be unlinked.
+        */
+        protected boolean m_fVersionCommitted;
+
+        /**
+        * Whether the observation submitted a local version. Set before the
+        * holder is linked; false for expiry-only observations and retry markers.
+        */
+        protected boolean m_fVersionSubmitted;
         }
     }
