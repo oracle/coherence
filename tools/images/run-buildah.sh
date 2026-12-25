@@ -7,6 +7,7 @@
 # The tagged POM invokes this launcher with sh on both Maven lifecycle bindings.
 case "${BASH_VERSION:-}" in
   '') exec bash "$0" "$@" ;;
+  *) : ;;
 esac
 set -euo pipefail
 
