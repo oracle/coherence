@@ -8077,6 +8077,12 @@ public abstract class PartitionedService
                         try
                             {
                             storeEvents = ctrlPart.getPersistentEventsStore();
+                            if (storeEvents == null && storeTo != null)
+                                {
+                                // opening the active data store does not open its event history
+                                storeEvents = ctrlPersistence.openEventsStore(storeTo.getId(), sGUID);
+                                ctrlPart.setPersistentEventsStore(storeEvents);
+                                }
         
                             if (storeEvents == null)
                                 {
@@ -27245,7 +27251,7 @@ public abstract class PartitionedService
                             return null;
                             }
             
-                        storeFrom = openStoreForRead(mgrEvents, sGUIDFrom, /*fOpen*/ false);
+                        storeFrom = openStoreForRead(mgrEvents, sGUIDFrom, /*fOpen*/ true);
                         }
             
                     return new com.tangosol.persistence.SafePersistenceWrappers.SafePersistentStore(getEventsManager().open(sGUID, storeFrom),
