@@ -3,37 +3,61 @@
 # https://oss.oracle.com/licenses/upl.
 """Download Oracle JDK archives for the tagged Coherence image recipes."""
 import os
-import shutil
+import re
+import subprocess
 import sys
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+
+
+def fetch(url, partial, token):
+    for _ in range(10):
+        target = urlsplit(url)
+        if target.scheme != "https" or target.username is not None or not target.hostname:
+            raise SystemExit("JMS returned an invalid HTTPS download URL")
+        # JMS can redirect before authorizing an archive. Object Storage and other
+        # download hosts receive only the URL issued by JMS.
+        jms = target.netloc == "java.oraclecloud.com" or re.fullmatch(
+            r"javamanagementservice-download\.[a-z0-9-]+\.oci\.oraclecloud\.com", target.netloc
+        )
+        args = ["curl", "--disable", "--silent", "--proto", "=https", "--connect-timeout", "30",
+                "--max-time", "900", "--output", str(partial),
+                "--write-out", "%{http_code}\\n%{redirect_url}"]
+        header = None
+        if jms and token:
+            if "\r" in token or "\n" in token:
+                raise SystemExit("JMS download token contains a line break")
+            args.extend(["--header", "@-"])
+            header = f"token:{token}\n"
+        result = subprocess.run([*args, "--url", url], input=header, capture_output=True, text=True)
+        if result.returncode:
+            raise SystemExit(f"curl failed for {target.hostname} with exit code {result.returncode}")
+        status, _, location = result.stdout.partition("\n")
+        if status not in ("301", "302", "303", "307", "308"):
+            return status, target.hostname
+        if not location:
+            raise SystemExit(f"HTTP {status} from {target.hostname} did not include a redirect URL")
+        url = location
+    raise SystemExit("Too many redirects during the JMS download")
 
 
 def download(directory, version, arch, token):
     filename = f"jdk-{version}_linux-{arch}_bin.tar.gz"
-    request = Request(f"https://java.oraclecloud.com/java/{version}/latest/{filename}")
-    if token:
-        # Send the token only to JMS, including when JMS redirects to storage.
-        request.add_unredirected_header("token", token)
+    url = f"https://java.oraclecloud.com/java/{version}/latest/{filename}"
+    partial = directory / (filename + ".part")
     try:
-        with urlopen(request, timeout=120) as response:
-            header = response.read(2)
-            if header != b"\x1f\x8b":
+        status, host = fetch(url, partial, token)
+        if version == "25" and token and status in ("401", "403", "404"):
+            # Public releases can also be downloaded anonymously.
+            status, host = fetch(url, partial, None)
+        if status != "200":
+            raise SystemExit(f"JDK {version} download for linux/{arch} returned HTTP {status} from {host}")
+        with partial.open("rb") as archive:
+            if archive.read(2) != b"\x1f\x8b":
                 raise SystemExit(f"JMS returned a non-gzip response for {filename}")
-            partial = directory / (filename + ".part")
-            with partial.open("wb") as archive:
-                archive.write(header)
-                shutil.copyfileobj(response, archive)
-            partial.replace(directory / filename)
-    except HTTPError as error:
-        if token and error.code in (401, 403, 404):
-            # JMS also serves public releases without a token.
-            return download(directory, version, arch, None)
-        raise SystemExit(
-            f"JDK {version} download for linux/{arch} returned HTTP {error.code}. "
-            f"Check the JDK {version} entitlement and JDK_{version}_DOWNLOAD_TOKEN in Actions secrets."
-        ) from None
+        partial.replace(directory / filename)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def stage(version):
