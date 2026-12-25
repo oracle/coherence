@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026, Oracle and/or its affiliates.
+#
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
+
 # The tagged POM invokes this launcher with sh on both Maven lifecycle bindings.
-if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+case "${BASH_VERSION:-}" in
+  '') exec bash "$0" "$@" ;;
+esac
 set -euo pipefail
 
 module=$(cd "$(dirname "$0")" && pwd)

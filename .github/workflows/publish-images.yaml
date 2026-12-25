@@ -109,7 +109,7 @@ jobs:
           distribution: jdkfile
           java-version: '21'
           jdkFile: ${{ runner.temp }}/coherence-jdk21/jdk-21_linux-x64_bin.tar.gz
-      - uses: oracle-actions/setup-java@v1
+      - uses: oracle-actions/setup-java@ec7274acdd237c7fe61395ed2edda22d756b5afe # v1
         if: steps.check.outputs.build == 'true' && matrix.image.java == 25
         with:
           website: oracle.com

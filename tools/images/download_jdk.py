@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Oracle and/or its affiliates.
+#
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
+
 """Download Oracle JDK archives for the tagged Coherence image recipes."""
 import os
 import re
@@ -10,25 +12,29 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+def request_header(target, token):
+    # Only JMS receives a token. Recheck the host after every redirect.
+    if target.scheme != "https" or target.username is not None or not target.hostname:
+        raise SystemExit("JMS returned an invalid HTTPS download URL")
+    jms = target.netloc == "java.oraclecloud.com" or re.fullmatch(
+        r"javamanagementservice-download\.[a-z0-9-]+\.oci\.oraclecloud\.com", target.netloc
+    )
+    if not jms or not token:
+        return None
+    if "\r" in token or "\n" in token:
+        raise SystemExit("JMS download token contains a line break")
+    return f"token:{token}\n"
+
+
 def fetch(url, partial, token):
     for _ in range(10):
         target = urlsplit(url)
-        if target.scheme != "https" or target.username is not None or not target.hostname:
-            raise SystemExit("JMS returned an invalid HTTPS download URL")
-        # JMS can redirect before authorizing an archive. Object Storage and other
-        # download hosts receive only the URL issued by JMS.
-        jms = target.netloc == "java.oraclecloud.com" or re.fullmatch(
-            r"javamanagementservice-download\.[a-z0-9-]+\.oci\.oraclecloud\.com", target.netloc
-        )
+        header = request_header(target, token)
         args = ["curl", "--disable", "--silent", "--proto", "=https", "--connect-timeout", "30",
                 "--max-time", "900", "--output", str(partial),
                 "--write-out", "%{http_code}\\n%{redirect_url}"]
-        header = None
-        if jms and token:
-            if "\r" in token or "\n" in token:
-                raise SystemExit("JMS download token contains a line break")
+        if header:
             args.extend(["--header", "@-"])
-            header = f"token:{token}\n"
         result = subprocess.run([*args, "--url", url], input=header, capture_output=True, text=True)
         if result.returncode:
             raise SystemExit(f"curl failed for {target.hostname} with exit code {result.returncode}")
@@ -61,7 +67,15 @@ def download(directory, version, arch, token):
 
 
 def stage(version):
-    directory = Path(os.environ["RUNNER_TEMP"]) / f"coherence-jdk{version}"
+    if version == "21":
+        folder = "coherence-jdk21"
+    elif version == "25":
+        folder = "coherence-jdk25"
+    else:
+        raise SystemExit(f"Unsupported image JDK version: {version}")
+    directory = Path(os.environ["RUNNER_TEMP"]) / folder
+    if directory.is_symlink():
+        raise SystemExit(f"Expected a staging directory for JDK {version}")
     directory.mkdir(mode=0o700, exist_ok=True)
     token = os.environ.get(f"JDK_{version}_DOWNLOAD_TOKEN")
     for arch in ("x64", "aarch64"):
@@ -70,6 +84,4 @@ def stage(version):
 
 if __name__ == "__main__":
     for version in sys.argv[1:]:
-        if version not in ("21", "25"):
-            raise SystemExit(f"Unsupported image JDK version: {version}")
         stage(version)
