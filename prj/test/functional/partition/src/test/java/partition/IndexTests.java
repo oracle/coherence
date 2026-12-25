@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 package partition;
 
+
+import com.oracle.bedrock.testsupport.deferred.Eventually;
 
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.coherence.component.util.safeService.safeCacheService.SafeDistributedCacheService;
@@ -35,6 +37,8 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.tangosol.util.filter.AlwaysFilter;
+
+import static org.hamcrest.CoreMatchers.is;
 
 /**
  * @author coh 2010.09.15
@@ -87,7 +91,7 @@ public class IndexTests
 
         Assert.assertEquals(500, cache.keySet(AlwaysFilter.INSTANCE).size());
 
-        Map<ValueExtractor, SimpleMapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, SimpleMapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         SimpleMapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -128,7 +132,7 @@ public class IndexTests
 
         cache.addIndex(extractor, false, null);
 
-        Map<ValueExtractor, SimpleMapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, SimpleMapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         SimpleMapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -153,7 +157,7 @@ public class IndexTests
         ReflectionExtractor extractor = new ReflectionExtractor("intValue");
         cache.addIndex(extractor, true, null);
 
-        Map<ValueExtractor, SimpleMapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, SimpleMapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         SimpleMapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -250,7 +254,7 @@ public class IndexTests
         ValueExtractor extractor = new ReflectionExtractor("toString");
         cache.addIndex(extractor, true, null);
 
-        Map<ValueExtractor, SimpleMapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, SimpleMapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         SimpleMapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -316,7 +320,7 @@ public class IndexTests
         ValueExtractor extractor = new ReflectionExtractor("getValue");
         cache.addIndex(extractor, true, null);
 
-        Map<ValueExtractor, SimpleMapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, SimpleMapIndex> indexMap = awaitIndexMap(cache, extractor);
         SimpleMapIndex index = getIndex(extractor, indexMap);
 
         checkSize(index, 0);
@@ -400,17 +404,17 @@ public class IndexTests
         }
 
     /**
-     * @param cache
-     * @return
+     * Wait for asynchronous index publication before inspecting contents or memory usage.
      */
-    private Map<ValueExtractor, SimpleMapIndex> getIndexMap(
-            final NamedCache cache)
+    private Map<ValueExtractor, SimpleMapIndex> awaitIndexMap(NamedCache cache, ValueExtractor extractor)
         {
         SafeDistributedCacheService service = (SafeDistributedCacheService) cache
                 .getCacheService().getCluster()
                 .getService(cache.getCacheService().getInfo().getServiceName());
         PartitionedCache distCache = (PartitionedCache) service.getService();
-        return distCache.getStorage(cache.getCacheName()).getIndexMap();
+        Map<ValueExtractor, SimpleMapIndex> indexes = distCache.getStorage(cache.getCacheName()).getIndexMap();
+        Eventually.assertDeferred(() -> indexes.containsKey(extractor), is(true));
+        return indexes;
         }
 
     private static final SimpleMemoryCalculator s_calculator = new SimpleMemoryCalculator();

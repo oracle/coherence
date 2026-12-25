@@ -780,7 +780,7 @@ public class IndexIntegrityTests
                                         }
                                     };
                                 mapIndex.put(this, index);
-                                return null;
+                                return index;
                                 }
 
                             public MapIndex destroyIndex(Map mapIndex)
