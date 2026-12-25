@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 
 package grpc.client;
+
+import com.oracle.bedrock.testsupport.deferred.Eventually;
 
 import com.tangosol.io.Serializer;
 
@@ -70,7 +72,7 @@ abstract class BaseNamedCacheClientIT
         NamedCache<String, String> grpcClient = createClient(cacheName, sSerializerName, serializer);
         grpcClient.addIndex(extractor, false, null);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(false));
         }
 
@@ -86,7 +88,7 @@ abstract class BaseNamedCacheClientIT
         NamedCache<String, String> grpcClient = createClient(cacheName, sSerializerName, serializer);
         grpcClient.addIndex(extractor, true, null);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         }
 
@@ -104,7 +106,7 @@ abstract class BaseNamedCacheClientIT
         NamedCache<String, String> grpcClient = createClient(cacheName, sSerializerName, serializer);
         grpcClient.addIndex(extractor, true, comparator);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         assertThat(indexMap.get(extractor).getComparator(), is(comparator));
         }
@@ -123,6 +125,7 @@ abstract class BaseNamedCacheClientIT
 
         // Add the index using the normal cache
         cache.addIndex(extractor, false, null);
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
 
         NamedCache<String, String> grpcClient = createClient(cacheName, sSerializerName, serializer);
         grpcClient.removeIndex(extractor);
