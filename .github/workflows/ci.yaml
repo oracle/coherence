@@ -49,3 +49,17 @@ jobs:
     needs:
       - build
       - examples
+
+  publish-snapshot-image:
+    if: github.repository == 'oracle/coherence' && github.ref == 'refs/heads/main'
+    needs: deploy
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-images.yaml
+    with:
+      snapshot: true
+    secrets:
+      COHERENCE_CE_OCIR_USERNAME: ${{ secrets.COHERENCE_CE_OCIR_USERNAME }}
+      COHERENCE_CE_OCIR_AUTH_TOKEN: ${{ secrets.COHERENCE_CE_OCIR_AUTH_TOKEN }}
+      JDK_BASE_DOWNLOAD_TOKEN: ${{ secrets.JDK_BASE_DOWNLOAD_TOKEN }}
+      JDK_21_DOWNLOAD_TOKEN: ${{ secrets.JDK_21_DOWNLOAD_TOKEN }}
