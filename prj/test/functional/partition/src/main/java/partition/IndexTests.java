@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -14,13 +14,17 @@ import com.tangosol.io.ExternalizableLite;
 import com.tangosol.net.DistributedCacheService;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.cache.SimpleMemoryCalculator;
+import com.tangosol.net.partition.PartitionSet;
 
 import com.tangosol.util.Base;
 import com.tangosol.util.Binary;
+import com.tangosol.util.Filter;
 import com.tangosol.util.MapIndex;
 import com.tangosol.util.ValueExtractor;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.ReflectionExtractor;
+import com.tangosol.util.filter.LessFilter;
+import com.tangosol.util.filter.PartitionedFilter;
 
 import com.oracle.coherence.testing.AbstractFunctionalTest;
 
@@ -32,6 +36,10 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import junit.framework.Assert;
 
@@ -101,6 +109,107 @@ public class IndexTests
         cache.removeIndex(extractor);
         Assert.assertTrue(indexMap.isEmpty());
         }
+
+    /**
+     * The query has already pinned the partition, so the pending-build
+     * barrier cannot protect it from a subsequently registered index.
+     */
+    @Test
+    public void testPinnedQueryDuringIndexBuild() throws Exception
+        {
+        NamedCache<Integer, Integer> cache = getNamedCache("index-pinned");
+        cache.clear();
+        cache.put(1, 11);
+        DistributedCacheService service = (DistributedCacheService) cache.getCacheService();
+        int part = service.getKeyPartitioningStrategy().getKeyPartition(1);
+        var parts = new PartitionSet(service.getPartitionCount(), part);
+        var filter = new PartitionedFilter<>(new PinnedFilter(), parts);
+        var executor = Executors.newFixedThreadPool(2);
+        BuildGate gate = s_gate = new BuildGate();
+        try
+            {
+            var query = executor.submit(() -> Set.copyOf(cache.keySet(filter)));
+            gate.await(gate.pinned);
+            var add = executor.submit(() -> cache.addIndex(new PausedExtractor(), false, null));
+            gate.await(gate.inserting);
+            gate.resume.countDown();
+            Assert.assertEquals(Set.of(1), query.get(30, TimeUnit.SECONDS));
+            gate.finish.countDown();
+            add.get(30, TimeUnit.SECONDS);
+            Assert.assertEquals(Set.of(1), cache.keySet(new LessFilter<>(new PausedExtractor(), 20)));
+            Assert.assertNotNull(getPartitionedIndexMap(cache, part).get(new PausedExtractor()));
+            }
+        finally
+            {
+            gate.resume.countDown();
+            gate.finish.countDown();
+            executor.shutdown();
+            executor.awaitTermination(30, TimeUnit.SECONDS);
+            cache.removeIndex(new PausedExtractor());
+            s_gate = null;
+            }
+        }
+
+    public static class PinnedFilter extends LessFilter<Integer, Integer>
+        {
+        public PinnedFilter()
+            {
+            super(new PausedExtractor(), 20);
+            }
+
+        @Override
+        public Filter applyIndex(Map indexes, Set keys)
+            {
+            BuildGate gate = s_gate;
+            gate.pinned.countDown();
+            gate.await(gate.resume);
+            return super.applyIndex(indexes, keys);
+            }
+        }
+
+    public static class PausedExtractor extends ReflectionExtractor<Integer, Integer>
+        {
+        public PausedExtractor()
+            {
+            super("intValue");
+            }
+
+        @Override
+        public Integer extract(Integer value)
+            {
+            BuildGate gate = s_gate;
+            if (gate != null && gate.first.compareAndSet(true, false))
+                {
+                gate.inserting.countDown();
+                gate.await(gate.finish);
+                }
+            return value;
+            }
+        }
+
+    private static class BuildGate
+        {
+        void await(CountDownLatch latch)
+            {
+            try
+                {
+                Assert.assertTrue("timed out waiting for index interleaving", latch.await(45, TimeUnit.SECONDS));
+                }
+            catch (InterruptedException e)
+                {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+                }
+            }
+
+        final AtomicBoolean first = new AtomicBoolean(true);
+        final CountDownLatch pinned = new CountDownLatch(1);
+        final CountDownLatch inserting = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+        final CountDownLatch finish = new CountDownLatch(1);
+        }
+
+    private static volatile BuildGate s_gate;
 
     /**
      * To test the difference between the actual index cost with the calculated index cost.
