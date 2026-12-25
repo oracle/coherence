@@ -213,7 +213,7 @@ public class NamedCacheServiceImplIT
                 .assertNoErrors()
                 .assertValueCount(1);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(false));
         }
 
@@ -238,7 +238,7 @@ public class NamedCacheServiceImplIT
                 .assertNoErrors()
                 .assertValueCount(1);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         }
 
@@ -267,7 +267,7 @@ public class NamedCacheServiceImplIT
                 .assertNoErrors()
                 .assertValueCount(1);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         assertThat(indexMap.get(extractor).getComparator(), is(comparator));
         }
@@ -2845,6 +2845,7 @@ public class NamedCacheServiceImplIT
 
         // Add the index using the normal cache
         cache.addIndex(extractor, false, null);
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
 
         NamedCacheService         service  = createService();
         TestStreamObserver<Empty> observer = new TestStreamObserver<>();
