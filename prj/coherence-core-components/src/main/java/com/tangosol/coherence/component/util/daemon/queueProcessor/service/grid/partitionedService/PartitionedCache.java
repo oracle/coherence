@@ -8213,7 +8213,7 @@ public class PartitionedCache
                                 ValueExtractor      extractor  = (ValueExtractor) index.getKey();
                                 Comparator          comparator = (Comparator) index.getValue();
         
-                                storage.createMapIndex(storage.getPartitionIndexMap(iPart), extractor, comparator);
+                                storage.preparePartitionIndex(iPart, extractor, comparator);
                                 }
                                 if (!service.getDaemonPool().isStarted())
                                     {
@@ -45526,7 +45526,7 @@ public class PartitionedCache
                             ValueExtractor      extractor  = (ValueExtractor) index.getKey();
                             Comparator          comparator = (Comparator) index.getValue();
 
-                            storage.createMapIndex(storage.getPartitionIndexMap(iPartition), extractor, comparator);
+                            storage.preparePartitionIndex(iPartition, extractor, comparator);
                             }
                         if (!service.getDaemonPool().isStarted())
                             {
