@@ -230,11 +230,13 @@ public class JournalRecoveryCleanupTests
     private static void await(String description, BooleanSupplier condition) throws InterruptedException
         {
         long ldtEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!condition.getAsBoolean() && System.nanoTime() < ldtEnd)
+        // A live store listing can change between reads. Accept the successful
+        // observation without sampling it again outside the retry loop.
+        while (!condition.getAsBoolean())
             {
+            assertTrue(description, System.nanoTime() < ldtEnd);
             Thread.sleep(10);
             }
-        assertTrue(description, condition.getAsBoolean());
         }
 
     public static class RecoveryMember
