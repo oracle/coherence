@@ -14524,7 +14524,25 @@ public class PartitionedCache
         
             for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                 {
-                getPartitionControl(iPart).truncatePersistentExtent(lCacheId);
+                var control = getPartitionControl(iPart);
+                if (storage.isPersistentBackingMap() && control.getPersistentExtents().contains(lCacheId))
+                    {
+                    // a direct journal write can create the extent without consuming
+                    // the side-channel registration; never create a store on truncate
+                    PersistentStore store = control.getPersistentStore();
+                    if (store != null)
+                        {
+                        store = store.isOpen() ? store : control.ensureOpenPersistentStore();
+                        if (store.containsExtent(lCacheId))
+                            {
+                            store.truncateExtent(lCacheId);
+                            }
+                        }
+                    }
+                else
+                    {
+                    control.truncatePersistentExtent(lCacheId);
+                    }
                 }
             }
         }
