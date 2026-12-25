@@ -3810,6 +3810,10 @@ public class PartitionedCache
                 Storage storage = (Storage) iterStore.next();
                 if (storage.isValid())
                     {
+                    if (iBackupTo > 0)
+                        {
+                        getResourceCoordinator().discardPartitionEvents(storage, iPartition);
+                        }
                     storage.movePartition(iPartition, iBackupTo > 0);
                     }
                 }
@@ -4317,7 +4321,6 @@ public class PartitionedCache
             PersistentStore   store     = (storage.isPersistent() && isBackupPersistence())
                                             ? ctrl.getPersistentBackupStore()
                                             : null;
-            long              ldtJoined = store == null ? 0 : getServiceMemberSet().getServiceJoinTime(lease.getHolderId());
             Binary            binKey    = msgRequest.getKey();
             Map               mapLease  = storage.getBackupLeaseMap();
         
@@ -4329,15 +4332,18 @@ public class PartitionedCache
                     mapLease.put(binKey, lease);
                     if (store != null)
                         {
+                        long ldtJoined = getServiceMemberSet().getServiceJoinTime(lease.getHolderId());
                         com.tangosol.persistence.CachePersistenceHelper.registerLock(store, lExtentId, binKey, ldtJoined, lease.getHolderThreadId(), /*oToken*/ null);
                         }
                     }
                 }
             else
                 {
-                mapLease.remove(binKey);
-                if (store != null)
+                // unlock requests carry no lease; retire the registered backup lease
+                lease = (Lease) mapLease.remove(binKey);
+                if (store != null && lease != null)
                     {
+                    long ldtJoined = getServiceMemberSet().getServiceJoinTime(lease.getHolderId());
                     com.tangosol.persistence.CachePersistenceHelper.unregisterLock(store, lExtentId, binKey, ldtJoined, lease.getHolderThreadId(), /*oToken*/ null);
                     }
                 }
@@ -4765,6 +4771,7 @@ public class PartitionedCache
      */
     protected void onExit()
         {
+        m_listRecoveryIndexRequests = null;
         releaseAllCache();
         releaseAllStorage();
         
@@ -5110,6 +5117,63 @@ public class PartitionedCache
         }
     
     /**
+     * Queue index requests while owned partitions are recovering. Access to the
+     * queue and partition state is confined to the service thread. New requests
+     * join an existing queue so add/remove order is preserved across recovery.
+     */
+    protected boolean deferIndexRequestForRecovery(PartitionedCache.IndexRequest request)
+        {
+        if (m_listRecoveryIndexRequests != null || hasRecoveringIndexPartitions())
+            {
+            if (m_listRecoveryIndexRequests == null)
+                {
+                m_listRecoveryIndexRequests = new java.util.ArrayList<>();
+                }
+            m_listRecoveryIndexRequests.add(request);
+            return true;
+            }
+        return false;
+        }
+
+    /**
+     * Return whether local primary index metadata can still be remapped by a
+     * recovery job. Called only on the service thread.
+     */
+    protected boolean hasRecoveringIndexPartitions()
+        {
+        PartitionSet parts = calculatePartitionSet(getThisMember(), 0);
+        for (int nPart = parts.next(0); nPart >= 0; nPart = parts.next(nPart + 1))
+            {
+            com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.PartitionControl ctrl = getPartitionControl(nPart);
+            if (ctrl != null && ctrl.isRecovering())
+                {
+                return true;
+                }
+            }
+        return false;
+        }
+
+    /**
+     * Resume queued index requests after local recovery. The service interval
+     * invokes this even when no worker pool is configured.
+     */
+    protected void drainRecoveryIndexRequests()
+        {
+        if (m_listRecoveryIndexRequests != null && !hasRecoveringIndexPartitions())
+            {
+            java.util.List<PartitionedCache.IndexRequest> requests = m_listRecoveryIndexRequests;
+            m_listRecoveryIndexRequests = null;
+            for (PartitionedCache.IndexRequest request : requests)
+                {
+                onIndexRequest(request);
+                }
+            }
+        }
+
+    /** Index requests waiting for recovery; owned exclusively by the service thread. */
+    private java.util.List<PartitionedCache.IndexRequest> m_listRecoveryIndexRequests;
+
+    /**
      * Called on the service or a daemon pool thread.
      */
     public void onIndexRequest(PartitionedCache.IndexRequest msgRequest)
@@ -5125,6 +5189,11 @@ public class PartitionedCache
         
         Storage storage = validateRequestForStorage(msgRequest, msgResponse, false);
         if (storage == null)
+            {
+            return;
+            }
+
+        if (deferIndexRequestForRecovery(msgRequest))
             {
             return;
             }
@@ -5228,6 +5297,8 @@ public class PartitionedCache
     protected void onInterval()
         {
         super.onInterval();
+
+        drainRecoveryIndexRequests();
 
         getRequestCoordinator().onInterval();
 
@@ -10545,7 +10616,7 @@ public class PartitionedCache
         
                 if (storeEvents != null)
                     {
-                    com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(storeTo, laCacheNames);
+                    com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(storeEvents, laCacheNames);
                     }
                 }
             }
@@ -11060,6 +11131,10 @@ public class PartitionedCache
             Storage storage = (Storage) iterStore.next();
             if (storage.isValid())
                 {
+                if (iBackup == 0)
+                    {
+                    getResourceCoordinator().discardPartitionEvents(storage, iPartition);
+                    }
                 storage.releasePartition(iPartition, iBackup == 0);
                 }
             }
@@ -32443,14 +32518,18 @@ public class PartitionedCache
 
             if (setExtents.contains(lExtentId) && !isRecovering())
                 {
-                PersistentStore storeEvents    = getPersistentEventsStore();
+                PersistentStore storeEvents    = null;
                 boolean         fCreatedExtent = false;
                 synchronized (this)
                     {
                     if (fCreatedExtent = setExtents.contains(lExtentId))
                         {
+                        // opening the data store can create the event-history store
+                        PersistentStore storePrimary = ensurePersistentStore();
+                        storeEvents = getPersistentEventsStore();
+
                         LongArray         laCaches = null;
-                        PersistentStore[] aStore   = new PersistentStore[] {ensurePersistentStore(), storeEvents};
+                        PersistentStore[] aStore   = new PersistentStore[] {storePrimary, storeEvents};
             
                         for (int i = 0, c = aStore.length; i < c; ++i)
                             {
@@ -39682,10 +39761,11 @@ public class PartitionedCache
                    }
                else if (!service.isPrimaryOwner(status.getPartition()))
                    {
-                   // the only scenario in which this is possible is an OOB event that landed
-                   // on the fabric however was processed after the associated partition had
-                   // successfully transferred out to another member; do not process the event
-                   // and return control suggesting it is not OOB thus will not be published
+                   // ownership can change before a queued observation is processed;
+                   // return true to suppress publication from the former primary
+                   // A transfer can still roll back while the partition gate is closed.
+                   // Successful primary release retires these observations under the
+                   // fabric gate; do not discard them based on ownership alone.
                    return true;
                    }
                // else this is a troubling case; process the com.tangosol.util.MapEvent updating ancillary
@@ -39747,7 +39827,7 @@ public class PartitionedCache
                         {
                         PartitionedCache.InvocationContext ctxInvoke = service.getInvocationContext();
             
-                        fExpiryOnly = !status.hasEvent(event);
+                        fExpiryOnly = !evtHolder.isVersionSubmitted();
             
                         if (fExpiryOnly)
                             {
@@ -39860,7 +39940,7 @@ public class PartitionedCache
                     {
                     if (!fExpiryOnly)
                         {
-                        storage.getVersion().commit(status.getPartition());
+                        commitEventVersion(evtHolder, status, storage);
                         }
                     }
             
@@ -39978,6 +40058,95 @@ public class PartitionedCache
             return !fOOBEvent;
             }
         
+        /**
+         * Complete the local version submission associated with a real event.
+         * The holder's row lock (or the fabric gate) must be held by the caller.
+         * Expiry-only observations and retry markers have no submission.
+         */
+        protected void commitEventVersion(com.tangosol.internal.util.BMEventFabric.EventHolder holder,
+                Storage.EntryStatus status, Storage storage)
+            {
+            if (holder.isVersionSubmitted() && !holder.isVersionCommitted())
+                {
+                storage.getVersion().commit(status.getPartition());
+                holder.setVersionCommitted(true);
+                }
+            }
+
+        /**
+         * Discard one obsolete observation without preparing events, updating
+         * indexes, or publishing a backup. The caller holds its row lock or the
+         * fabric gate. Do not remove other work that may share the row or key.
+         */
+        protected void discardEvent(com.tangosol.internal.util.BMEventFabric.EventHolder holder,
+                Storage.EntryStatus status, Storage storage)
+            {
+            synchronized (status)
+                {
+                commitEventVersion(holder, status, storage);
+                getEventFabric().remove(holder);
+
+                com.tangosol.util.MapEvent event = holder.getEvent();
+                Object oRaw = status.getMapEventsRaw();
+                if (event != null && oRaw == event)
+                    {
+                    status.setMapEventsRaw(null);
+                    }
+                else if (event != null && oRaw instanceof LongArray)
+                    {
+                    LongArray laRaw = (LongArray) oRaw;
+                    if (laRaw.get(event.getVersion()) == event)
+                        {
+                        laRaw.remove(event.getVersion());
+                        }
+                    }
+
+                if (!status.isManaged() && status.getEventQueue().isEmpty())
+                    {
+                    status.setActive(false);
+                    storage.getEntryStatusMap().remove(status.getKey(), status);
+                    }
+                }
+            }
+
+        /**
+         * Retire unpublished observations before releasing primary storage.
+         * Called on the service thread while the partition gate is exclusively
+         * held, after successful transfer. No new primary callbacks can enter
+         * this partition until cleanup has completed. Acquiring the fabric gate
+         * excludes drains on every row, including workers serving other keys.
+         */
+        protected void discardPartitionEvents(Storage storage, int nPartition)
+            {
+            BMEventFabric fabric = getEventFabric();
+            fabric.lockAll(-1L);
+            try
+                {
+                for (Object oStatus : storage.getEntryStatusMap().values())
+                    {
+                    Storage.EntryStatus status = (Storage.EntryStatus) oStatus;
+                    if (status.getPartition() == nPartition)
+                        {
+                        synchronized (status)
+                            {
+                            if (status.isActive() && !status.isManaged())
+                                {
+                                com.tangosol.internal.util.BMEventFabric.EventHolder holder;
+                                while ((holder = status.getEventQueue().getFirstEvent()) != null)
+                                    {
+                                    discardEvent(holder, status, storage);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            finally
+                {
+                fabric.unlockAll();
+                }
+            }
+
         /**
          * Disassociate the specified key from the specified $EntryStatus,
         * marking it "inactive".
