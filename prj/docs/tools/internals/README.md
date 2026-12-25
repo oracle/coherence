@@ -29,8 +29,10 @@ diagrams, install Pandoc and Chrome or Chromium. Set `CHROME` to
 on your `PATH`, or to the full path of that launcher. On macOS you can
 also use the executable inside the standard Google Chrome or Chromium
 app in `/Applications`. Set `MERMAID` to a local copy of `mermaid.min.js`.
-Use an HTML file in the working directory or a temporary directory
-for the preview. Both commands reject symbolic links to the HTML file.
+Save the preview under the working directory or in a directory created
+by `mktemp -d`. On POSIX systems, the directory must belong to you and
+must not be world-writable. Both commands reject symbolic links to the
+HTML file.
 The [workflow](../../../../.github/workflows/internals.yaml) pins the
 Mermaid version and checksum.
 

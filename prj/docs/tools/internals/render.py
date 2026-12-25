@@ -86,12 +86,18 @@ def browser_executable(value):
 def preview_path(value):
     """Confine local HTML previews to the working directory or temporary storage."""
     path = Path(value)
-    roots = [Path.cwd(), Path(tempfile.gettempdir()), Path("/tmp")]
+    roots = [Path.cwd(), Path(tempfile.gettempdir())]
     if os.environ.get("RUNNER_TEMP"):
         roots.append(Path(os.environ["RUNNER_TEMP"]))
     parent = path.parent.resolve()
     if not any(parent.is_relative_to(root.resolve()) for root in roots):
         raise argparse.ArgumentTypeError("use the working directory or a temporary directory")
+    if not parent.is_dir():
+        raise argparse.ArgumentTypeError("create the preview directory first")
+    if os.name == "posix":
+        info = parent.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o002:
+            raise argparse.ArgumentTypeError("use a directory you own that is not world-writable")
     if path.suffix.lower() not in (".html", ".htm") or path.is_symlink() or (path.exists() and not path.is_file()):
         raise argparse.ArgumentTypeError("expected a regular HTML file")
     return parent / path.name

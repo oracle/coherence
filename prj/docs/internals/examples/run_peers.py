@@ -8,6 +8,7 @@
 
 import argparse
 import errno
+from enum import Enum
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,12 @@ import subprocess
 import tempfile
 import time
 import uuid
+
+
+class Seek(str, Enum):
+    BEFORE = "before"
+    AT = "at"
+    AFTER = "after"
 
 
 def jar_file(value):
@@ -27,7 +34,12 @@ def jar_file(value):
 
 
 def java21(value):
-    path = Path(value).resolve()
+    home = os.environ.get("JAVA21_HOME")
+    if not home:
+        raise argparse.ArgumentTypeError("export JAVA21_HOME for the older clients")
+    path = (Path(home) / "bin/java").resolve()
+    if Path(value).resolve() != path:
+        raise argparse.ArgumentTypeError("expected the launcher from JAVA21_HOME")
     release = path.parent.parent / "release"
     if (path.parts[-2:] != ("bin", "java") or not path.is_file() or not os.access(path, os.X_OK)
             or not release.is_file() or not re.search(r'^JAVA_VERSION="21[."]', release.read_text(), re.M)):
@@ -62,16 +74,24 @@ class Peers:
                         "-Dcoherence.localhost=127.0.0.1", "-Dcoherence.wka=127.0.0.1",
                         "-Dcoherence.management=none", "-Dcoherence.log.level=2"]
 
-    def command(self, main):
-        return ["java", "-cp", os.pathsep.join([self.jar, str(self.out)]), *self.options, main]
+    def environment(self, jar, *resources):
+        # keep the class path separate from the launcher options
+        classpath = os.pathsep.join([jar, str(self.out), *resources])
+        return {**os.environ, "CLASSPATH": classpath}
 
     def log(self, name):
         return (self.out / name).read_text(errors="replace")
 
-    def start(self, name, command):
+    def start(self, name, main, *arguments, java="java", jar=None, config=None):
+        options = self.options.copy()
+        resources = []
+        if config:
+            options.append(f"-Dcoherence.cacheconfig={config}-cache-config-simple.xml")
+            resources.append("test/functional/extend/src/main/resources")
         with (self.out / name).open("w") as stream:
             self.processes[name] = subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT)
+                [java, *options, main, *arguments], env=self.environment(jar or self.jar, *resources),
+                stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT)
 
     def wait(self, name, pattern, timeout=25):
         until = time.monotonic() + timeout
@@ -94,7 +114,7 @@ class Peers:
 
     def compile_peer(self, main, *flags):
         source = Path(__file__).with_name(main + ".java")
-        subprocess.run(["javac", *flags, "-cp", self.jar, "-d", self.out, source], check=True)
+        subprocess.run(["javac", *flags, "-d", self.out, source], env=self.environment(self.jar), check=True)
 
     def close(self):
         for name, peer in reversed(list(self.processes.items())):
@@ -112,7 +132,7 @@ def run_senior(peers):
     peers.options += ["-Dcoherence.profile=thin", "-Dcoherence.distributed.localstorage=true",
                       "-Dcoherence.distributed.partitions=17"]
     for number, name in enumerate("ABC", 1):
-        peers.start(name, peers.command("AdmissionTrace") + [name])
+        peers.start(name, "AdmissionTrace", name)
         peers.wait(name, f"^CLUSTER {number}$")
         if name != "C":
             peers.wait(name, "^UP " + name + " .* cluster=1 service=1$")
@@ -130,10 +150,11 @@ def run_senior(peers):
         raise RuntimeError("C failed")
 
 
-def disconnect_owner(peers, command, timing):
-    peers.start("owner", command + ["owner-" + timing])
+def disconnect_owner(peers, main, timing):
+    mode = {"before": "owner-before", "after": "owner-after"}[timing]
+    peers.start("owner", main, mode)
     peers.wait("owner", "^HELD$")
-    peers.start("survivor", command + ["survivor"])
+    peers.start("survivor", main, "survivor")
     peers.wait("survivor", "^WAITING$")
     peers.signal("owner")
     peers.wait("owner", "^EXPECT last=")
@@ -151,34 +172,30 @@ def disconnect_owner(peers, command, timing):
 
 
 def run_topic(peers, args):
-    peers.compile_peer("TopicReassignmentTrace")
-    command = peers.command("TopicReassignmentTrace")
-    peers.start("proxy", command + ["proxy"])
+    main = "TopicReassignmentTrace"
+    peers.compile_peer(main)
+    peers.start("proxy", main, "proxy")
     peers.wait("proxy", "^PROXYREADY$")
     if args.disconnect:
-        disconnect_owner(peers, command, args.disconnect)
+        disconnect_owner(peers, main, args.disconnect)
         return
-    peers.start("client", command + [args.seek or "client"])
+    peers.start("client", main, args.seek.value if args.seek else "client")
     if peers.processes["client"].wait(timeout=120):
         raise RuntimeError("Topic client failed")
 
 
 def run_versions(peers, args):
-    peers.compile_peer("ClientVersionTrace", "--release", "21")
-    resources = "test/functional/extend/src/main/resources"
+    older_java = java21(args.java21)
+    main = "ClientVersionTrace"
+    peers.compile_peer(main, "--release", "21")
     peers.options.append(f"-Dtest.multicast.port={peers.port}")
-
-    def command(java, jar, config):
-        return [java, "-cp", os.pathsep.join([jar, str(peers.out), resources]), *peers.options,
-                f"-Dcoherence.cacheconfig={config}-cache-config-simple.xml", "ClientVersionTrace"]
-
-    peers.start("proxy", command("java", args.jar, "server") + ["proxy"])
+    peers.start("proxy", main, "proxy", config="server")
     peers.wait("proxy", "^PROXYREADY$")
     previous = "absent"
-    for label, jar, java, version in (("22.06.8", args.older, args.java21, "11"),
-                                      ("24.09", args.newer, args.java21, "11"),
-                                      ("27.1", args.jar, "java", "13")):
-        peers.start(label, command(java, jar, "client") + [label, previous, version])
+    for label, jar, java, version in (("22.06.8", args.older, older_java, "11"),
+                                      ("24.09", args.newer, older_java, "11"),
+                                      ("27.1", peers.jar, "java", "13")):
+        peers.start(label, main, label, previous, version, java=java, jar=jar, config="client")
         if peers.processes[label].wait(timeout=30):
             raise RuntimeError(f"Client {label} failed")
         previous = label
@@ -205,11 +222,14 @@ if __name__ == "__main__":
     topic.add_argument("jar", type=jar_file)
     probe = topic.add_mutually_exclusive_group()
     probe.add_argument("--disconnect", choices=("before", "after"), help="kill the owner before or after commit")
-    probe.add_argument("--seek", choices=("before", "at", "after"), help="compare position and timestamp seeks after replay")
+    probe.add_argument("--seek", type=Seek, metavar="{before,at,after}", help="compare position and timestamp seeks after replay")
     versions = modes.add_parser("versions")
     versions.add_argument("jar", type=jar_file)
-    versions.add_argument("java21", type=java21)
+    versions.add_argument("java21")
     versions.add_argument("older", type=jar_file)
     versions.add_argument("newer", type=jar_file)
     with tempfile.TemporaryDirectory() as folder:
-        run(parser.parse_args(), Path(folder))
+        try:
+            run(parser.parse_args(), Path(folder))
+        except argparse.ArgumentTypeError as error:
+            parser.error(str(error))

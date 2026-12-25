@@ -48,13 +48,15 @@ This check does not count endpoint registrations or pending joins on B.
 
 ## Compare negotiated cache versions
 
-Set `JAVA21_HOME` for the older clients. Supply local CE artifacts for
+Export `JAVA21_HOME` for the older clients. The launcher checks that the
+Java executable matches this installation. Supply local CE artifacts for
 22.06.8 and 24.09. The example uses the
 [server](../../../test/functional/extend/src/main/resources/server-cache-config-simple.xml)
 and [client](../../../test/functional/extend/src/main/resources/client-cache-config-simple.xml)
 configurations in this checkout.
 
 ```sh
+export JAVA21_HOME
 repo="$HOME/.m2/repository/com/oracle/coherence/ce/coherence"
 python3 docs/internals/examples/run_peers.py versions "$jar" \
     "$JAVA21_HOME/bin/java" "$repo/22.06.8/coherence-22.06.8.jar" \

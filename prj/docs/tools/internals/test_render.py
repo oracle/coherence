@@ -6,6 +6,7 @@
 """Keep local source links out of revision-specific builds."""
 
 from argparse import ArgumentTypeError
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -49,6 +50,16 @@ class RenderTests(unittest.TestCase):
                 with self.assertRaises(ArgumentTypeError):
                     preview_path("/outside/guide.html")
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX directory permissions")
+    def test_reject_shared_output_directory(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            page = folder / "guide.html"
+            shared = os.stat_result((0o40777, 0, 0, 1, os.getuid(), 0, 0, 0, 0, 0))
+            with patch("render.Path.stat", return_value=shared):
+                with self.assertRaisesRegex(ArgumentTypeError, "world-writable"):
+                    preview_path(page)
+
     def test_source_urls(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -57,10 +68,10 @@ class RenderTests(unittest.TestCase):
             page = folder / "A #1.java"
             page.touch()
             local = source_links(root, None, None)
-            self.assertEqual(page.as_uri(), local(page))
+            self.assertEqual(local(page), page.as_uri())
             link = source_links(root, self.repo, self.sha)
-            self.assertEqual(f"{self.repo}/blob/{self.sha}/prj/A%20%231.java", link(page))
-            self.assertEqual(f"{self.repo}/tree/{self.sha}/prj", link(folder))
+            self.assertEqual(link(page), f"{self.repo}/blob/{self.sha}/prj/A%20%231.java")
+            self.assertEqual(link(folder), f"{self.repo}/tree/{self.sha}/prj")
             with self.assertRaises(ValueError):
                 link(root.parent)
 
