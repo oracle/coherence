@@ -977,7 +977,7 @@ public class Storage
 
             // update partition index
             int      nPart = getService().getKeyPartition(entryTemp.getBinaryKey());
-            MapIndex index = (MapIndex) getPartitionIndexMap(nPart).get(extractor);
+            MapIndex index = (MapIndex) indexesForUpdate(nPart).get(extractor);
 
             if (index != null)
                 {
@@ -1014,10 +1014,10 @@ public class Storage
             checkAccess(context, BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INDEX_ADD);
 
             // create index for each partition
-            MapIndex index = null;
+            ValueExtractor registration = extractor;
             for (int iPart = partsMask.next(0); iPart >= 0; iPart = partsMask.next(iPart + 1))
                 {
-                createMapIndex(getPartitionIndexMap(iPart), extractor, comparator);
+                preparePartitionIndex(iPart, extractor, comparator);
                 }
 
             getIndexExtractorMap().put(extractor, comparator);
@@ -1046,7 +1046,7 @@ public class Storage
                 for (int iPart = partsMask.next(0); iPart >= 0; iPart = partsMask.next(iPart + 1))
                     {
                     service.scheduleInitialIndexUpdate(iPart, com.tangosol.util.MapEvent.ENTRY_INSERTED, this, extractor,
-                                                       (MapIndex) getPartitionIndexMap(iPart).get(extractor));
+                                                       (MapIndex) indexesForUpdate(iPart).get(extractor));
                     }
                 }
             else
@@ -1055,11 +1055,20 @@ public class Storage
                 try
                     {
                     addIndex(extractor);
+                    for (int part : partsMask)
+                        {
+                        PartitionIndexes indexes = (PartitionIndexes) getPartitionIndexMap(part);
+                        MapIndex index = indexes.forUpdate().get(extractor);
+                        if (index != null)
+                            {
+                            indexes.publish(Collections.singletonMap(extractor, index));
+                            }
+                        }
                     }
                 catch (Throwable e)
                     {
                     _trace("Exception occurred during index creation: " + getStackTrace(e), 1);
-                    removeIndex(context, partsMask, extractor, comparator);
+                    removeIndex(context, partsMask, registration, comparator);
                     rethrow(e);
                     }
                 }
@@ -2219,6 +2228,20 @@ public class Storage
      * not ready
      */
     public java.util.List createPartitionIndex(int nPartition, java.util.Map mapIndex)
+        {
+        PartitionIndexes indexes = (PartitionIndexes) getPartitionIndexMap(nPartition);
+        // Freeze the exact instances this pass can complete. A deferred
+        // request or an all-index rebuild may overlap another registration.
+        Map build = new HashMap(mapIndex == null ? indexes.forUpdate() : mapIndex);
+        List failed = populatePartitionIndex(nPartition, build);
+        if (failed == null)
+            {
+            indexes.publish(build);
+            }
+        return failed;
+        }
+
+    private List populatePartitionIndex(int nPartition, Map mapIndex)
         {
         // import com.tangosol.net.GuardSupport;
         // import com.tangosol.net.internal.StorageVersion;
@@ -4038,7 +4061,7 @@ public class Storage
 
         if (mapPartIndex == null)
             {
-            mapPartIndex = new ConcurrentHashMap();
+            mapPartIndex = new PartitionIndexes();
             java.util.Map mapPrev = (java.util.Map) mapIndex.putIfAbsent(Integer.valueOf(nPartition), mapPartIndex);
             if (mapPrev != null)
                 {
@@ -4047,6 +4070,90 @@ public class Storage
             }
 
         return mapPartIndex;
+        }
+
+    /** Register for maintenance only until the corresponding build succeeds. */
+    public void preparePartitionIndex(int part, ValueExtractor extractor, Comparator comparator)
+        {
+        PartitionIndexes indexes = (PartitionIndexes) getPartitionIndexMap(part);
+        synchronized (indexes)
+            {
+            createMapIndex(indexes.begin(), extractor, comparator);
+            }
+        }
+
+    private Map indexesForUpdate(int part)
+        {
+        return ((PartitionIndexes) getPartitionIndexMap(part)).forUpdate();
+        }
+
+    /**
+     * A query can pin before addIndex registers a pending build. Keep the
+     * ordinary map queryable throughout; while building, a separate map
+     * contains both ready and building indexes for event maintenance.
+     * The maps share the index objects; no index data is copied. Registration,
+     * completion and removal serialize only the short lifecycle transitions.
+     */
+    static class PartitionIndexes extends ConcurrentHashMap<ValueExtractor, MapIndex>
+        {
+        Map<ValueExtractor, MapIndex> forUpdate()
+            {
+            Map<ValueExtractor, MapIndex> all = m_all;
+            return all == null ? this : all;
+            }
+
+        Map<ValueExtractor, MapIndex> begin()
+            {
+            if (m_all == null)
+                {
+                m_all = new ConcurrentHashMap<>(this);
+                }
+            return m_all;
+            }
+
+        synchronized void publish(Map<ValueExtractor, MapIndex> built)
+            {
+            if (m_all != null)
+                {
+                built.forEach((extractor, index) ->
+                    {
+                    // A cancelled build cannot publish into a replacement.
+                    if (index != null && m_all.get(extractor) == index)
+                        {
+                        put(extractor, index);
+                        }
+                    });
+                compact();
+                }
+            }
+
+        synchronized void unregister(ValueExtractor extractor)
+            {
+            Map indexes = forUpdate();
+            if (extractor instanceof IndexAwareExtractor)
+                {
+                ((IndexAwareExtractor) extractor).destroyIndex(indexes);
+                }
+            else
+                {
+                indexes.remove(extractor);
+                }
+            if (m_all != null)
+                {
+                keySet().removeIf(key -> get(key) != indexes.get(key));
+                compact();
+                }
+            }
+
+        private void compact()
+            {
+            if (m_all.size() == size() && m_all.entrySet().stream().allMatch(e -> get(e.getKey()) == e.getValue()))
+                {
+                m_all = null;
+                }
+            }
+
+        private transient volatile Map<ValueExtractor, MapIndex> m_all;
         }
 
     public java.util.Set getPartitionKeys(int nPartition)
@@ -9013,10 +9120,7 @@ public class Storage
             // remove from each partition index
             for (int iPart = partsMask.next(0); iPart >= 0; iPart = partsMask.next(iPart + 1))
                 {
-                Map      mapIndex = getPartitionIndexMap(iPart);
-                MapIndex index    = extractor instanceof IndexAwareExtractor ?
-                                    ((IndexAwareExtractor) extractor).destroyIndex(mapIndex) :
-                                    (MapIndex) mapIndex.remove(extractor);
+                ((PartitionIndexes) getPartitionIndexMap(iPart)).unregister(extractor);
                 }
 
             getIndexExtractorMap().remove(extractor);
@@ -10600,9 +10704,10 @@ public class Storage
         // import java.util.List;
 
         int nPart = getService().getKeyPartition(binEntry.getBinaryKey());
+        Map current = indexesForUpdate(nPart);
         if (mapIndex == null)
             {
-            mapIndex = getPartitionIndexMap(nPart);
+            mapIndex = current;
             }
 
         List listFailed = null;
@@ -10612,7 +10717,12 @@ public class Storage
             for (Iterator iter = Base.randomize(mapIndex.keySet()).iterator(); iter.hasNext();)
                 {
                 ValueExtractor extractor = (ValueExtractor) iter.next();
-                MapIndex       index     = (MapIndex) getPartitionIndexMap(nPart).get(extractor);
+                MapIndex       index     = (MapIndex) mapIndex.get(extractor);
+                if (mapIndex != current && current.get(extractor) != index)
+                    {
+                    // Never apply an obsolete build batch to a replacement.
+                    continue;
+                    }
 
                 binEntry.setForceExtract(true);
                 try
