@@ -209,6 +209,71 @@ public class PartitionedServiceRecoveryTest
         verify(m_control, never()).openStoreForRead(m_active, FAILED_STORE);
         }
 
+    @Test
+    public void shouldOpenMatchingEventHistoryWhenOpeningRecoveryDataStore()
+        {
+        verifyRecoveryEventStore(true);
+        }
+
+    @Test
+    public void shouldReportMissingEventHistoryWithoutFailingDataRecovery()
+        {
+        verifyRecoveryEventStore(false);
+        }
+
+    private void verifyRecoveryEventStore(boolean present)
+        {
+        var partition = mock(PartitionedService.PartitionControl.class);
+        PersistentStore<ReadBuffer> from = mock(PersistentStore.class);
+        PersistentStore<ReadBuffer> to = mock(PersistentStore.class);
+        PersistentStore<ReadBuffer> events = present ? mock(PersistentStore.class) : null;
+        when(from.getId()).thenReturn(FAILED_STORE);
+        when(from.isOpen()).thenReturn(true);
+        when(to.getId()).thenReturn(ALTERNATE_STORE);
+        when(partition.ensureOpenPersistentStore(from, false)).thenReturn(to);
+        when(m_service.getPartitionControl(PARTITION)).thenReturn(partition);
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_service.isPersistEvents()).thenReturn(true);
+        doReturn(events).when(m_control).openEventsStore(ALTERNATE_STORE, FAILED_STORE);
+        var failed = new PartitionSet(PARTITION_COUNT);
+        var failedEvents = new PartitionSet(PARTITION_COUNT);
+        var sources = java.util.Map.of(PARTITION, new Object[] {from, false});
+        doCallRealMethod().when(m_service).openStores(m_active, sources, failed, failedEvents, false);
+
+        try (var helper = mockStatic(com.tangosol.persistence.CachePersistenceHelper.class))
+            {
+            var result = m_service.openStores(m_active, sources, failed, failedEvents, false);
+            assertEquals(to, result.get(PARTITION));
+            assertTrue(failed.isEmpty());
+            assertEquals(!present, failedEvents.contains(PARTITION));
+            verify(partition).setPersistentEventsStore(events);
+            if (present)
+                {
+                helper.verify(() -> com.tangosol.persistence.CachePersistenceHelper.validateForActiveRecovery(events, m_service));
+                }
+            }
+        }
+
+    @Test
+    public void shouldOpenEventHistorySourceBeforeCopyingIt()
+        {
+        var control = mock(PartitionedService.PersistenceControl.class);
+        com.oracle.coherence.persistence.PersistenceManager manager = mock(com.oracle.coherence.persistence.PersistenceManager.class);
+        PersistentStore source = mock(PersistentStore.class);
+        PersistentStore target = mock(PersistentStore.class);
+        when(control.isPersistEvents()).thenReturn(true);
+        when(control.getEventsManager()).thenReturn(manager);
+        when(manager.contains(FAILED_STORE)).thenReturn(true);
+        when(control.openStoreForRead(manager, FAILED_STORE, true)).thenReturn(source);
+        when(manager.open(ALTERNATE_STORE, source)).thenReturn(target);
+        doCallRealMethod().when(control).openEventsStore(ALTERNATE_STORE, FAILED_STORE);
+
+        control.openEventsStore(ALTERNATE_STORE, FAILED_STORE);
+
+        verify(control).openStoreForRead(manager, FAILED_STORE, true);
+        verify(manager).open(ALTERNATE_STORE, source);
+        }
+
     private static void createStore(JournalPersistenceManager manager, String sGUID)
         {
         PersistentStore<ReadBuffer> store = manager.open(sGUID, null);
