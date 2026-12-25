@@ -6,7 +6,10 @@
  */
 package partition;
 
+import com.oracle.bedrock.testsupport.deferred.Eventually;
+
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
+import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache.Storage;
 import com.tangosol.coherence.component.util.safeService.safeCacheService.SafeDistributedCacheService;
 
 import com.tangosol.io.ExternalizableLite;
@@ -44,6 +47,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import junit.framework.Assert;
 
@@ -51,6 +55,8 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.tangosol.util.filter.AlwaysFilter;
+
+import static org.hamcrest.CoreMatchers.is;
 
 /**
  * @author coh 2010.09.15
@@ -104,7 +110,7 @@ public class IndexTests
 
         Assert.assertEquals(500, cache.keySet(AlwaysFilter.INSTANCE).size());
 
-        Map<ValueExtractor, MapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, MapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         MapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -248,7 +254,7 @@ public class IndexTests
         System.out.println("Creating index...");
         cache.addIndex(extractor, false, null);
 
-        Map<ValueExtractor, MapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, MapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         MapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -345,7 +351,7 @@ public class IndexTests
         ReflectionExtractor extractor = new ReflectionExtractor("intValue");
         cache.addIndex(extractor, true, null);
 
-        Map<ValueExtractor, MapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, MapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         MapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -442,7 +448,7 @@ public class IndexTests
         ValueExtractor extractor = new ReflectionExtractor("toString");
         cache.addIndex(extractor, true, null);
 
-        Map<ValueExtractor, MapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, MapIndex> indexMap = awaitIndexMap(cache, extractor);
         Assert.assertEquals(1, indexMap.size());
         MapIndex index = getIndex(extractor, indexMap);
         Assert.assertNotNull(index);
@@ -508,7 +514,7 @@ public class IndexTests
         ValueExtractor extractor = new ReflectionExtractor("getValue");
         cache.addIndex(extractor, true, null);
 
-        Map<ValueExtractor, MapIndex> indexMap = getIndexMap(cache);
+        Map<ValueExtractor, MapIndex> indexMap = awaitIndexMap(cache, extractor);
         MapIndex index = getIndex(extractor, indexMap);
 
         checkSize(index, 0);
@@ -592,17 +598,22 @@ public class IndexTests
         }
 
     /**
-     * @param cache
-     * @return
+     * Wait for asynchronous index publication before inspecting contents or memory usage.
      */
-    private Map<ValueExtractor, MapIndex> getIndexMap(
-            final NamedCache cache)
+    private Map<ValueExtractor, MapIndex> awaitIndexMap(NamedCache cache, ValueExtractor extractor)
         {
         SafeDistributedCacheService service = (SafeDistributedCacheService) cache
                 .getCacheService().getCluster()
                 .getService(cache.getCacheService().getInfo().getServiceName());
         PartitionedCache distCache = (PartitionedCache) service.getService();
-        return distCache.getStorage(cache.getCacheName()).getIndexMap();
+        Storage          storage   = distCache.getStorage(cache.getCacheName());
+        int              cParts    = distCache.getPartitionCount();
+
+        // The aggregate map can expose the extractor after just one partition is ready.
+        Eventually.assertDeferred(() -> IntStream.range(0, cParts)
+                .filter(part -> storage.getPartitionIndexMap(part).containsKey(extractor))
+                .count(), is((long) cParts));
+        return storage.getIndexMap();
         }
 
     private Map<ValueExtractor, MapIndex> getPartitionedIndexMap(
