@@ -174,7 +174,7 @@ public class NamedCacheProxyProtocolIT
 
         sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.Index, indexRequest);
         
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(false));
         }
 
@@ -206,7 +206,7 @@ public class NamedCacheProxyProtocolIT
 
         sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.Index, indexRequest);
         
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         }
 
@@ -239,7 +239,7 @@ public class NamedCacheProxyProtocolIT
 
         sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.Index, indexRequest);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         assertThat(indexMap.get(extractor).getComparator(), is(comparator));
         }
@@ -2885,6 +2885,7 @@ public class NamedCacheProxyProtocolIT
 
         // Add the index using the normal cache
         cache.addIndex(extractor, false, null);
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
 
         TestProxyResponseStreamObserver   observer = new TestProxyResponseStreamObserver();
         StreamObserver<ProxyRequest>      channel  = openChannel(observer);
