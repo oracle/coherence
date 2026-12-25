@@ -21,7 +21,7 @@ on:
         required: true
       COHERENCE_CE_OCIR_AUTH_TOKEN:
         required: true
-      JDK_BASE_DOWNLOAD_TOKEN:
+      JDK_25_DOWNLOAD_TOKEN:
         required: false
       JDK_21_DOWNLOAD_TOKEN:
         required: false
@@ -98,18 +98,27 @@ jobs:
         with:
           distribution: temurin
           java-version: '8'
+      - name: Download Oracle JDK 21 for the compiler and both image architectures
+        if: steps.check.outputs.build == 'true' && matrix.image.java == 21
+        env:
+          JDK_21_DOWNLOAD_TOKEN: ${{ secrets.JDK_21_DOWNLOAD_TOKEN }}
+        run: python3 tools/images/download-jdk21.py
+      - uses: actions/setup-java@v4
+        if: steps.check.outputs.build == 'true' && matrix.image.java == 21
+        with:
+          distribution: jdkfile
+          java-version: '21'
+          jdkFile: ${{ runner.temp }}/coherence-jdk21/jdk-21_linux-x64_bin.tar.gz
       - uses: oracle-actions/setup-java@v1
-        if: steps.check.outputs.build == 'true' && matrix.image.java != 8
+        if: steps.check.outputs.build == 'true' && matrix.image.java == 25
         with:
           website: oracle.com
           release: ${{ matrix.image.java }}
-          uri: ${{ matrix.image.java == 21 && vars.COHERENCE_IMAGE_JDK21_BASE_URL && format('{0}_linux-x64_bin.tar.gz', vars.COHERENCE_IMAGE_JDK21_BASE_URL) || '' }}
       - name: Build the official architecture images
         if: steps.check.outputs.build == 'true'
         env:
-          JDK_BASE_DOWNLOAD_TOKEN: ${{ secrets.JDK_BASE_DOWNLOAD_TOKEN }}
-          JDK_21_DOWNLOAD_TOKEN: ${{ secrets.JDK_21_DOWNLOAD_TOKEN }}
-          LEGACY_JDK21_BASE_URL: ${{ vars.COHERENCE_IMAGE_JDK21_BASE_URL }}
+          JDK_25_DOWNLOAD_TOKEN: ${{ contains(matrix.image.variants, '-java21') && secrets.JDK_25_DOWNLOAD_TOKEN || '' }}
+          JDK_21_DOWNLOAD_TOKEN: ${{ contains(matrix.image.variants, '-java21') && secrets.JDK_21_DOWNLOAD_TOKEN || '' }}
         run: |
           sudo apt-get install -y qemu-user-static binfmt-support
           sudo update-binfmts --enable qemu-aarch64
