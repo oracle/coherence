@@ -179,7 +179,16 @@ def run_topic(peers, args):
     if args.disconnect:
         disconnect_owner(peers, main, args.disconnect)
         return
-    peers.start("client", main, args.seek.value if args.seek else "client")
+    # use the parsed option to select a fixed Java argument
+    if args.seek is Seek.BEFORE:
+        mode = Seek.BEFORE.value
+    elif args.seek is Seek.AT:
+        mode = Seek.AT.value
+    elif args.seek is Seek.AFTER:
+        mode = Seek.AFTER.value
+    else:
+        mode = "client"
+    peers.start("client", main, mode)
     if peers.processes["client"].wait(timeout=120):
         raise RuntimeError("Topic client failed")
 
