@@ -231,7 +231,7 @@ public class NamedCacheServiceImplIT
         CompletableFuture<Empty> future = response.toCompletableFuture();
         future.get(1, TimeUnit.MINUTES);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(false));
         }
 
@@ -255,7 +255,7 @@ public class NamedCacheServiceImplIT
         CompletableFuture<Empty> future = response.toCompletableFuture();
         future.get(1, TimeUnit.MINUTES);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         }
 
@@ -281,7 +281,7 @@ public class NamedCacheServiceImplIT
         CompletableFuture<Empty> future = response.toCompletableFuture();
         future.get(1, TimeUnit.MINUTES);
 
-        assertThat(indexMap, hasKey(extractor));
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
         assertThat(indexMap.get(extractor).isOrdered(), is(true));
         assertThat(indexMap.get(extractor).getComparator(), is(comparator));
         }
@@ -2732,6 +2732,7 @@ public class NamedCacheServiceImplIT
 
         // Add the index using the normal cache
         cache.addIndex(extractor, false, null);
+        Eventually.assertDeferred(() -> indexMap, hasKey(extractor));
 
         NamedCacheService service  = createService();
         CompletionStage<Empty> response = service.removeIndex(
