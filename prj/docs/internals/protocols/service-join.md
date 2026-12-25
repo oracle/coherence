@@ -28,6 +28,7 @@ oldest member running that service. Some cluster members may never run it.
 | A welcome request is outstanding with no retry log. | Check `getRemainingMemberSet()` on the target service's welcome poll. A missing response can hold the poll open before it decides to retry. |
 | The service has a member set and logs `Retrying service handshake request`. | Compare the sender's view of service membership with the rejected and departed sets in `MemberWelcomeRequest.Poll`. |
 | The welcome exchange has finished but client threads still wait. | Inspect the concrete service's `onServiceStarted()`, `isAcceptingOthers()` and `isAcceptingClients()`. For partitioned caches, follow `finalizeStartup()`. |
+| `Service.start()` returned but opening a cache still blocks. | Compare the [local storage ID poll](#follow-the-first-cache-request) with the service thread's stack. |
 
 Match the service instance and member incarnation across observations. A
 restart can replace the object you inspected. If a peer rejects a rejoin,
@@ -169,13 +170,30 @@ member or partition configuration is still incomplete, `isFinalizing()`
 is true and `onNotify()` retries finalization. After validation, the
 partitioned service opens peer admission, initializes partition state
 and opens client admission before calling `notifyServiceJoined()`.
-If clients are already admitted, check [cache readiness](../components/services.md#startup-and-shutdown)
-separately.
 
 The final notifications have different audiences. `Grid.MemberJoined` (4)
 goes to service peers. `ClusterService.doServiceJoined()` sends
 `ServiceJoined` (49) locally first. Its handler relays the update to the
 other cluster members so that their service directories reflect the join.
+
+## Follow the first cache request
+
+If `Service.start()` returned but `PartitionedCache.ensureCache(String)`
+still waits, check whether the local binary map exists. For a missing
+map, the caller sends [StorageIdRequest (78)](../reference/behavior.md#resolve-a-storage-id)
+to its own service and waits in `poll()`.
+
+Compare the caller and service thread stacks on the same member.
+On a storage-enabled member, `PartitionedCache.onFinalizeStartup()`
+calls its superclass to admit clients before it calls `ensureKnownStorage()`.
+This lets the startup caller release locks that backing-map creation
+may need. While the service thread initializes known storage, the
+request can wait in its queue even though `isAcceptingClients()` is true.
+
+If the map already exists and the caller is in `BinaryMap.confirmCache()`,
+follow [storage confirmation](../reference/behavior.md#confirm-cache-storage).
+Check [cache readiness](../components/services.md#startup-and-shutdown)
+separately.
 
 ## Check a change
 

@@ -174,8 +174,21 @@ the other partitions have owners.
 | --- | --- |
 | Recovering member, `PersistenceControl.completeLocalRecovery` | Check `getLastRecoverySource()`, `getLastRecoveryRecoveredPartitions()` and `getLastRecoveryFailedPartitions()`. These describe local work. Publication can still be pending. |
 | Senior, `PartitionRecoverRequest.Poll.onResponse` | The legacy `getPartsRecovered()` field here accumulates **failed** partitions. The response format for peers compatible with 21.06 carries separate data and event-store failure sets. Older peers receive the data failure set. |
-| Senior, last poll's `onCompletion` | The active request count reaches zero. Automatic cleanup subtracts the reported data failures. It tracks event-store failures separately. The senior checks remaining orphans and schedules distribution again unless suspended. A missing owner can trigger another recovery round. |
+| Senior, last poll's `onCompletion` | The active request count reaches zero. Automatic cleanup subtracts the reported data failures. The snapshot controller receives the last request's event-store failure set. The senior checks remaining orphans and schedules distribution again unless suspended. A missing owner can trigger another recovery round. |
 | Caller | Check `getPartitionOwner` for the affected partitions, service suspension and the relevant read or write policy. Verify known values and a permitted operation. Check backup coverage separately. |
+
+When event persistence is enabled, inspect **each recovery request**.
+In [CentralDistribution.recoverOrphans()][service], the senior gives all
+requests the same data-failure set through `setPartsRecovered()` but
+calls `setEventsPartsFailed()` with a fresh set for each request.
+At `PartitionRecoverRequest.Poll.onResponse()`, record the responding
+member and both sets from each array response before the poll completes.
+An older response with only data failures gives no event-store result.
+
+For example, if the first member reports an event-store failure for
+partition 21 and the last reports none, the last request's
+`getEventsPartsFailed()` can be empty. Check the earlier response
+before concluding that listener versions were restored for 21.
 
 When checking a missing store, inspect the receiver as well as the
 senior's [cleanup mask](../reference/behavior.md#retire-old-stores).
