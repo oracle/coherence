@@ -8,6 +8,19 @@
 :description: Oracle Coherence CE Documentation - Important Changes
 :keywords: coherence, java, documentation, Important Changes
 
+== Migration Notes for Coherence CE 27.01
+
+=== Recompile Callers of `Cluster.getLocalMember()`
+
+*Recompile every application and library that calls `Cluster.getLocalMember()` against Coherence CE 27.01.*
+If a third-party library calls this method, obtain and deploy a version built against 27.01.
+Recompiling the application alone leaves the old call in the library.
+
+In 27.01, the return type of `com.tangosol.net.Cluster.getLocalMember()` changed from `Member` to `LocalMember`.
+Because `LocalMember` extends `Member`, you can still assign the result to a `Member` without changing your source code.
+The change breaks binary compatibility because the JVM uses the return type to resolve the method call.
+Code compiled against an earlier release can throw `NoSuchMethodError` when it calls the method.
+
 == Java Development Kit Requirements
 
 Coherence CE {version-coherence} requires a minimum of version
