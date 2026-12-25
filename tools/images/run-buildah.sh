@@ -28,7 +28,11 @@ done
 case "$1" in
   BUILD)
     script=build-images.sh
-    options+=(-e JDK_BASE_DOWNLOAD_TOKEN -e JDK_21_DOWNLOAD_TOKEN)
+    if [[ "$COHERENCE_VERSION" == 14.1.2-0-* ]]; then
+      options+=(--mount "type=bind,src=$RUNNER_TEMP/coherence-jdk21,dst=/run/coherence-jdk21,readonly")
+    else
+      options+=(-e JDK_BASE_DOWNLOAD_TOKEN -e JDK_21_DOWNLOAD_TOKEN)
+    fi
     ;;
   PUSH)
     script=push-images.sh

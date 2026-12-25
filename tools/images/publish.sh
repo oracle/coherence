@@ -42,9 +42,9 @@ case "$1" in
     cp "$scripts/run-buildah.sh" "$project/coherence-docker/run-buildah.sh"
     cd "$project"
     args=(-B -DskipTests -Dproject.official=true "-Ddocker.image.name=$image" -Ddocker.image.arch=amd64)
-    # Older 14.1.2 tags use the retired public Oracle JDK 21 "latest" URL.
-    if [[ "$VERSION" == 14.1.2-0-* && -n "${LEGACY_JDK21_BASE_URL:-}" ]]; then
-      args+=("-Djava.ea.base.url=$LEGACY_JDK21_BASE_URL")
+    # The tagged 14.1.2 recipe accepts a URL prefix but cannot send a JMS header.
+    if [[ "$VERSION" == 14.1.2-0-* ]]; then
+      args+=("-Djava.ea.base.url=file:///run/coherence-jdk21/jdk-21")
     fi
     if [[ "$VERSION" == 14.1.1-0-* ]]; then
       archive=apache-maven-3.6.1-bin.tar.gz
