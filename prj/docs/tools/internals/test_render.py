@@ -5,16 +5,49 @@
 
 """Keep local source links out of revision-specific builds."""
 
+from argparse import ArgumentTypeError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from render import check_hosted_links, check_output, source_links
+from render import browser_executable, check_hosted_links, check_output, preview_path, source_links
 
 
 class RenderTests(unittest.TestCase):
     repo = "https://github.com/example/guide"
     sha = "a" * 40
+
+    @patch("render.shutil.which")
+    def test_browser_launchers(self, which):
+        launcher = "/opt/bin/google-chrome"
+        which.side_effect = lambda name: launcher if name == "google-chrome" else None
+        self.assertEqual(browser_executable("google-chrome"), launcher)
+        self.assertEqual(browser_executable(launcher), launcher)
+        with self.assertRaises(ArgumentTypeError):
+            browser_executable("other-browser")
+
+    def test_preview_path(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            page = root / "guide.html"
+            self.assertEqual(preview_path(page), page.resolve())
+            page.touch()
+            link = root / "link.html"
+            link.symlink_to(page)
+            directory = root / "folder.html"
+            directory.mkdir()
+            for path in (root / "notes.txt", link, directory):
+                with self.subTest(path=path), self.assertRaises(ArgumentTypeError):
+                    preview_path(path)
+            self.assertEqual(preview_path(page), page.resolve())
+
+    def test_preview_stays_under_allowed_roots(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("render.Path.cwd", return_value=root), patch("render.tempfile.gettempdir", return_value=tmp):
+                with self.assertRaises(ArgumentTypeError):
+                    preview_path("/outside/guide.html")
 
     def test_source_urls(self):
         with TemporaryDirectory() as tmp:
@@ -53,14 +86,17 @@ class RenderTests(unittest.TestCase):
                         blob.replace("/blob/", "/tree/"), tree + "/missing", tree + "/%2E%2E/src"):
                 with self.subTest(url=url), self.assertRaises(ValueError):
                     check_hosted_links(page + f"<a href='{url}'>Bad</a>", root, self.repo, self.sha)
+            without_footer = page.removeprefix(footer)
             with self.assertRaisesRegex(ValueError, "Missing source revision"):
-                check_hosted_links(page.removeprefix(footer), root, self.repo, self.sha)
+                check_hosted_links(without_footer, root, self.repo, self.sha)
 
     def test_portable_html(self):
         check_output('<svg marker-end="url(#arrow)"></svg>', True, False)
+        check_output('fill: url("#pattern")', True, False)
         check_output('<a href="file:///tmp/file">', False, False)
         for text in ('href="file:///x"', "file%3A%2F%2F%2Fx", "/Users/me/source",
                      '<img src="image.svg">', '<script src="https://host/code.js">',
+                     r"C:\temp", 'background: url("asset.png")',
                      'background: url(../asset.png)', 'href="/home/runner/work/repo"'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 check_output(text, True, True)

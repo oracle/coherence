@@ -82,7 +82,7 @@ nav a[aria-current] { color: #133b3f; background: #bdeade; font-weight: 650 }
 <header>Coherence internals<small>@EDITION@</small></header>
 <div id="lookup" role="search" hidden>
 <input id="search" type="search" placeholder="Symbol, topic or ID" aria-label="Search the guide by symbol, topic or message ID" aria-describedby="count">
-<span id="count" role="status"></span>
+<output id="count" for="search"></output>
 </div>
 <div id="matches"></div>
 @NAV@
@@ -138,8 +138,8 @@ function search() {
         link.append(label, entry.text.slice(0, 125) + (entry.text.length > 125 ? '…' : ''));
         results.append(link);
     }
-    statusLine.textContent = count > 30 ? 'First 30 of ' + count + ' matches'
-            : count === 1 ? '1 match' : count + ' matches';
+    const summary = count === 1 ? '1 match' : count + ' matches';
+    statusLine.textContent = count > 30 ? 'First 30 of ' + summary : summary;
 }
 searchBox.addEventListener('input', search);
 searchBox.addEventListener('keydown', event => {

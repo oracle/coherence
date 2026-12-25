@@ -48,6 +48,11 @@ class BehaviorTests(unittest.TestCase):
                     msg.clear()
                     msg.update(original)
 
+    def test_java_links(self):
+        field = ("[Source](../../Example.java) [Table](../example.md) "
+                 "[Other](../Other.java) [External](https://example.org/Example.java)")
+        self.assertEqual(behavior.java_links(field), ["../../Example.java", "../Other.java"])
+
     def test_explicit_inheritance_and_exception(self):
         self.assertEqual(self.resolve()[self.alias]["origin"], self.key)
         self.rules[self.alias].pop("inherit")

@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from render import preview_arguments
+
 
 CHECK = """
 <script>
@@ -155,7 +157,7 @@ def check_preview(page, chrome):
             test = Path(tmp) / "check.html"
             test.write_text(document.replace("</body>", CHECK + "</body>"), encoding="utf-8")
             result = subprocess.run([
-                chrome, "--headless", "--disable-background-networking", "--disable-extensions",
+                chrome, "--headless", "--disable-gpu", "--disable-background-networking", "--disable-extensions",
                 "--no-first-run", "--user-data-dir=" + tmp, f"--window-size={width},850",
                 "--enable-logging=stderr", "--dump-dom", test.as_uri()],
                 capture_output=True, text=True, timeout=60)
@@ -166,7 +168,6 @@ def check_preview(page, chrome):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("page", type=Path)
-    parser.add_argument("--chrome", required=True)
-    args = parser.parse_args()
+    parser.add_argument("page")
+    args = preview_arguments(parser)
     check_preview(args.page, args.chrome)

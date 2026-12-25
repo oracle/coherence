@@ -24,8 +24,13 @@ Markdown conventions and leaves external URLs unchecked.
 
 For a new chapter, add a link from the guide and an entry in
 [`GROUPS`](render.py). To check the table of contents and render the
-diagrams, install Pandoc and Chrome or Chromium. Set `CHROME` to the
-browser executable and `MERMAID` to a local copy of `mermaid.min.js`.
+diagrams, install Pandoc and Chrome or Chromium. Set `CHROME` to
+`google-chrome`, `google-chrome-stable`, `chromium` or `chromium-browser`
+on your `PATH`, or to the full path of that launcher. On macOS you can
+also use the executable inside the standard Google Chrome or Chromium
+app in `/Applications`. Set `MERMAID` to a local copy of `mermaid.min.js`.
+Use an HTML file in the working directory or a temporary directory
+for the preview. Both commands reject symbolic links to the HTML file.
 The [workflow](../../../../.github/workflows/internals.yaml) pins the
 Mermaid version and checksum.
 

@@ -7,9 +7,11 @@
 
 import argparse
 import html
+import os
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 from urllib.parse import quote, unquote, urlsplit
@@ -68,6 +70,44 @@ GROUPS = {
 }
 
 
+def browser_executable(value):
+    """Select an installed browser from known launchers."""
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        executable = shutil.which(name)
+        if executable and value in (name, executable):
+            return executable
+    for app in ("Google Chrome", "Chromium"):
+        executable = f"/Applications/{app}.app/Contents/MacOS/{app}"
+        if value == executable and os.access(executable, os.X_OK):
+            return executable
+    raise argparse.ArgumentTypeError("expected an installed Chrome or Chromium launcher")
+
+
+def preview_path(value):
+    """Confine local HTML previews to the working directory or temporary storage."""
+    path = Path(value)
+    roots = [Path.cwd(), Path(tempfile.gettempdir()), Path("/tmp")]
+    if os.environ.get("RUNNER_TEMP"):
+        roots.append(Path(os.environ["RUNNER_TEMP"]))
+    parent = path.parent.resolve()
+    if not any(parent.is_relative_to(root.resolve()) for root in roots):
+        raise argparse.ArgumentTypeError("use the working directory or a temporary directory")
+    if path.suffix.lower() not in (".html", ".htm") or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise argparse.ArgumentTypeError("expected a regular HTML file")
+    return parent / path.name
+
+
+def preview_arguments(parser):
+    parser.add_argument("--chrome", required=True, help="Chrome or Chromium executable")
+    args = parser.parse_args()
+    try:
+        args.chrome = browser_executable(args.chrome)
+        args.page = preview_path(args.page)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
+    return args
+
+
 def source_links(root, repository, revision):
     """Use the same Git revision for file and directory links throughout a build."""
     if repository is None and revision is None:
@@ -123,27 +163,33 @@ def check_hosted_links(document, root, repository, revision):
             raise ValueError(f"Unresolved hosted link: {url}")
         if not url.startswith((repository + "/blob/", repository + "/tree/")):
             continue
-        # Resolve the emitted path back to a checkout file or directory.
-        # Reconstructing its URL also checks the revision, encoding and kind.
-        base = url.partition("#")[0]
-        parts = base[len(repository) + 1:].split("/", 2)
-        if len(parts) != 3 or parts[1] != revision:
-            raise ValueError(f"Unexpected source revision: {url}")
-        target = (root / unquote(parts[2])).resolve()
-        if not target.is_relative_to(root) or not target.exists() or link(target) != base:
-            raise ValueError(f"Invalid hosted source target: {url}")
+        check_source_target(url, root, repository, revision, link)
+
+
+def check_source_target(url, root, repository, revision, link):
+    # Resolve the emitted path back to a checkout file or directory.
+    # Reconstructing its URL also checks the revision, encoding and kind.
+    base = url.partition("#")[0]
+    parts = base[len(repository) + 1:].split("/", 2)
+    if len(parts) != 3 or parts[1] != revision:
+        raise ValueError(f"Unexpected source revision: {url}")
+    target = (root / unquote(parts[2])).resolve()
+    if not target.is_relative_to(root) or not target.exists() or link(target) != base:
+        raise ValueError(f"Invalid hosted source target: {url}")
 
 
 def check_output(document, hosted, internal):
     if not hosted:
         return
     text = unquote(html.unescape(document))
-    if re.search(r"(?i)\bfile:/{1,3}|/(?:Users|home|private/tmp|tmp|var/folders)/|[A-Za-z]:\\", text):
+    if re.search(r"(?i)\bfile:/{1,3}|/(?:Users|home|private/tmp|tmp|var/folders)/|[a-z]:\\", text):
         raise ValueError("Local path in hosted HTML")
     if not internal and PRIVATE.search(text):
         raise ValueError("Private content in shared HTML")
     # Diagrams, styles and search must work without a second file or network request.
-    if re.search(r"""(?i)<(?:img|script|iframe|link|image)\b[^>]*\s(?:src|href)=|url\(['"]?(?!#|['"]#)""", document):
+    asset = re.search(r"(?i)<(?:img|script|iframe|link|image)\b[^>]*\s(?:src|href)\s*=", document)
+    external_url = re.search(r"""(?i)url\((?!\s*['"]?#)""", document)
+    if asset or external_url:
         raise ValueError("Unexpected external asset in hosted HTML")
 
 
@@ -193,7 +239,7 @@ mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: 'neutral
 })();
 </script></body>""", encoding="utf-8")
         output = subprocess.check_output([
-            chrome, "--headless", "--disable-background-networking", "--disable-extensions",
+            chrome, "--headless", "--disable-gpu", "--disable-background-networking", "--disable-extensions",
             "--no-first-run", "--user-data-dir=" + tmp, "--virtual-time-budget=15000",
             "--dump-dom", source.as_uri()], text=True, timeout=90)
     figures = re.findall(r"<figure><svg .*?</svg></figure>", output, re.S)
@@ -206,14 +252,13 @@ mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: 'neutral
 def main(supplement=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="prj directory for the selected edition")
-    parser.add_argument("output", type=Path, help="output HTML file")
+    parser.add_argument("page", metavar="output", help="output HTML file")
     parser.add_argument("--repository", help="GitHub repository URL for hosted source links")
     parser.add_argument("--revision", help="full Git commit ID for --repository")
     if supplement:
         parser.add_argument("--internal", action="store_true", help="include the private supplement")
-    parser.add_argument("--chrome", required=True, help="Chrome or Chromium executable")
     parser.add_argument("--mermaid", type=Path, required=True, help="local mermaid.min.js")
-    args = parser.parse_args()
+    args = preview_arguments(parser)
     project = args.project.resolve()
     guide = project / "docs/internals"
     verify(guide)
@@ -256,8 +301,8 @@ def main(supplement=None):
     check_output(result, bool(args.repository), bool(supplement and args.internal))
     if args.repository:
         check_hosted_links(result, project.parent, args.repository, args.revision)
-    args.output.write_text(result, encoding="utf-8")
-    print(f"{args.output}: {len(anchors)} chapters, {len(groups)} groups, {result.count('<figure>')} diagrams")
+    args.page.write_text(result, encoding="utf-8")
+    print(f"{args.page}: {len(anchors)} chapters, {len(groups)} groups, {result.count('<figure>')} diagrams")
 
 
 if __name__ == "__main__":

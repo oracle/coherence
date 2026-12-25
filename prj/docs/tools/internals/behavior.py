@@ -16,6 +16,7 @@ import sys
 
 
 REFERENCE = Path(__file__).resolve().parents[2] / "internals/reference"
+TRANSPORT_PAGE = "transport-formats.md"
 FIELDS = "Source Initiator Recipient Thread Version Outcome Failure Test Owner Question".split()
 
 
@@ -37,34 +38,25 @@ def fingerprint(data):
     return hashlib.sha256(encoded).hexdigest()[:24]
 
 
-def inventory(reference, grid_only=False):
-    """Combine identity, dispatch and wire metadata without copying the catalogs."""
-    entries = {}
-
-    def add(key, name, binding, link):
-        if key in entries:
-            raise ValueError(f"ambiguous registration {key}")
-        entries[key] = dict(name=name, basis=fingerprint(binding), catalog=link)
-        if link.startswith(("grid-messages.", "extend-messages.")):
-            entries[key]["message"] = binding[-1]
-
+def grid_registrations(reference):
     for registry in load(reference / "grid-messages.json")["services"]:
         service = registry["service"]
         for msg in registry["messages"]:
-            add(f"Grid/{service}/{msg['type']}", msg["name"], [registry["class"], msg],
-                f"grid-messages.md#{service.lower()}")
+            yield (f"Grid/{service}/{msg['type']}", msg["name"], [registry["class"], msg],
+                   f"grid-messages.md#{service.lower()}")
 
-    if grid_only:
-        return entries
 
+def extend_registrations(reference):
     for reg in load(reference / "extend-messages.json")["registries"]:
         protocol, peer = reg["protocol"], reg["peer"]
         versions = f"{reg['firstVersion']}-{reg['lastVersion']}"
         anchor = protocol.lower() + ("" if peer == "shared" else "-" + peer)
         for msg in reg["messages"]:
-            add(f"Extend/{protocol}/{peer}/{versions}/{msg['type']}", msg["name"],
-                [reg["protocolClass"], reg["factory"], msg], f"extend-messages.md#{anchor}")
+            yield (f"Extend/{protocol}/{peer}/{versions}/{msg['type']}", msg["name"],
+                   [reg["protocolClass"], reg["factory"], msg], f"extend-messages.md#{anchor}")
 
+
+def grpc_registrations(reference):
     grpc = load(reference / "grpc-messages.json")
     versions = {p["namespace"]: p for p in grpc["protocols"]}
     for file in grpc["files"]:
@@ -72,20 +64,46 @@ def inventory(reference, grid_only=False):
                                      ("enums", "Enum", "name")):
             for item in file[group]:
                 name = item[field]
-                add(f"{family}/{name.lstrip('/')}", name,
-                    [file["source"], versions.get(file["namespace"]), item], "grpc-messages.md")
+                yield (f"{family}/{name.lstrip('/')}", name,
+                       [file["source"], versions.get(file["namespace"]), item], "grpc-messages.md")
 
+
+def transport_registrations(reference):
     transport = load(reference / "transport-formats.json")
     for packet in transport["packets"]:
-        add(f"Packet/{packet['id']}", packet["name"], packet, "transport-formats.md")
+        yield (f"Packet/{packet['id']}", packet["name"], packet, TRANSPORT_PAGE)
     bus = transport["socketMessageBus"]
     limits = {k: v for k, v in bus.items() if k not in ("versions", "framingConstants")}
     for frame in bus["framingConstants"]:
         space = frame["name"].split("_", 1)[0]
-        add(f"Frame/{space}/{frame['value']}", frame["name"], [limits, frame], "transport-formats.md")
+        yield (f"Frame/{space}/{frame['value']}", frame["name"], [limits, frame], TRANSPORT_PAGE)
     for layout in bus["versions"]:
-        add(f"Bus/{layout['version']}", "SocketMessageBus", [limits, layout], "transport-formats.md")
+        yield (f"Bus/{layout['version']}", "SocketMessageBus", [limits, layout], TRANSPORT_PAGE)
+
+
+def inventory(reference, grid_only=False):
+    """Combine identity, dispatch and wire metadata without copying the catalogs."""
+    entries = {}
+    sources = [grid_registrations]
+    if not grid_only:
+        sources.extend([extend_registrations, grpc_registrations, transport_registrations])
+    for source in sources:
+        for key, name, binding, link in source(reference):
+            if key in entries:
+                raise ValueError(f"ambiguous registration {key}")
+            entries[key] = {"name": name, "basis": fingerprint(binding), "catalog": link}
+            if key.startswith(("Grid/", "Extend/")):
+                entries[key]["message"] = binding[-1]
     return entries
+
+
+def java_links(value):
+    links = []
+    for part in value.split("](")[1:]:
+        link, end, _ = part.partition(")")
+        if end and link.startswith("../") and link.endswith(".java"):
+            links.append(link)
+    return links
 
 
 def sections(text):
@@ -103,14 +121,13 @@ def sections(text):
             raise ValueError(f"ambiguous or incomplete behavior table: {title}")
         fields = dict(rows)
         for label in ("Source", "Test"):
-            if not re.search(r"\]\((?:\.\./)+[^)]+\.java\)", fields[label]):
+            if not java_links(fields[label]):
                 raise ValueError(f"{title} needs a Java link for {label}")
         result[slug] = (fields, body.strip())
     return result
 
 
-def resolve(index, entries, topics, edition, shared=None, backlinks=""):
-    """Use only explicit, single-hop inheritance. Review never propagates."""
+def validate_index(index, entries, edition):
     if type(index["schemaVersion"]) is not int or index["schemaVersion"] != 1 or index["edition"] != edition:
         raise ValueError(f"expected {edition} behavior index version 1")
     rules = index["mappings"]
@@ -124,41 +141,57 @@ def resolve(index, entries, topics, edition, shared=None, backlinks=""):
         if not all(isinstance(pending[k], str) and pending[k].strip() for k in ("owner", "question")):
             raise ValueError(f"missing owner or question for {family}")
 
+
+def validate_rule(key, rule, entry):
+    if (rule["name"], rule["basis"]) != (entry["name"], entry["basis"]):
+        raise ValueError(f"{key} changed, review behavior against {entry['basis']}")
+    choices = set(rule) - {"name", "basis", "review"}
+    if choices not in ({"open"}, {"topic"}, {"inherit"}):
+        raise ValueError(f"ambiguous or missing behavior rule for {key}")
+    if "open" in rule and (rule["open"] is not True or "review" in rule):
+        raise ValueError(f"invalid open mapping {key}")
+
+
+def evidence_for(key, rules, shared, topics, result, backlinks):
+    rule = rules[key]
+    family = key.split("/")[0]
+    target = rule.get("inherit", key)
+    parent = rules.get(target) if target in rules else (shared or {}).get(target)
+    if (not parent or "topic" not in parent or parent["name"] != rule["name"]
+            or target.split("/")[0] != family or target.split("/")[-1] != key.split("/")[-1]):
+        raise ValueError(f"invalid behavior inheritance {key} -> {target}")
+    slug = parent["topic"]
+    if slug not in topics:
+        raise ValueError(f"{key} has no evidence section #{slug}")
+    evidence, body = topics[slug]
+    if f"]({result['catalog']})" not in (backlinks if target not in rules else body):
+        raise ValueError(f"missing catalog backlink for {key} in #{slug}")
+    result.update(status="explained", topic=slug, evidence=evidence, origin=target)
+    result["evidenceBasis"] = fingerprint([result["edition"], key, result["basis"], target, slug, body])
+
+
+def apply_review(key, result, review):
+    if (not review["reviewer"].strip() or not re.fullmatch(r"[0-9a-f]{40}", review["revision"])
+            or review["evidence"] != result["evidenceBasis"]):
+        raise ValueError(f"stale or incomplete behavior review for {key}")
+    result.update(status="reviewed", review=review)
+
+
+def resolve(index, entries, topics, edition, shared=None, backlinks=""):
+    """Use only explicit, single-hop inheritance. Review never propagates."""
+    validate_index(index, entries, edition)
+    rules = index["mappings"]
     found = {}
     for key, entry in entries.items():
         rule = rules[key]
-        family = key.split("/")[0]
-        if (rule["name"], rule["basis"]) != (entry["name"], entry["basis"]):
-            raise ValueError(f"{key} changed, review behavior against {entry['basis']}")
-        choices = set(rule) - {"name", "basis", "review"}
-        if choices not in ({"open"}, {"topic"}, {"inherit"}):
-            raise ValueError(f"ambiguous or missing behavior rule for {key}")
-        result = dict(edition=edition, key=key, **entry)
+        validate_rule(key, rule, entry)
+        result = {"edition": edition, "key": key, **entry}
         if "open" in rule:
-            if rule["open"] is not True or "review" in rule:
-                raise ValueError(f"invalid open mapping {key}")
-            found[key] = dict(result, status="open", **families[family])
-            continue
-
-        target = rule.get("inherit", key)
-        parent = rules.get(target) if target in rules else (shared or {}).get(target)
-        if (not parent or "topic" not in parent or parent["name"] != rule["name"]
-                or target.split("/")[0] != family or target.split("/")[-1] != key.split("/")[-1]):
-            raise ValueError(f"invalid behavior inheritance {key} -> {target}")
-        slug = parent["topic"]
-        if slug not in topics:
-            raise ValueError(f"{key} has no evidence section #{slug}")
-        evidence, body = topics[slug]
-        if f"]({entry['catalog']})" not in (backlinks if target not in rules else body):
-            raise ValueError(f"missing catalog backlink for {key} in #{slug}")
-        result.update(status="explained", topic=slug, evidence=evidence, origin=target)
-        result["evidenceBasis"] = fingerprint([edition, key, entry["basis"], target, slug, body])
-        if "review" in rule:
-            review = rule["review"]
-            if (not review["reviewer"].strip() or not re.fullmatch(r"[0-9a-f]{40}", review["revision"])
-                    or review["evidence"] != result["evidenceBasis"]):
-                raise ValueError(f"stale or incomplete behavior review for {key}")
-            result.update(status="reviewed", review=review)
+            result.update(status="open", **index["families"][key.split("/")[0]])
+        else:
+            evidence_for(key, rules, shared, topics, result, backlinks)
+            if "review" in rule:
+                apply_review(key, result, rule["review"])
         found[key] = result
     return found
 
@@ -194,7 +227,7 @@ def affected(results, paths):
         if "evidence" not in item:
             continue
         for field in item["evidence"].values():
-            links = re.findall(r"\]\(((?:\.\./)+[^)]+\.java)\)", field)
+            links = java_links(field)
             if any(posixpath.normpath("prj/docs/internals/reference/" + link) in paths for link in links):
                 matches[item["topic"]].append(key)
                 break

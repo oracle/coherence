@@ -43,7 +43,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pandoc
           cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location --retry 3 \
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
             https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.min.js -o mermaid.min.js
           echo 'd0830a6c05546e9edb8fe20a8f545f3e0dc7c4c3134d584bad9c13a99d7a71e0  mermaid.min.js' | sha256sum --check
 
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: oracle-actions/setup-java@v1
+      - uses: oracle-actions/setup-java@ec7274acdd237c7fe61395ed2edda22d756b5afe # v1
         with:
           website: oracle.com
           release: 25

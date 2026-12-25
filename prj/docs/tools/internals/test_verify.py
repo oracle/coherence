@@ -38,6 +38,15 @@ class VerifyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing anchor"):
             self.check_pages("[Page](other.md#missing)")
 
+    def test_fences_and_inline_titles(self):
+        ids, used, defined = verify.markdown(
+            '## [Class](Example.java "Source (Java)")\n'
+            '~~~~java\n~~~\n~~~~info\n[ignored](missing.md)\n~~~~~  \n'
+            '[Class][ref]\n[ref]: other.md')
+        self.assertEqual(ids, {"class"})
+        self.assertEqual(used, {"Example.java", "other.md"})
+        self.assertEqual(defined, {"other.md"})
+
     def test_unreachable_cycle(self):
         (self.guide / "one.md").write_text("[Next](two.md)")
         (self.guide / "two.md").write_text("[Back](one.md)")

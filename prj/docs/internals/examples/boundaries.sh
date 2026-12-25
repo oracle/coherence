@@ -14,21 +14,22 @@ java -cp "$jar:$out" -Dcoherence.cluster="lease-wrap-$(uuidgen)" LeaseWrapTrace
 cluster="management-trace-$(uuidgen)"
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 run_member() {
+    local member=$1 management=$2
     java -cp "$jar:$out" -Dcoherence.cluster="$cluster" -Dcoherence.clusterport="$port" \
-        -Dcoherence.wka=127.0.0.1 -Dcoherence.localhost=127.0.0.1 -Dcoherence.management="$2" \
-        -Dcoherence.management.remote=true -Dcoherence.log.level=2 ManagementTrace "$1" "$out" \
-        > "$out/$1.log" 2>&1
+        -Dcoherence.wka=127.0.0.1 -Dcoherence.localhost=127.0.0.1 -Dcoherence.management="$management" \
+        -Dcoherence.management.remote=true -Dcoherence.log.level=2 ManagementTrace "$member" "$out" \
+        > "$out/$member.log" 2>&1
 }
 trap 'touch "$out/owner.stop" "$out/manager.stop"' EXIT
 for role in manager owner; do
     mode=none
-    if test "$role" = manager; then mode=all; fi
+    if [[ "$role" == manager ]]; then mode=all; fi
     run_member "$role" "$mode" &
     for ((i=0; i<150; i++)); do
-        if test -s "$out/$role"; then break; fi
+        if [[ -s "$out/$role" ]]; then break; fi
         sleep 0.2
     done
-    test -s "$out/$role" || { cat "$out/$role.log"; exit 1; }
+    [[ -s "$out/$role" ]] || { cat "$out/$role.log"; exit 1; }
 done
 run_member client none || { cat "$out/client.log"; exit 1; }
 touch "$out/manager.stop"
