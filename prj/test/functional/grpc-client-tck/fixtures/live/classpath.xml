@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>grpc.client.interop</groupId>
+  <artifactId>live-fixture-classpath</artifactId>
+  <version>1.0</version>
+  <properties>
+    <ce.version>26.10</ce.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.oracle.coherence.ce</groupId>
+      <artifactId>coherence</artifactId>
+      <version>${ce.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.oracle.coherence.ce</groupId>
+      <artifactId>coherence-grpc-proxy</artifactId>
+      <version>${ce.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.oracle.coherence.ce</groupId>
+      <artifactId>coherence-json</artifactId>
+      <version>${ce.version}</version>
+    </dependency>
+  </dependencies>
+</project>
