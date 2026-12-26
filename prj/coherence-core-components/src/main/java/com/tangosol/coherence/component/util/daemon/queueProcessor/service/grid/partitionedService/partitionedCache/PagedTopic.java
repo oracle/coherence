@@ -811,6 +811,11 @@ public class PagedTopic
         int cActual = getChannelCountFromConfigMap(sTopic);
         if (cActual < cRequired)
             {
+            long lCacheId = getCacheId(sTopic, PagedTopicCaches.Names.CONTENT);
+            if (lCacheId == 0L)
+                {
+                throw new RequestPolicyException("Topic " + sTopic + " does not exist");
+                }
             PagedTopic.SetChannelCountRequest msg = (PagedTopic.SetChannelCountRequest) instantiateMessage("SetChannelCountRequest");
             Member member = getServiceOldestMember();
         
@@ -822,11 +827,6 @@ public class PagedTopic
                 msg.setRequiredCount(cRequired);
                 msg.setChannelCount(cChannel);
 
-                send(msg);
-
-                Logger.config("Request for increase of channel count for topic \"" + sTopic + "\" from "
-                                      + cActual + " to " + cChannel + " sent to senior member " + member);
-
                 ServiceDependencies deps = getDependencies();
 
                 long cRequestTimeout = deps == null ? 0L : deps.getRequestTimeoutMillis();
@@ -835,13 +835,26 @@ public class PagedTopic
 
                 if (cTimeout <= 0)
                     {
+                    if (Timeout.isSet())
+                        {
+                        throw new RequestTimeoutException("Topic request deadline has expired");
+                        }
                     cTimeout = 5L * 60L * 1000L;
                     }
+
+                send(msg);
+
+                Logger.config("Request for increase of channel count for topic \"" + sTopic + "\" from "
+                                      + cActual + " to " + cChannel + " sent to senior member " + member);
 
                 // Wait for the update to appear in the local configmap
                 cActual = getChannelCountFromConfigMap(sTopic);
                 while (cActual < cRequired)
                     {
+                    if (getCacheId(sTopic, PagedTopicCaches.Names.CONTENT) != lCacheId)
+                        {
+                        throw new RequestPolicyException("Topic " + sTopic + " was destroyed while waiting for its channel count");
+                        }
                     if (TimeHelper.getSafeTimeMillis() - cStart > cTimeout)
                         {
                         throw new RequestTimeoutException("Timed out waiting for config map update of channel count to be set to "
@@ -860,23 +873,38 @@ public class PagedTopic
                     }
 
                 // Get confirmation of the new channel count from all storage members
+                long cElapsed         = TimeHelper.getSafeTimeMillis() - cStart;
+                long cConfirmTimeout  = Math.max(1L, cTimeout - cElapsed);
                 cStart = TimeHelper.getSafeTimeMillis();
-                long nThirtySecs = 30L * 1000L;
-                long nLog        = cStart + nThirtySecs;
+                long nLog        = 30L * 1000L;
                 int cFinalActual = cActual;
-                while (!confirmChannelCount(sTopic, cActual))
+                while (true)
                     {
+                    if (getCacheId(sTopic, PagedTopicCaches.Names.CONTENT) != lCacheId)
+                        {
+                        throw new RequestPolicyException("Topic " + sTopic + " was destroyed while confirming its channel count");
+                        }
+                    if (confirmChannelCount(sTopic, cActual))
+                        {
+                        break;
+                        }
                     long nTime = TimeHelper.getSafeTimeMillis() - cStart;
+                    if (nTime > cConfirmTimeout)
+                        {
+                        throw new RequestTimeoutException("Timed out waiting for channel count " + cActual
+                                + " to be confirmed across storage members for topic " + sTopic);
+                        }
                     if (nTime > nLog)
                         {
                         long cSeconds = nTime / 1000L;
                         Logger.info(() -> String.format("This member has been waiting %d seconds for the channel count of topic %s to be set to %d across all storage members",
                                 cSeconds, sTopic, cFinalActual));
+                        nLog += 30L * 1000L;
                         }
 
                     try
                         {
-                        Blocking.sleep(10L);
+                        Blocking.sleep(Math.min(100L, Math.max(10L, cConfirmTimeout - nTime)));
                         }
                     catch (InterruptedException e)
                         {
@@ -1086,9 +1114,35 @@ public class PagedTopic
                 {
                 return;
                 }
-        
-            do
+            long lCacheId = getCacheId(sTopicName, PagedTopicCaches.Names.CONTENT);
+            if (lCacheId == 0L)
                 {
+                throw new RequestPolicyException("Topic " + sTopicName + " does not exist");
+                }
+            ServiceDependencies deps = getDependencies();
+            long cRequestTimeout = deps == null ? 0L : deps.getRequestTimeoutMillis();
+            long lStart = TimeHelper.getSafeTimeMillis();
+            long cTimeout = Timeout.isSet() ? Timeout.remainingTimeoutMillis() : cRequestTimeout;
+            if (cTimeout <= 0L)
+                {
+                if (Timeout.isSet())
+                    {
+                    throw new RequestTimeoutException("Topic request deadline has expired");
+                    }
+                cTimeout = 5L * 60L * 1000L;
+                }
+            while (true)
+                {
+                long lCurrentCacheId = getCacheId(sTopicName, PagedTopicCaches.Names.CONTENT);
+                if (lCurrentCacheId != lCacheId)
+                    {
+                    throw new RequestPolicyException("Topic " + sTopicName + " was destroyed while waiting for subscriber confirmation");
+                    }
+                if (TimeHelper.getSafeTimeMillis() - lStart > cTimeout)
+                    {
+                    throw new RequestTimeoutException("Timed out waiting for subscriber confirmation for subscription "
+                            + lSubscription + " on topic " + sTopicName + " subscriber " + id);
+                    }
                 PagedTopic.SubscriberIdRequest msg = (PagedTopic.SubscriberIdRequest) instantiateMessage("SubscriberIdRequest");
 
                 long[] al = anChannel == null || anChannel.length == 0
@@ -1124,8 +1178,25 @@ public class PagedTopic
                     // the senior is not version compatible
                     return;
                     }
+                if (confirmSubscriber(sTopicName, lSubscription, subscriberId))
+                    {
+                    break;
+                    }
+                lCurrentCacheId = getCacheId(sTopicName, PagedTopicCaches.Names.CONTENT);
+                if (lCurrentCacheId != lCacheId)
+                    {
+                    throw new RequestPolicyException("Topic " + sTopicName + " was destroyed while confirming subscriber " + id);
+                    }
+                try
+                    {
+                    Blocking.sleep(100L);
+                    }
+                catch (InterruptedException e)
+                    {
+                    Thread.currentThread().interrupt();
+                    throw Exceptions.ensureRuntimeException(e);
+                    }
                 }
-            while (!confirmSubscriber(sTopicName, lSubscription, subscriberId));
             }
         else
             {
@@ -1172,12 +1243,33 @@ public class PagedTopic
             
             
             long lSubscription = 0L;
-            long start         = System.currentTimeMillis();
+            long start         = TimeHelper.getSafeTimeMillis();
             long lastTime      = start;
             int  cAttempt      = 0;
-        
-            do
+            long lCacheId      = getCacheId(sTopicName, PagedTopicCaches.Names.CONTENT);
+            if (lCacheId == 0L)
                 {
+                throw new RequestPolicyException("Topic " + sTopicName + " does not exist");
+                }
+            ServiceDependencies deps = getDependencies();
+            long cRequestTimeout = deps == null ? 0L : deps.getRequestTimeoutMillis();
+            long cTimeout = Timeout.isSet() ? Timeout.remainingTimeoutMillis() : cRequestTimeout;
+            if (cTimeout <= 0L)
+                {
+                if (Timeout.isSet())
+                    {
+                    throw new RequestTimeoutException("Topic request deadline has expired");
+                    }
+                cTimeout = 5L * 60L * 1000L;
+                }
+        
+            while (true)
+                {
+                long lCurrentCacheId = getCacheId(sTopicName, PagedTopicCaches.Names.CONTENT);
+                if (lCurrentCacheId != lCacheId)
+                    {
+                    throw new RequestPolicyException("Topic " + sTopicName + " was destroyed while waiting for subscriber confirmation");
+                    }
                 lSubscription = getSubscriptionId(sTopicName, groupId);
         
                 PagedTopic.SubscriberIdRequest msg = (PagedTopic.SubscriberIdRequest) instantiateMessage("SubscriberIdRequest");
@@ -1223,11 +1315,11 @@ public class PagedTopic
                     }
         
                 cAttempt++;
-                long now = System.currentTimeMillis();
+                long now = TimeHelper.getSafeTimeMillis();
                 long nTime = now - start;
                 long cSeconds = nTime / 1000;
 
-                if (nTime > 300000)
+                if (nTime > cTimeout)
                     {
                     throw new RequestTimeoutException("This member has been waiting for subscription confirmation for " + cSeconds + " seconds (attempts "
                             + cAttempt + ") for subscription "
@@ -1241,8 +1333,25 @@ public class PagedTopic
                             + cAttempt + ") for subscription "
                             + lSubscription + " on topic " + sTopicName + " group " + groupId + " subscriber " + id, 7);
                     }
+                if (confirmSubscriber(sTopicName, lSubscription, subscriberId))
+                    {
+                    break;
+                    }
+                lCurrentCacheId = getCacheId(sTopicName, PagedTopicCaches.Names.CONTENT);
+                if (lCurrentCacheId != lCacheId)
+                    {
+                    throw new RequestPolicyException("Topic " + sTopicName + " was destroyed while confirming subscriber " + id);
+                    }
+                try
+                    {
+                    Blocking.sleep(100L);
+                    }
+                catch (InterruptedException e)
+                    {
+                    Thread.currentThread().interrupt();
+                    throw Exceptions.ensureRuntimeException(e);
+                    }
                 }
-            while (!confirmSubscriber(sTopicName, lSubscription, subscriberId));
         
             return getSubscriptionId(sTopicName, groupId);
             }
@@ -2079,6 +2188,7 @@ public class PagedTopic
             {
             PagedTopic.EnsureChannelCountTask task = (PagedTopic.EnsureChannelCountTask) _newChild("EnsureChannelCountTask");
             task.setTopicName(sTopic);
+            task.setCacheId(getCacheId(sTopic, PagedTopicCaches.Names.CONTENT));
             task.setRequiredChannelCount(cRequired);
             task.setChannelCount(msgRequest.getChannelCount());
             task.setMember(msgRequest.getFromMember());
@@ -2093,6 +2203,12 @@ public class PagedTopic
         int        cChannel   = task.getChannelCount();
         int        cConfigMap = getChannelCountFromConfigMap(sTopic);
         int        cActual;
+
+        if (task.getCacheId() == 0 || getCacheId(sTopic, PagedTopicCaches.Names.CONTENT) != task.getCacheId())
+            {
+            // the topic instance that requested this task no longer exists
+            return;
+            }
 
         if (cConfigMap == 0)
             {
@@ -2113,7 +2229,8 @@ public class PagedTopic
             try
                 {
                 cConfigMap = getChannelCountFromConfigMap(sTopic);
-                if (cRequired > cConfigMap)
+                if (getCacheId(sTopic, PagedTopicCaches.Names.CONTENT) == task.getCacheId()
+                        && cRequired > cConfigMap)
                     {
                     String  sServiceName = getServiceName();
                     boolean fSuspend     = !isSuspendedFully();
@@ -2127,24 +2244,32 @@ public class PagedTopic
 
                         String            sCacheName   = PagedTopicCaches.Names.CONTENT.cacheNameForTopicName(sTopic);
                         ServiceConfig.Map map          = getServiceConfigMap();
-                        XmlElement         xmlElement  = (XmlElement) map.get(sCacheName);
-                        XmlValue           xmlChannels = xmlElement.getAttribute("channels");
-
-                        if (xmlChannels == null)
+                        Map                mapConfig   = map.getMap();
+                        synchronized (mapConfig)
                             {
-                            xmlChannels = xmlElement.addAttribute("channels");
-                            }
-                        xmlChannels.setInt(cChannel);
-                        map.put(sCacheName, xmlElement);
+                            XmlElement xmlElement = (XmlElement) mapConfig.get(sCacheName);
+                            if (xmlElement == null || xmlElement.getSafeAttribute("id").getLong() != task.getCacheId())
+                                {
+                                return;
+                                }
+                            XmlValue xmlChannels = xmlElement.getAttribute("channels");
 
-                        if (cConfigMap != cChannel)
-                            {
-                            // only log if we actually changed the count, we may have only updated the config map
-                            Logger.config("Increased channel count for topic \"" + sTopic + "\" from "
-                                + cActual + " to " + cChannel + " requested by " + task.getMember());
-                            }
+                            if (xmlChannels == null)
+                                {
+                                xmlChannels = xmlElement.addAttribute("channels");
+                                }
+                            xmlChannels.setInt(cChannel);
+                            map.put(sCacheName, xmlElement);
 
-                        PagedTopicConfigMap.setChannelCount(getTopicConfigMap(), sTopic, cChannel, getChannelAllocationStrategy());
+                            if (cConfigMap != cChannel)
+                                {
+                                // only log if we actually changed the count, we may have only updated the config map
+                                Logger.config("Increased channel count for topic \"" + sTopic + "\" from "
+                                    + cActual + " to " + cChannel + " requested by " + task.getMember());
+                                }
+
+                            PagedTopicConfigMap.setChannelCount(getTopicConfigMap(), sTopic, cChannel, getChannelAllocationStrategy());
+                            }
                         }
                     finally
                         {
@@ -3083,6 +3208,11 @@ public class PagedTopic
          * number of channels.
          */
         private int __m_ChannelCount;
+
+        /**
+         * The content cache id for the topic instance that requested this task.
+         */
+        private long __m_CacheId;
         
         /**
          * Property Member
@@ -3192,6 +3322,11 @@ public class PagedTopic
             {
             return __m_ChannelCount;
             }
+
+        public long getCacheId()
+            {
+            return __m_CacheId;
+            }
         
         // Accessor for the property "Member"
         /**
@@ -3248,6 +3383,11 @@ public class PagedTopic
         public void setChannelCount(int nCount)
             {
             __m_ChannelCount = nCount;
+            }
+
+        public void setCacheId(long lCacheId)
+            {
+            __m_CacheId = lCacheId;
             }
         
         // Accessor for the property "Member"
