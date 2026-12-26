@@ -47,7 +47,8 @@ public final class PofVectors
             }
         var context = new ConfigurablePofContext("coherence-pof-config.xml");
         var vectors = vectors(context);
-        var pack    = Map.of("vectors", vectors, "invalid", invalid(context), "view", view(context, vectors));
+        var pack    = Map.of("vectors", vectors, "invalid", invalid(context), "view", view(context, vectors),
+                "portable", PortableWriterVectors.generate());
         Files.writeString(Path.of(args[0]), new Genson().serialize(pack));
         }
 

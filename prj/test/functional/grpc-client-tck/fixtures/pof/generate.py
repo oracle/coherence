@@ -65,7 +65,7 @@ def main():
     baseline, snapshot = [generate(args.repo, build) for build in BUILDS]
     if baseline != snapshot:
         raise SystemExit("The pinned CE builds disagree. Resolve the discrepancy before updating the pack.")
-    manifest = dict(formatVersion=1, revision="1.0.0", types=schema(),
+    manifest = dict(formatVersion=1, revision="1.1.0", types=schema(),
                     artifacts=[dict(version=version, sha256=digest) for _, version, digest, _, _ in BUILDS],
                     evolution=dict(input="account-v2", readerVersion=1, update=dict(balance="43"),
                                    expected="account-v2-after-v1-edit"),
@@ -79,7 +79,8 @@ def main():
             path.write_bytes(content)
         elif content != path.read_bytes():
             raise SystemExit(f"Generated content differs from {filename}")
-    print(f"{len(manifest['vectors'])} vectors agree across both CE builds. SHA-256 {digest}")
+    print(f"{len(manifest['vectors'])} wire vectors and {len(manifest['portable']['vectors'])} portable "
+          f"vectors agree across both CE builds. SHA-256 {digest}")
 
 
 if __name__ == "__main__":

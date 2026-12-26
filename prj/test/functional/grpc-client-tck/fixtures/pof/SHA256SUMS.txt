@@ -1,1 +1,1 @@
-e34da3f1a87982cd6c6d6d7353791baed09fe8e7cf2709a1e7b6e715157bdc07  manifest.json
+dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19  manifest.json

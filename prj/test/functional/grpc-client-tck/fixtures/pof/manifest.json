@@ -46,6 +46,219 @@
       "id": "incomplete-string"
     }
   ],
+  "portable": {
+    "typeId": 10003,
+    "vectors": [
+      {
+        "calls": [
+          [
+            "writeLong",
+            0,
+            "1"
+          ],
+          [
+            "writeLong",
+            1,
+            "0"
+          ],
+          [
+            "writeLong",
+            2,
+            "-2"
+          ],
+          [
+            "writeLong",
+            3,
+            "-1"
+          ],
+          [
+            "writeLong",
+            4,
+            "1"
+          ],
+          [
+            "writeLong",
+            5,
+            "22"
+          ],
+          [
+            "writeLong",
+            6,
+            "23"
+          ]
+        ],
+        "framedHex": "15939c01000042010242410368046a057f06421740",
+        "id": "long-compact"
+      },
+      {
+        "calls": [
+          [
+            "writeLong",
+            3,
+            "1"
+          ],
+          [
+            "writeInt",
+            4,
+            "0"
+          ],
+          [
+            "writeString",
+            5,
+            null
+          ],
+          [
+            "writeBoolean",
+            6,
+            false
+          ],
+          [
+            "writeLong",
+            7,
+            "1"
+          ]
+        ],
+        "framedHex": "15939c0100034201076a40",
+        "id": "first-nonzero-index"
+      },
+      {
+        "calls": [
+          [
+            "writeInt",
+            0,
+            "0"
+          ],
+          [
+            "writeInt",
+            1,
+            "0"
+          ],
+          [
+            "writeInt",
+            2,
+            "-1"
+          ],
+          [
+            "writeInt",
+            3,
+            "1"
+          ],
+          [
+            "writeInt",
+            4,
+            "22"
+          ],
+          [
+            "writeInt",
+            5,
+            "23"
+          ],
+          [
+            "writeInt",
+            6,
+            "-2147483648"
+          ],
+          [
+            "writeInt",
+            7,
+            "2147483647"
+          ]
+        ],
+        "framedHex": "15939c01000041000268036a047f0541170641ffffffff0f0741bfffffff0f40",
+        "id": "int-zero-and-bounds"
+      },
+      {
+        "calls": [
+          [
+            "writeLong",
+            0,
+            "0"
+          ],
+          [
+            "writeLong",
+            1,
+            "-9223372036854775808"
+          ],
+          [
+            "writeLong",
+            2,
+            "9223372036854775807"
+          ],
+          [
+            "writeLong",
+            3,
+            "9007199254740993"
+          ]
+        ],
+        "framedHex": "15939c01000042000142ffffffffffffffffff010242bfffffffffffffffff010342818080808080802040",
+        "id": "long-zero-and-bounds"
+      },
+      {
+        "calls": [
+          [
+            "writeBoolean",
+            0,
+            false
+          ],
+          [
+            "writeBoolean",
+            1,
+            false
+          ],
+          [
+            "writeBoolean",
+            2,
+            true
+          ]
+        ],
+        "framedHex": "15939c0100004a00026140",
+        "id": "first-false"
+      },
+      {
+        "calls": [
+          [
+            "writeBoolean",
+            2,
+            true
+          ],
+          [
+            "writeBoolean",
+            3,
+            true
+          ]
+        ],
+        "framedHex": "15939c0100024a01036140",
+        "id": "first-true"
+      },
+      {
+        "calls": [
+          [
+            "writeString",
+            0,
+            null
+          ],
+          [
+            "writeString",
+            1,
+            null
+          ],
+          [
+            "writeString",
+            2,
+            ""
+          ],
+          [
+            "writeString",
+            3,
+            "EUR"
+          ]
+        ],
+        "framedHex": "15939c01000064024e00034e0345555240",
+        "id": "null-and-empty"
+      }
+    ],
+    "version": 0
+  },
   "presence": [
     {
       "framedHex": "",
@@ -60,7 +273,7 @@
       "vector": "string-empty"
     }
   ],
-  "revision": "1.0.0",
+  "revision": "1.1.0",
   "types": [
     {
       "id": 10001,

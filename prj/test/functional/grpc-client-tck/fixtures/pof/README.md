@@ -39,6 +39,24 @@ registered types use the platform IDs from `coherence-pof-config.xml`.
   In this table null means absent. The predicate `gt10` selects integers
   greater than 10. Mask 20 removes a key and mask 41 inserts or updates it.
 
+## Replay indexed property writes
+
+Revision 1.1.0 adds seven cases in `portable.vectors`. The 49 original
+examples and five invalid inputs are unchanged. Each new case describes
+a separate test object with `portable.typeId` 10003 and `portable.version` 0.
+Use a fresh writer for each case. Register the type only in the test context.
+
+1. Replay each `[method, index, value]` in `calls` in order. Parse the decimal
+   strings for `writeInt` and `writeLong` as signed 32-bit and 64-bit values
+   respectively. Avoid a floating-point conversion, which can lose bits.
+2. Compare the complete encoded value with `framedHex`, including the single
+   external marker. The first property is explicit even when its index is
+   nonzero or its value is a default. Later writes can omit zero, false and
+   null. They retain empty strings and use compact encodings for small integers.
+3. Read the frame with the corresponding typed readers at the same indexes.
+   Check that omitted properties yield their defaults and that null and the
+   empty string remain distinct.
+
 ## Reproduce the manifest
 
 Use Python 3.9 or later and a JDK with `javac` and `java` on the path
