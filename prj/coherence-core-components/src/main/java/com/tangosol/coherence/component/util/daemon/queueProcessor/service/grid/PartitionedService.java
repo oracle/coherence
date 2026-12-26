@@ -3426,6 +3426,32 @@ public abstract class PartitionedService
         {
         return __m_PartitionContention;
         }
+
+    /**
+     * Return the contention to wait on for a rejected request. If cancellation
+     * raced ahead of registration, allow one local retry. Consume the signal
+     * under the registration monitor so repeated rejections still back off.
+     */
+    public Contention getContentionForWait(int iPartition, com.tangosol.net.Member memberRejected)
+        {
+        Contention[] aContention = getPartitionContention();
+        synchronized (Base.getCommonMonitor(System.identityHashCode(aContention) + iPartition))
+            {
+            Contention contention = aContention[iPartition];
+            if (contention != null && memberRejected != null && memberRejected == getThisMember()
+                    && isOwnershipEnabled())
+                {
+                PartitionControl control = getPartitionControl(iPartition);
+                if (control != null && control.m_fPrimaryTransferCancelled
+                        && control.getLockType() == PartitionControl.LOCK_NONE)
+                    {
+                    control.m_fPrimaryTransferCancelled = false;
+                    return null;
+                    }
+                }
+            return contention;
+            }
+        }
     
     // Accessor for the property "PartitionControl"
     /**
@@ -21720,6 +21746,9 @@ public abstract class PartitionedService
          * @volatile
          */
         private volatile int __m_PartitionState;
+
+        // one retry for a rejection registered after an outgoing transfer was cancelled
+        private volatile boolean m_fPrimaryTransferCancelled;
         
         /**
          * Property PendingBackups
@@ -23199,6 +23228,10 @@ public abstract class PartitionedService
                 try
                     {
                     fLocked = getGate().close(cWait);
+                    if (fLocked)
+                        {
+                        m_fPrimaryTransferCancelled = false;
+                        }
                     }
                 finally
                     {
@@ -23832,6 +23865,7 @@ public abstract class PartitionedService
             //       gate is still closed) to avoid deadlock.
             java.util.Queue   queueActions = getUnlockActions(); // dirty read
             boolean fActioned    = false;
+            boolean fCancelled;
             while (true)
                 {
                 // Run any unlock actions that may have been registered
@@ -23871,14 +23905,22 @@ public abstract class PartitionedService
                             fActioned &= enter(0L);
                             }
             
+                        fCancelled = fRollBack && getLockType() == LOCK_PRIMARY_XFER_OUT;
                         setLockType(LOCK_NONE);
                         getGate().open();
+                        m_fPrimaryTransferCancelled = fCancelled;
             
                         break;
                         }
                     }
                 }
             
+            if (fCancelled)
+                {
+                // no ownership change will wake the local waiters
+                getService().clearContention(getPartitionId());
+                }
+
             if (fActioned)
                 {
                 onProcessedActions();
