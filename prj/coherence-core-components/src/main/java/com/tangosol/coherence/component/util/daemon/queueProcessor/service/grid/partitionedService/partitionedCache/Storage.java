@@ -15425,6 +15425,11 @@ public class Storage
                 if (mapCCM != null)
                     {
                     cExpiry = mapCCM.getExpiryDelay();
+                    if (cExpiry == 0L && isExpireChanged())
+                        {
+                        // an explicit reset must clear an existing finite deadline
+                        cExpiry = CacheMap.EXPIRY_NEVER;
+                        }
                     }
                 }
             else if (cExpiry != CacheMap.EXPIRY_NEVER && !isExpireChanged())
@@ -17452,9 +17457,10 @@ public class Storage
                     long cBMExpiry = storage.getBackingMapExpiryDelay();
 
                     if ((cEntryExpiry == CacheMap.EXPIRY_NEVER || cEntryExpiry == CacheMap.EXPIRY_DEFAULT) &&
-                        cBMExpiry == CacheMap.EXPIRY_NEVER)
+                        cBMExpiry == CacheMap.EXPIRY_NEVER &&
+                        (binEntry == null || !binEntry.isExpireChanged()))
                         {
-                        // the entry expiry is "never", and so is the backing-map default; no need to decorate
+                        // an explicit reset still needs a decoration to clear the backup deadline
                         }
                     else
                         {
