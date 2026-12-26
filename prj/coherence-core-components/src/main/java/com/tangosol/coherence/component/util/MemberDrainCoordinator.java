@@ -574,6 +574,7 @@ public final class MemberDrainCoordinator
         {
         String certificate = null;
         List<String> blockers = new ArrayList<>();
+        List<String> pendingCloses = new ArrayList<>();
         List<Map<String, Object>> progress = new ArrayList<>();
         Map<String, Map<String, Object>> policy = policies(old);
         String target = (String) old.get("targetUid");
@@ -633,13 +634,17 @@ public final class MemberDrainCoordinator
                 {
                 blockers.add("OWNERSHIP_RECONCILING: " + name);
                 }
+            if (Boolean.TRUE.equals(local.get("journalClosesPending")))
+                {
+                pendingCloses.add("JOURNAL_CLOSE_PENDING: " + name);
+                }
             empty &= owners == 0 && number(local, "localOwners") == 0 && transfers == 0;
             progress.add(Map.of("service", name, "remainingOwnership", number(local, "localOwners"),
                     "transferParticipants", transfers, "requiredBackups", required.get("backups"),
                     "requiredStrength", required.get("strength"), "capacityEstimate", "unavailable"));
             }
         State next;
-        boolean ready = blockers.isEmpty() && empty;
+        boolean ready = blockers.isEmpty() && empty && pendingCloses.isEmpty();
         if (state(old) == State.DRAINED)
             {
             next = State.DRAINED;
@@ -654,7 +659,7 @@ public final class MemberDrainCoordinator
             {
             next = State.BLOCKED;
             }
-        else if (!empty)
+        else if (!empty || !pendingCloses.isEmpty())
             {
             next = State.DRAINING;
             }
@@ -666,6 +671,8 @@ public final class MemberDrainCoordinator
                     ? State.DRAINED : State.DRAINING;
             ready = next == State.DRAINED;
             }
+        // cleanup delays completion, but must not suspend partition evacuation
+        blockers.addAll(pendingCloses);
         List<String> reasons = new ArrayList<>(new TreeSet<>(blockers));
         if (state(old) == next && Objects.equals(old.get("readyToStop"), ready)
                 && Objects.equals(old.get("blockers"), reasons) && Objects.equals(old.get("services"), progress)
@@ -888,6 +895,7 @@ public final class MemberDrainCoordinator
         result.put("targetOwners", targetOwners);
         result.put("eligibleCount", eligible);
         result.put("eligibleStrength", eligibleStrength);
+        result.put("journalClosesPending", service.hasPendingJournalCloses());
         result.put("transferring", service.isOwnershipChangeInProgress() || service.isDistributionInProgress()
                 || service.getPartitionConfigMap().getPendingConfigRequestCount() > 0
                 || service.isRecoveryInProgress() || service.isRestoreInProgress());
@@ -1121,7 +1129,8 @@ public final class MemberDrainCoordinator
                         if (current)
                             {
                             PartitionedService partitioned = (PartitionedService) service;
-                            current &= partitioned.calculateThisOwnership(true) == 0 && partitioned.calculateThisOwnership(false) == 0;
+                            current &= partitioned.calculateThisOwnership(true) == 0 && partitioned.calculateThisOwnership(false) == 0
+                                    && !partitioned.hasPendingJournalCloses();
                             }
                         }
                     }

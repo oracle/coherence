@@ -172,6 +172,18 @@ public abstract class PartitionedService
         extends    com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid
         implements com.tangosol.net.PartitionedService
     {
+    /**
+     * Whether backup journal cleanup prevents safe member drain completion.
+     *
+     * @return true while a sealed file is closing or has failed to close
+     */
+    public boolean hasPendingJournalCloses()
+        {
+        PersistenceControl control = getPersistenceControl();
+        return control != null && SafePersistenceWrappers.unwrap(control.getBackupManager())
+                instanceof JournalPersistenceManager manager && manager.hasPendingCloses();
+        }
+
     /** Live replicas remain visible; drain only changes final eligibility. */
     public java.util.Set<com.tangosol.net.Member> getOwnershipDrainingMembers()
         {
@@ -27877,9 +27889,9 @@ public abstract class PartitionedService
 
                 int               nPartition = GUIDHelper.getPartition(store.getId());
                 PartitionedService.PartitionControl ctrl       = service.getPartitionControl(nPartition);
-                int               nLockState = ctrl.getLockType();
-            
-                if (ctrl.isLocked() && nLockState == PartitionedService.PartitionControl.LOCK_PERSISTENCE)
+                int               nLockState = ctrl == null ? 0 : ctrl.getLockType();
+
+                if (ctrl != null && ctrl.isLocked() && nLockState == PartitionedService.PartitionControl.LOCK_PERSISTENCE)
                     {
                     throw e;
                     }
@@ -28485,6 +28497,19 @@ public abstract class PartitionedService
         public void setBackupManager(com.oracle.coherence.persistence.PersistenceManager managerBackup)
             {
             __m_BackupManager = managerBackup;
+            if (SafePersistenceWrappers.unwrap(managerBackup) instanceof JournalPersistenceManager manager)
+                {
+                PartitionedService service = (PartitionedService) get_Module();
+                manager.enableAsyncClose(failure ->
+                    service.getContinuations().wrapAsMessage(result ->
+                        {
+                        // a late failure belongs to the original manager incarnation
+                        if (getBackupManager() == managerBackup)
+                            {
+                            onActivePersistenceFailure((PersistenceException) result);
+                            }
+                        }).proceed(failure));
+                }
             }
         
         // Accessor for the property "Disabled"
