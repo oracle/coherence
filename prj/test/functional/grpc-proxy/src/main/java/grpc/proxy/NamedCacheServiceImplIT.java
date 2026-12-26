@@ -67,12 +67,15 @@ import com.tangosol.util.ValueExtractor;
 import com.tangosol.util.aggregator.Count;
 import com.tangosol.util.aggregator.ReducerAggregator;
 
+import com.tangosol.util.comparator.ExtractorComparator;
+import com.tangosol.util.comparator.InverseComparator;
 import com.tangosol.util.comparator.SafeComparator;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.UniversalExtractor;
 
 import com.tangosol.util.filter.EqualsFilter;
 import com.tangosol.util.filter.InKeySetFilter;
+import com.tangosol.util.filter.LimitFilter;
 import com.tangosol.util.filter.MapEventFilter;
 
 import com.tangosol.util.processor.ExtractorProcessor;
@@ -1002,6 +1005,166 @@ public class NamedCacheServiceImplIT
 
         List<Map.Entry<String, Integer>> oResult = toList(observer.values(), serializer);
         assertThat(oResult, is(expectedList));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPreserveComparatorOrderForSignedAndDuplicateValues(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        String                       sCacheName = "sorted-signed-values";
+        NamedCache<String, Integer> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        int[] anValue = {-69, 75, -1, 3, 2048, 999, 128, -57, 3};
+        for (int i = 0; i < anValue.length; i++)
+            {
+            cache.put("key-" + i, anValue[i]);
+            }
+
+        Filter<Integer>     filter     = Filters.greater(Extractors.identity(), -1000);
+        Comparator<Integer> comparator = new ExtractorComparator<>(IdentityExtractor.INSTANCE());
+        List<Integer>       expected   = Arrays.asList(-69, -57, -1, 3, 3, 75, 128, 999, 2048);
+        ByteString          filterBytes     = BinaryHelper.toByteString(filter, serializer);
+        ByteString          comparatorBytes = BinaryHelper.toByteString(comparator, serializer);
+        NamedCacheService   service         = createService();
+
+        TestStreamObserver<Entry> entryObserver = new TestStreamObserver<>();
+        service.entrySet(Requests.entrySet(sScope, sCacheName, serializerName, filterBytes, comparatorBytes), entryObserver);
+        assertThat(entryObserver.await(1, TimeUnit.MINUTES), is(true));
+        entryObserver.assertComplete().assertNoErrors();
+        assertThat(this.<String, Integer>toList(entryObserver.values(), serializer).stream()
+                .map(Map.Entry::getValue).collect(Collectors.toList()), is(expected));
+
+        TestStreamObserver<BytesValue> valuesObserver = new TestStreamObserver<>();
+        service.values(Requests.values(sScope, sCacheName, serializerName, filterBytes, comparatorBytes), valuesObserver);
+        assertThat(valuesObserver.await(1, TimeUnit.MINUTES), is(true));
+        valuesObserver.assertComplete().assertNoErrors();
+        List<Integer> actual = valuesObserver.values().stream()
+                .map(value -> (Integer) BinaryHelper.fromBytesValue(value, serializer))
+                .collect(Collectors.toList());
+        assertThat(actual, is(expected));
+
+        LimitFilter<Integer> pageFilter = new LimitFilter<>(filter, 3);
+        TestStreamObserver<Entry> pageObserver = new TestStreamObserver<>();
+        service.entrySet(Requests.entrySet(sScope, sCacheName, serializerName,
+                BinaryHelper.toByteString(pageFilter, serializer), comparatorBytes), pageObserver);
+        assertThat(pageObserver.await(1, TimeUnit.MINUTES), is(true));
+        pageObserver.assertComplete().assertNoErrors();
+        List<Integer> page = this.<String, Integer>toList(pageObserver.values(), serializer).stream()
+                .map(Map.Entry::getValue).collect(Collectors.toList());
+        assertThat(page, is(expected.subList(0, 3)));
+
+        TestStreamObserver<BytesValue> firstPageValuesObserver = new TestStreamObserver<>();
+        service.values(Requests.values(sScope, sCacheName, serializerName,
+                BinaryHelper.toByteString(pageFilter, serializer), comparatorBytes), firstPageValuesObserver);
+        assertThat(firstPageValuesObserver.await(1, TimeUnit.MINUTES), is(true));
+        firstPageValuesObserver.assertComplete().assertNoErrors();
+        List<Integer> firstPageValues = firstPageValuesObserver.values().stream()
+                .map(value -> (Integer) BinaryHelper.fromBytesValue(value, serializer)).collect(Collectors.toList());
+        assertThat(firstPageValues, is(expected.subList(0, 3)));
+
+        pageFilter.setPage(1);
+        TestStreamObserver<Entry> nextPageObserver = new TestStreamObserver<>();
+        service.entrySet(Requests.entrySet(sScope, sCacheName, serializerName,
+                BinaryHelper.toByteString(pageFilter, serializer), comparatorBytes), nextPageObserver);
+        assertThat(nextPageObserver.await(1, TimeUnit.MINUTES), is(true));
+        nextPageObserver.assertComplete().assertNoErrors();
+        List<Integer> nextPage = this.<String, Integer>toList(nextPageObserver.values(), serializer).stream()
+                .map(Map.Entry::getValue).collect(Collectors.toList());
+        assertThat(nextPage, is(expected.subList(3, 6)));
+
+        TestStreamObserver<BytesValue> pageValuesObserver = new TestStreamObserver<>();
+        service.values(Requests.values(sScope, sCacheName, serializerName,
+                BinaryHelper.toByteString(pageFilter, serializer), comparatorBytes), pageValuesObserver);
+        assertThat(pageValuesObserver.await(1, TimeUnit.MINUTES), is(true));
+        pageValuesObserver.assertComplete().assertNoErrors();
+        List<Integer> pageValues = pageValuesObserver.values().stream()
+                .map(value -> (Integer) BinaryHelper.fromBytesValue(value, serializer)).collect(Collectors.toList());
+        assertThat(pageValues, is(expected.subList(3, 6)));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPreserveSerializedNullValuesWhenSorting(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        String                     sCacheName = "sorted-null-values";
+        NamedCache<String, Integer> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        cache.put("three", 3);
+        cache.put("null", null);
+        cache.put("minus-one", -1);
+
+        Filter<Integer>     filter     = Filters.always();
+        Comparator<Integer> comparator = new ExtractorComparator<>(IdentityExtractor.INSTANCE());
+        ByteString          filterBytes     = BinaryHelper.toByteString(filter, serializer);
+        ByteString          comparatorBytes = BinaryHelper.toByteString(comparator, serializer);
+        ByteString          nullBytes       = BinaryHelper.toByteString(null, serializer);
+        NamedCacheService   service         = createService();
+
+        TestStreamObserver<Entry> entryObserver = new TestStreamObserver<>();
+        service.entrySet(Requests.entrySet(sScope, sCacheName, serializerName, filterBytes, comparatorBytes), entryObserver);
+        assertThat(entryObserver.await(1, TimeUnit.MINUTES), is(true));
+        entryObserver.assertComplete().assertNoErrors();
+        List<ByteString> encodedEntries = entryObserver.values().stream().map(Entry::getValue).collect(Collectors.toList());
+        assertThat(encodedEntries, is(Arrays.asList(nullBytes,
+                BinaryHelper.toByteString(-1, serializer), BinaryHelper.toByteString(3, serializer))));
+
+        TestStreamObserver<BytesValue> valuesObserver = new TestStreamObserver<>();
+        service.values(Requests.values(sScope, sCacheName, serializerName, filterBytes, comparatorBytes), valuesObserver);
+        assertThat(valuesObserver.await(1, TimeUnit.MINUTES), is(true));
+        valuesObserver.assertComplete().assertNoErrors();
+        List<ByteString> encodedValues = valuesObserver.values().stream().map(BytesValue::getValue).collect(Collectors.toList());
+        assertThat(encodedValues, is(Arrays.asList(nullBytes,
+                BinaryHelper.toByteString(-1, serializer), BinaryHelper.toByteString(3, serializer))));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPreserveExtractorComparatorOrderForEntriesAndValues(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        String                     sCacheName = "sorted-people";
+        NamedCache<String, Person> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        int[] anAge = {75, 44, 67, 52, 48, 80, 99, 61, 52};
+        for (int i = 0; i < anAge.length; i++)
+            {
+            cache.put("person-" + i, new Person("Person", "" + i, anAge[i], "unknown"));
+            }
+
+        Filter<Person>     filter    = Filters.greater(new UniversalExtractor<>("age"), 41);
+        Comparator<Person> ascending = new SafeComparator<>(new UniversalExtractor<>("age"));
+        assertPersonOrder(serializerName, serializer, sScope, sCacheName, filter, ascending,
+                Arrays.asList(44, 48, 52, 52, 61, 67, 75, 80, 99));
+        assertPersonOrder(serializerName, serializer, sScope, sCacheName, filter, new InverseComparator<>(ascending),
+                Arrays.asList(99, 80, 75, 67, 61, 52, 52, 48, 44));
+        }
+
+    private void assertPersonOrder(String serializerName, Serializer serializer, String sScope, String sCacheName,
+                                   Filter<Person> filter, Comparator<Person> comparator, List<Integer> expectedAges)
+            throws Exception
+        {
+        ByteString filterBytes     = BinaryHelper.toByteString(filter, serializer);
+        ByteString comparatorBytes = BinaryHelper.toByteString(comparator, serializer);
+        NamedCacheService service         = createService();
+
+        TestStreamObserver<Entry> entryObserver = new TestStreamObserver<>();
+        service.entrySet(Requests.entrySet(sScope, sCacheName, serializerName, filterBytes, comparatorBytes), entryObserver);
+        assertThat(entryObserver.await(1, TimeUnit.MINUTES), is(true));
+        entryObserver.assertComplete().assertNoErrors();
+        List<Integer> entryAges = this.<String, Person>toList(entryObserver.values(), serializer).stream()
+                .map(Map.Entry::getValue).map(Person::getAge).collect(Collectors.toList());
+        assertThat(entryAges, is(expectedAges));
+
+        TestStreamObserver<BytesValue> valuesObserver = new TestStreamObserver<>();
+        service.values(Requests.values(sScope, sCacheName, serializerName, filterBytes, comparatorBytes), valuesObserver);
+        assertThat(valuesObserver.await(1, TimeUnit.MINUTES), is(true));
+        valuesObserver.assertComplete().assertNoErrors();
+        List<Integer> valueAges = valuesObserver.values().stream()
+                .map(value -> (Person) BinaryHelper.fromBytesValue(value, serializer))
+                .map(Person::getAge).collect(Collectors.toList());
+        assertThat(valueAges, is(expectedAges));
         }
 
     // ----- Events ---------------------------------------------------------

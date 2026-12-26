@@ -499,8 +499,10 @@ public class NamedCacheServiceImpl
                 }
             else
                 {
-                holder.runAsync(holder.getAsyncCache().entrySet(filter, comparator))
-                        .handleAsync((h, err) -> ResponseHandlers.handleSetOfEntries(h, err, observer), f_executor);
+                CompletableFuture.supplyAsync(() -> SortedResultHelper.entrySet(holder, filter, comparator), f_executor)
+                        .handleAsync((entries, err) -> err == null
+                                ? ResponseHandlers.handleStream(entries, null, observer)
+                                : ResponseHandlers.handleError(err, observer), f_executor);
                 }
             }
         catch (Throwable t)
@@ -1226,9 +1228,10 @@ public class NamedCacheServiceImpl
                 }
             else
                 {
-                holder.runAsync(holder.getAsyncCache().values(filter, comparator))
-                        .handleAsync((h, err) -> ResponseHandlers.handleStream(h, err, observer), f_executor)
-                        .handleAsync((v, err) -> ResponseHandlers.handleError(err, observer), f_executor);
+                CompletableFuture.supplyAsync(() -> SortedResultHelper.values(holder, filter, comparator), f_executor)
+                        .handleAsync((values, err) -> err == null
+                                ? ResponseHandlers.handleStream(values, null, observer)
+                                : ResponseHandlers.handleError(err, observer), f_executor);
                 }
             }
         catch (Throwable t)
