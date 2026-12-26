@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>expiry-delta</cache-name><scheme-name>expiry-delta</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>expiry-delta</scheme-name>
+      <service-name>ExpiryDelta</service-name>
+      <thread-count>4</thread-count>
+      <partition-count>257</partition-count>
+      <backup-count>2</backup-count>
+      <backing-map-scheme>
+        <partitioned system-property="test.expiry.partitioned">false</partitioned>
+        <local-scheme><expiry-delay system-property="test.expiry.default">0</expiry-delay></local-scheme>
+      </backing-map-scheme>
+      <autostart>true</autostart>
+      <async-backup system-property="test.expiry.async">false</async-backup>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>
