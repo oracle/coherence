@@ -9935,7 +9935,7 @@ public class PartitionedCache
                             if (lCacheId != -1L)
                                 {
                                 mapCaches = new HashMap(
-                                    Collections.singletonMap(Long.valueOf(lCacheId), mapData));
+                                    Collections.singletonMap(Long.valueOf(lCacheId), mapCaches));
                                 lCacheId = -1L;
                                 }
             
