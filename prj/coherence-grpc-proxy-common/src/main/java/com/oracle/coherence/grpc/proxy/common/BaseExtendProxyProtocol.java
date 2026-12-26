@@ -16,6 +16,7 @@ import com.tangosol.coherence.component.net.extend.message.GrpcMessageWrapper;
 import com.tangosol.coherence.component.net.extend.message.response.GrpcResponse;
 
 import com.tangosol.coherence.component.net.extend.messageFactory.GrpcMessageFactory;
+import com.tangosol.coherence.component.net.extend.proxy.GrpcExtendProxy;
 
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.peer.acceptor.grpcAcceptor.GrpcChannel;
 
@@ -54,33 +55,56 @@ public abstract class BaseExtendProxyProtocol<Req extends Message, Resp extends 
     @Override
     protected void onRequestInternal(Req request, StreamObserver<Resp> observer)
         {
+        GrpcChannel<Resp> channel = null;
+        boolean fEntered = false;
         try
             {
-            int                           proxyId    = getProxyId(request);
-            GrpcChannel<Resp>             channel    = m_serviceProxy.getGrpcChannel();
-            Serializer                    serializer = getSerializer();
-            GrpcMessageFactory<Req, Resp> factory;
-            GrpcMessageWrapper            message;
+            int proxyId = getProxyId(request);
 
-            if (proxyId == 0)
+            // Coordinate admission with close, then hold the channel gate across receive.
+            // Channel.receive silently returns if it loses a race to channel close.
+            f_lock.lock();
+            try
                 {
-                factory = (GrpcMessageFactory<Req, Resp>) channel.getMessageFactory();
-                message = factory.createRequestMessage(request, serializer);
-                message.setChannel(channel);
-                }
-            else
-                {
-                GrpcChannel<Resp> subChannel = channel.getSubChannel(proxyId);
-                if (subChannel == null)
+                if (m_fClosed)
                     {
-                    throw new IllegalArgumentException("Invalid proxy id " + proxyId + " request=" + request);
+                    throw new IllegalStateException("this proxy channel is closed");
                     }
 
-                channel = subChannel;
-                factory = (GrpcMessageFactory<Req, Resp>) subChannel.getMessageFactory();
-                message = factory.createRequestMessage(request, serializer);
-                message.setChannel(subChannel);
+                GrpcExtendProxy<Resp> proxy = m_serviceProxy;
+                if (proxy == null)
+                    {
+                    throw new IllegalStateException("this proxy channel has no service channel");
+                    }
+
+                channel = proxy.getGrpcChannel();
+                if (channel == null)
+                    {
+                    throw new IllegalStateException("this proxy channel has no service channel");
+                    }
+
+                if (proxyId != 0)
+                    {
+                    GrpcChannel<Resp> subChannel = channel.getSubChannel(proxyId);
+                    if (subChannel == null)
+                        {
+                        throw new IllegalArgumentException("Invalid proxy id " + proxyId + " request=" + request);
+                        }
+                    channel = subChannel;
+                    }
+
+                channel.gateEnter();
+                fEntered = true;
                 }
+            finally
+                {
+                f_lock.unlock();
+                }
+
+            Serializer                    serializer = getSerializer();
+            GrpcMessageFactory<Req, Resp> factory    = (GrpcMessageFactory<Req, Resp>) channel.getMessageFactory();
+            GrpcMessageWrapper            message    = factory.createRequestMessage(request, serializer);
+            message.setChannel(channel);
 
             GrpcResponse response = message.getResponse();
             response.setProxyId(proxyId);
@@ -96,6 +120,13 @@ public abstract class BaseExtendProxyProtocol<Req extends Message, Resp extends 
                     .withDescription("Failed to process request")
                     .withCause(t)
                     .asRuntimeException());
+            }
+        finally
+            {
+            if (fEntered)
+                {
+                channel.gateExit();
+                }
             }
         }
 
