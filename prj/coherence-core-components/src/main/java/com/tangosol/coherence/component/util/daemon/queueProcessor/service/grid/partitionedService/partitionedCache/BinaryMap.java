@@ -3093,11 +3093,13 @@ public class BinaryMap
                     continue;
                     }
 
-                int      cSize = msgResponse.getSize();
-                Object[] aoKey = msgResponse.getKey();
-                Object[] aoVal = msgResponse.getValue();
+                // rejected partition jobs leave holes in local invokeAll responses
+                // scan the same slots as PartialMapResponse.write() does for remote results
+                Object[] aoKey  = msgResponse.getKey();
+                Object[] aoVal  = msgResponse.getValue();
+                int      cSlots = aoKey == null ? 0 : aoKey.length;
 
-                for (int i = 0; i < cSize; i++)
+                for (int i = 0; i < cSlots; i++)
                     {
                     if (aoKey[i] != null && aoVal[i] != null)
                         {
