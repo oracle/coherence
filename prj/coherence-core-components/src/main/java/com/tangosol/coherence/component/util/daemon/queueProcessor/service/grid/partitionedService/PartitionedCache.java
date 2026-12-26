@@ -2637,6 +2637,21 @@ public class PartitionedCache
         {
         return getBackupDeltaCompressor().extractDelta(bufOld, bufNew);
         }
+
+    /**
+     * Extract a backup delta, using an unchanged-value proof retained before
+     * expiry decoration. Custom compressors, including subclasses of the
+     * built-in compressor, retain their configured extraction behavior.
+     */
+    protected com.tangosol.io.ReadBuffer extractDelta(com.tangosol.io.ReadBuffer bufOld,
+            com.tangosol.io.ReadBuffer bufNew, boolean fValueUnchanged)
+        {
+        com.tangosol.io.DeltaCompressor compressor = getBackupDeltaCompressor();
+        return fValueUnchanged && bufOld != null
+                && compressor.getClass() == com.tangosol.io.DecorationOnlyDeltaCompressor.class
+            ? ((com.tangosol.io.DecorationOnlyDeltaCompressor) compressor).extractDecorationDelta(bufOld, bufNew)
+            : extractDelta(bufOld, bufNew);
+        }
     
     /**
      * Process any outstanding event from the ThreadLocal queue.
@@ -11095,7 +11110,7 @@ public class PartitionedCache
                 status.isAnyAction()
                     ? bufValueNew == null
                         ? Binary.EMPTY   // remove operation
-                        : extractDelta(binValueOld, bufValueNew)
+                        : extractDelta(binValueOld, bufValueNew, status.isBackupValueUnchanged())
                     : null);
         
             Object oHolder = status.getMapEventHolder();
@@ -11408,7 +11423,7 @@ public class PartitionedCache
             else if (status.isValueUpdated())
                 {
                 // Note: the extracted delta could be null for "no-diff"
-                msg.setValue(extractDelta(binValueOld, bufValueNew));
+                msg.setValue(extractDelta(binValueOld, bufValueNew, status.isBackupValueUnchanged()));
                 }
         
             if (ctx != null)

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -88,6 +88,57 @@ public class DecorationOnlyDeltaCompressor
             }
 
         return bufNew;
+        }
+
+    /**
+     * Extract a delta when the caller has proved that the intrinsic value is
+     * unchanged. Only decorations are compared; the value bytes are not read.
+     * The existing decoration-only wire format is used.
+     * <p>
+     * The caller must establish unchanged value content independently, for
+     * example by retaining the same immutable Binary before adding expiry.
+     * This method must not be used for arbitrary replacement values.
+     *
+     * @param bufOld  the old value, or null if no base is available
+     * @param bufNew  the new value with possibly changed decorations
+     *
+     * @return the decoration delta, null for no change, or the complete new
+     *         value when the old value is unavailable
+     *
+     * @since 27.01
+     */
+    public ReadBuffer extractDecorationDelta(ReadBuffer bufOld, ReadBuffer bufNew)
+        {
+        if (bufOld == null)
+            {
+            return bufNew;
+            }
+        if (bufOld == bufNew)
+            {
+            return null;
+            }
+
+        ReadBuffer[] abufOld = getDecorations(bufOld);
+        ReadBuffer[] abufNew = getDecorations(bufNew);
+        boolean      fSame   = true;
+
+        for (int i = 1, c = Math.max(abufOld.length, abufNew.length); i < c; ++i)
+            {
+            if (!Base.equals(i < abufOld.length ? abufOld[i] : null,
+                             i < abufNew.length ? abufNew[i] : null))
+                {
+                fSame = false;
+                break;
+                }
+            }
+
+        if (fSame)
+            {
+            return null;
+            }
+
+        abufNew[DECO_VALUE] = null;
+        return abufNew.length == 1 ? BIN_DECO_ONLY : decorate(BIN_DECO_ONLY, abufNew);
         }
 
     /**

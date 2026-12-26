@@ -16041,6 +16041,13 @@ public class Storage
         private volatile com.tangosol.io.ReadBuffer __m_MergedNewValue;
 
         /**
+         * Proof that the value retained for backup is the same immutable
+         * Binary as the old value before publication adds expiry metadata.
+         */
+        private boolean __m_BackupValueUnchanged;
+
+
+        /**
          * Property OldValue
          *
          * The original binary value associated with this EntryStatus
@@ -16579,6 +16586,7 @@ public class Storage
 
             ReadBuffer bufValueNew = getMergedNewValue();  // could be null for "remove"
             Binary     binValueOld = getOldValue();
+            boolean    fValueUnchanged = bufValueNew != null && bufValueNew == binValueOld;
 
             // compress the map-events
             setMapEventHolder(PartitionedCache.MapEvent.compressEventHolder(getMapEventHolder(), binValueOld, com.tangosol.util.ExternalizableHelper.asBinary(bufValueNew)));
@@ -16628,6 +16636,17 @@ public class Storage
                         }
                     }
                 }
+
+            // retain the proof after expiry decoration; never infer it from a caller flag
+            __m_BackupValueUnchanged = fValueUnchanged;
+            }
+
+        /**
+         * Return whether publication retained proof of unchanged value content.
+         */
+        public boolean isBackupValueUnchanged()
+            {
+            return __m_BackupValueUnchanged;
             }
 
         public void reset()
@@ -16743,6 +16762,7 @@ public class Storage
          */
         public void setMergedNewValue(com.tangosol.io.ReadBuffer bufValue)
             {
+            __m_BackupValueUnchanged = false;
             __m_MergedNewValue = bufValue;
             }
 
@@ -16754,6 +16774,7 @@ public class Storage
          */
         public void setOldValue(com.tangosol.util.Binary binValueOld)
             {
+            __m_BackupValueUnchanged = false;
             __m_OldValue = binValueOld;
             }
 

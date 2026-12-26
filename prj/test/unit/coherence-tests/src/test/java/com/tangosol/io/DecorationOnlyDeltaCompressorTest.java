@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.io;
@@ -134,6 +134,52 @@ public class DecorationOnlyDeltaCompressorTest
         bin2 = decorate(bin1, abinDeco4);
         testExtract(bin1, bin2);
         testExtract(bin2, bin1);
+        }
+
+    @Test
+    public void shouldExtractProvenDecorationsWithoutComparingValues()
+        {
+        DecorationOnlyDeltaCompressor compressor = new DecorationOnlyDeltaCompressor();
+        ReadBuffer payload = new ByteArrayReadBuffer(new byte[65536])
+            {
+            @Override
+            public boolean equals(Object other)
+                {
+                throw new AssertionError("Payload comparison");
+                }
+            };
+        ReadBuffer updated = encodeExpiry(payload, 123456L);
+        ReadBuffer delta = compressor.extractDecorationDelta(payload, updated);
+        assertTrue(delta.length() < 32);
+        assertEquals(updated.toBinary(), compressor.applyDelta(payload, delta).toBinary());
+        }
+
+    @Test
+    public void shouldPreserveDecorationSetsAndRemovals()
+        {
+        DecorationOnlyDeltaCompressor compressor = new DecorationOnlyDeltaCompressor();
+        Binary payload = str2bin("unchanged");
+        ReadBuffer[] values = {
+            payload,
+            encodeExpiry(payload, 1000L),
+            encodeExpiry(payload, -1L),
+            decorate(payload, DECO_STORE, str2bin("stored")),
+            decorate(encodeExpiry(payload, 2000L), DECO_CUSTOM, str2bin("custom")),
+            decorate(payload, DECO_ID_MAX, str2bin("last"))};
+        for (ReadBuffer old : values)
+            {
+            for (ReadBuffer next : values)
+                {
+                ReadBuffer delta = compressor.extractDecorationDelta(old, new Binary(next.toByteArray()));
+                assertEquals(next.toBinary(), compressor.applyDelta(old, delta).toBinary());
+                if (old.equals(next))
+                    {
+                    assertNull(delta);
+                    }
+                }
+            }
+        assertSame(payload, compressor.extractDecorationDelta(null, payload));
+        assertNull(compressor.extractDecorationDelta(payload, new Binary(payload.toByteArray())));
         }
 
     //@Test
