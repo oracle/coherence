@@ -9327,6 +9327,43 @@ public class PartitionedCache
         }
     
     /**
+     * Obtain a scheduled value together with its absolute cluster expiry.
+     * The configurable map can be a partition's leaf or a shared backing map.
+     * Synchronizing the snapshot also excludes concurrent LocalCache puts.
+     */
+    protected Binary getScheduledBackupValue(java.util.Map mapResource,
+            com.tangosol.net.cache.ConfigurableCacheMap mapCCM, Binary binKey)
+        {
+        if (mapCCM == null)
+            {
+            return (Binary) mapResource.get(binKey);
+            }
+
+        Binary binValue;
+        long   ldtExpiry;
+        synchronized (mapCCM)
+            {
+            com.tangosol.net.cache.ConfigurableCacheMap.Entry entry = mapCCM.getCacheEntry(binKey);
+            if (entry == null)
+                {
+                return null;
+                }
+
+            Object value = entry.getValue();
+            binValue = value instanceof Binary ? (Binary) value : (Binary) mapResource.get(binKey);
+            ldtExpiry = entry.getExpiryMillis();
+            }
+
+        if (binValue == null)
+            {
+            return null;
+            }
+        ldtExpiry = ldtExpiry == 0L ? com.tangosol.net.cache.CacheMap.EXPIRY_NEVER
+                : getClusterService().calcTimestamp(ldtExpiry);
+        return ExternalizableHelper.encodeExpiry(binValue, ldtExpiry).toBinary();
+        }
+
+    /**
      * Called on a daemon pool thread only.
      */
     public void onSendBackups(com.oracle.coherence.common.base.Continuation contProceed)
@@ -9414,28 +9451,29 @@ public class PartitionedCache
             
                         Set setKeys;
             
-                        Map mapResource = getStorage(lCacheIdCur).getBackingInternalCache();
+                        com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache.Storage storage = getStorage(lCacheIdCur);
+                        Map mapResource = storage.getBackingInternalCache();
+                        com.tangosol.net.cache.ConfigurableCacheMap mapCCM = storage.getConfigurableCacheMap(iPart);
             
-                        // send partition data for given cache id if threshold reached
-                        Map mapPendingBackupTotalSize = (Map) ctrlPart.getPendingBackupTotalSize();
-                        if (mapPendingBackupTotalSize != null &&
-                            ((Long) mapPendingBackupTotalSize.get(Long.valueOf(lCacheIdCur))).longValue() == Long.MAX_VALUE)
+                        boolean fFull;
+                        synchronized (laPendingBackups)
                             {
-                            setKeys = getStorage(lCacheIdCur).collectKeySet(iPart);
-                            synchronized (laPendingBackups)
+                            Map pending = (Map) laPendingBackups.remove(lCacheIdCur);
+                            setKeys = pending == null ? new java.util.HashSet()
+                                    : new java.util.HashSet(pending.keySet());
+                            Map sizes = (Map) ctrlPart.getPendingBackupTotalSize();
+                            Long size = sizes == null ? null : (Long) sizes.get(Long.valueOf(lCacheIdCur));
+                            fFull = size != null && size.longValue() == Long.MAX_VALUE;
+                            if (sizes != null)
                                 {
-                                laPendingBackups.remove(lCacheIdCur);
-                                }
-                            mapPendingBackupTotalSize.put(Long.valueOf(lCacheIdCur), Long.valueOf(0L));
-                            }
-                        else
-                            {
-                            synchronized (laPendingBackups)
-                                {
-                                setKeys = ((Map) laPendingBackups.remove(lCacheIdCur)).keySet();
+                                sizes.put(Long.valueOf(lCacheIdCur), Long.valueOf(0L));
                                 }
                             }
-            
+                        if (fFull)
+                            {
+                            setKeys.addAll(storage.collectKeySet(iPart));
+                            }
+
                         // initialize mapData appropriately based on single/multi cache mode
                         Map mapData = null;
                         if (lCacheId == 0L)
@@ -9467,7 +9505,7 @@ public class PartitionedCache
                         for (Iterator iterKeys = setKeys.iterator(); iterKeys.hasNext(); )
                             {
                             Binary binKey   = (Binary) iterKeys.next();
-                            Binary binValue = (Binary) mapResource.get(binKey);
+                            Binary binValue = getScheduledBackupValue(mapResource, mapCCM, binKey);
             
                             mapData.put(binKey, binValue == null
                                     ? Binary.EMPTY   // remove operation
@@ -12636,96 +12674,54 @@ public class PartitionedCache
         // should not enter here without a pool
         _assert(pool.isStarted());
         
-        // register the key to be backed up
         PartitionedCache.PartitionControl ctrlPartition = (PartitionedCache.PartitionControl) getPartitionControl(nPartition);
-        ConcurrentHashMap mapPendingBackupTotalSize = (ConcurrentHashMap) ctrlPartition.ensurePendingBackupTotalSize();
-        
-        if (mapPendingBackupTotalSize.get(Long.valueOf(lCacheId)) == null)
+        ConcurrentHashMap mapSizes = (ConcurrentHashMap) ctrlPartition.ensurePendingBackupTotalSize();
+        LongArray laPending = ctrlPartition.ensurePendingBackups();
+        com.tangosol.net.cache.ConfigurableCacheMap mapCCM = getStorage(lCacheId).getConfigurableCacheMap(nPartition);
+        com.tangosol.net.cache.ConfigurableCacheMap.Entry entry = mapCCM == null ? null : mapCCM.getCacheEntry(binKey);
+        long cEntryUnits = entry == null ? 0L : entry.getUnits();
+        long cThreshold = mapCCM == null ? Long.MAX_VALUE
+                : (long) mapCCM.getUnits() * getScheduledBackupsThreshold() / 100;
+
+        // retain every changed key, including deletions in a full refresh
+        synchronized (laPending)
             {
-            mapPendingBackupTotalSize.put(Long.valueOf(lCacheId), Long.valueOf(0L));
+            ConcurrentHashMap map = (ConcurrentHashMap) laPending.get(lCacheId);
+            if (map == null)
+                {
+                laPending.set(lCacheId, map = new ConcurrentHashMap());
+                }
+            map.put(binKey, binKey);
+            Long size = (Long) mapSizes.get(Long.valueOf(lCacheId));
+            long cPending = size == null ? 0L : size.longValue();
+            if (cPending != Long.MAX_VALUE)
+                {
+                mapSizes.put(Long.valueOf(lCacheId), Long.valueOf(cPending > cThreshold
+                        ? Long.MAX_VALUE : cPending + cEntryUnits));
+                }
+            }
+
+        PartitionedCache.SendBackupsTask task              = getSendBackupsTask();
+        long             cNextBackupMillis = 0L;
+        Object           oMonitor          = Base.getCommonMonitor(System.identityHashCode(this));
+        if (task == null)
+            {
+            synchronized (oMonitor)
+                {
+                task = getSendBackupsTask();
+                if (task == null)
+                    {
+                    setSendBackupsTask(
+                        task = (PartitionedCache.SendBackupsTask) _newChild("SendBackupsTask"));
+        
+                    cNextBackupMillis = getAsyncBackupInterval();
+                    }
+                }
             }
         
-        // manage threshold
-        // keep track of size of entry values, if over a certain percentage, send partition data for that cache Id
-        long lPendingBackupTotalSize = ((Long) mapPendingBackupTotalSize.get(Long.valueOf(lCacheId))).longValue();
-        
-        if (lPendingBackupTotalSize != Long.MAX_VALUE)
+        if (cNextBackupMillis > 0L)
             {
-            LongArray         laPendingBackups          = ctrlPartition.ensurePendingBackups();
-            ConcurrentHashMap map                       = (ConcurrentHashMap) laPendingBackups.get(lCacheId);
-            Storage          storage                   = getStorage(lCacheId);
-            com.tangosol.net.partition.PartitionAwareBackingMap              mapPABM                   = storage.getPartitionAwareBackingMap();
-            com.tangosol.net.cache.ConfigurableCacheMap               mapCCM                    = (com.tangosol.net.cache.ConfigurableCacheMap) (mapPABM == null ? null :
-                                                                     mapPABM.getPartitionMap(nPartition));
-        
-            if (mapCCM != null &&
-                lPendingBackupTotalSize > (mapCCM.getUnits() * getScheduledBackupsThreshold() / 100))
-                {
-                mapPendingBackupTotalSize.put(Long.valueOf(lCacheId), Long.valueOf(Long.MAX_VALUE));
-                if (map == null)
-                    {
-                    synchronized (laPendingBackups)
-                        {
-                        map = (ConcurrentHashMap) laPendingBackups.get(lCacheId);
-        
-                        if (map != null)
-                            {
-                            laPendingBackups.set(lCacheId, null);
-                            }
-                        }
-                    }
-                }
-            else
-                {
-                if (map == null)
-                    {
-                    synchronized (laPendingBackups)
-                        {
-                        map = (ConcurrentHashMap) laPendingBackups.get(lCacheId);
-        
-                        if (map == null)
-                            {
-                            laPendingBackups.set(lCacheId, map = new ConcurrentHashMap());
-                            }
-                        }
-                    }
-        
-        
-                map.put(binKey, binKey);
-        
-                if (mapCCM != null)
-                    {
-                    com.tangosol.net.cache.ConfigurableCacheMap.Entry entry = mapCCM.getCacheEntry(binKey);
-                    if (entry != null) // non-remove
-                        {
-                        mapPendingBackupTotalSize.put(Long.valueOf(lCacheId),
-                                Long.valueOf(lPendingBackupTotalSize + entry.getUnits()));
-                        }
-                    }
-                }
-        
-            PartitionedCache.SendBackupsTask task              = getSendBackupsTask();
-            long             cNextBackupMillis = 0L;
-            Object           oMonitor          = Base.getCommonMonitor(System.identityHashCode(this));
-            if (task == null)
-                {
-                synchronized (oMonitor)
-                    {
-                    task = getSendBackupsTask();
-                    if (task == null)
-                        {
-                        setSendBackupsTask(
-                            task = (PartitionedCache.SendBackupsTask) _newChild("SendBackupsTask"));
-        
-                        cNextBackupMillis = getAsyncBackupInterval();
-                        }
-                    }
-                }
-        
-            if (cNextBackupMillis > 0L)
-                {
-                pool.schedule(task, cNextBackupMillis);
-                }
+            pool.schedule(task, cNextBackupMillis);
             }
         }
     
