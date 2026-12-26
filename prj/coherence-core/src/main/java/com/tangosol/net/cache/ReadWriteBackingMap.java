@@ -3574,6 +3574,7 @@ public class ReadWriteBackingMap
         // otherwise store entries individually
         boolean fBatch   = mapControl.lock(ConcurrentMap.LOCK_ALL, 10L);
         Set     setBatch = fBatch ? new LinkedHashSet() : null;
+        Set     setErase = fBatch ? new LinkedHashSet() : null;
 
         try
             {
@@ -3585,7 +3586,7 @@ public class ReadWriteBackingMap
                     {
                     if (fBatch)
                         {
-                        setBatch.add(entry);
+                        (isErasePending(entry.getBinaryValue()) ? setErase : setBatch).add(entry);
                         }
                     else
                         {
@@ -3596,7 +3597,14 @@ public class ReadWriteBackingMap
                             // throw an exception if the RWBM is configured to do so; to
                             // preserve the behavior of the RWBM prior to COH-125, catch
                             // the exception and log a message
-                            store.store(entry, true);
+                            if (isErasePending(entry.getBinaryValue()))
+                                {
+                                store.erase(entry);
+                                }
+                            else
+                                {
+                                store.store(entry, true);
+                                }
                             }
                         catch (WrapperException e)
                             {
@@ -3619,6 +3627,34 @@ public class ReadWriteBackingMap
                 catch (WrapperException e)
                     {
                     Base.err(e);
+                    }
+                }
+            if (fBatch && !setErase.isEmpty())
+                {
+                if (store.isEraseAllSupported())
+                    {
+                    try
+                        {
+                        store.eraseAll(setErase);
+                        }
+                    catch (WrapperException e)
+                        {
+                        Base.err(e);
+                        }
+                    }
+                else
+                    {
+                    for (Object o : setErase)
+                        {
+                        try
+                            {
+                            store.erase((Entry) o);
+                            }
+                        catch (WrapperException e)
+                            {
+                            Base.err(e);
+                            }
+                        }
                     }
                 }
             }
