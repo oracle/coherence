@@ -902,7 +902,7 @@ class NamedCacheServiceImplTest
     @Test
     public void shouldHandleEntrySetErrorWithComparator() throws Exception
         {
-        when(m_testAsyncCache.entrySet(any(Filter.class), nullable(Comparator.class))).thenThrow(ERROR);
+        failSortedQuery();
 
         Filter<Binary>            filter          = new EqualsFilter<>("foo", "bar");
         ByteString                filterBytes     = BinaryHelper.toByteString(filter, SERIALIZER);
@@ -944,10 +944,9 @@ class NamedCacheServiceImplTest
         }
 
     @Test
-    public void shouldHandleEntrySetAsyncErrorWithComparator() throws Exception
+    public void shouldHandleEntrySetIterationErrorWithComparator() throws Exception
         {
-        CompletableFuture<Set<Map.Entry<Binary, Binary>>> failed = failedFuture(ERROR);
-        when(m_testAsyncCache.entrySet(any(Filter.class), any(Comparator.class))).thenReturn(failed);
+        failSortedResultIteration();
 
         Filter                    filter          = new EqualsFilter("foo", "bar");
         ByteString                filterBytes     = BinaryHelper.toByteString(filter, SERIALIZER);
@@ -1778,7 +1777,7 @@ class NamedCacheServiceImplTest
     @Test
     public void shouldHandleValuesWithComparatorError() throws Exception
         {
-        when(m_testAsyncCache.values(any(Filter.class), nullable(Comparator.class))).thenThrow(ERROR);
+        failSortedQuery();
 
         Comparator                     comparator  = new UniversalExtractor("foo");
         ByteString                     cmpBytes    = BinaryHelper.toByteString(comparator, SERIALIZER);
@@ -1820,10 +1819,9 @@ class NamedCacheServiceImplTest
         }
 
     @Test
-    public void shouldHandleValuesWithComparatorAsyncError() throws Exception
+    public void shouldHandleValuesWithComparatorIterationError() throws Exception
         {
-        CompletableFuture<Map> failed = failedFuture(ERROR);
-        when(m_testAsyncCache.values(any(Filter.class), nullable(Comparator.class))).thenReturn(failed);
+        failSortedResultIteration();
 
         Comparator                     comparator  = new UniversalExtractor("foo");
         ByteString                     cmpBytes    = BinaryHelper.toByteString(comparator, SERIALIZER);
@@ -1843,6 +1841,28 @@ class NamedCacheServiceImplTest
         }
 
     // ----- helper methods -------------------------------------------------
+
+    // Both sorted operations query entries on the logical cache, even for values.
+    private NamedCache<Binary, Binary> spyOnSortedQueryCache()
+        {
+        NamedCache<Binary, Binary> cache = spy(new CacheStub<>(TEST_CACHE_NAME, false));
+        doReturn(cache).when(m_testCCF).ensureCache(eq(TEST_CACHE_NAME), nullable(ClassLoader.class));
+        return cache;
+        }
+
+    private void failSortedQuery()
+        {
+        NamedCache<Binary, Binary> cache = spyOnSortedQueryCache();
+        doThrow(ERROR).when(cache).entrySet(any(Filter.class), any(Comparator.class));
+        }
+
+    private void failSortedResultIteration()
+        {
+        NamedCache<Binary, Binary> cache   = spyOnSortedQueryCache();
+        Set<?>                     entries = mock(Set.class);
+        when(entries.iterator()).thenThrow(ERROR);
+        doReturn(entries).when(cache).entrySet(any(Filter.class), any(Comparator.class));
+        }
 
     protected <T> CompletableFuture<T> failedFuture(Throwable t)
         {
