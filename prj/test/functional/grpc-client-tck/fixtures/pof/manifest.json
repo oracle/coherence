@@ -1,0 +1,679 @@
+{
+  "artifacts": [
+    {
+      "sha256": "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf",
+      "version": "26.10"
+    },
+    {
+      "sha256": "086dad4433727a2b2c95e71fe3b5d2850a657f113579f79d68f1f4baf3dbd375",
+      "version": "27.01-20261224.140646-50"
+    }
+  ],
+  "evolution": {
+    "expected": "account-v2-after-v1-edit",
+    "input": "account-v2",
+    "readerVersion": 1,
+    "update": {
+      "balance": "43"
+    }
+  },
+  "formatVersion": 1,
+  "invalid": [
+    {
+      "error": "framing",
+      "framedHex": "4101",
+      "id": "missing-marker"
+    },
+    {
+      "error": "framing",
+      "framedHex": "15154101",
+      "id": "double-framed-integer",
+      "type": "Integer"
+    },
+    {
+      "error": "truncated",
+      "framedHex": "15",
+      "id": "missing-root"
+    },
+    {
+      "error": "truncated",
+      "framedHex": "1541",
+      "id": "incomplete-int"
+    },
+    {
+      "error": "truncated",
+      "framedHex": "154e0241",
+      "id": "incomplete-string"
+    }
+  ],
+  "presence": [
+    {
+      "framedHex": "",
+      "present": false
+    },
+    {
+      "present": true,
+      "vector": "null"
+    },
+    {
+      "present": true,
+      "vector": "string-empty"
+    }
+  ],
+  "revision": "1.0.0",
+  "types": [
+    {
+      "id": 10001,
+      "name": "CompositeKey",
+      "properties": [
+        {
+          "default": null,
+          "index": 0,
+          "name": "tenant",
+          "type": "String"
+        },
+        {
+          "default": "0",
+          "index": 1,
+          "name": "id",
+          "type": "Long"
+        }
+      ],
+      "version": 0
+    },
+    {
+      "id": 10002,
+      "name": "Account",
+      "properties": [
+        {
+          "default": null,
+          "index": 0,
+          "name": "owner",
+          "type": "String"
+        },
+        {
+          "default": "0",
+          "index": 1,
+          "name": "balance",
+          "type": "Long"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "id": 10002,
+      "name": "Account",
+      "properties": [
+        {
+          "default": null,
+          "index": 0,
+          "name": "owner",
+          "type": "String"
+        },
+        {
+          "default": "0",
+          "index": 1,
+          "name": "balance",
+          "type": "Long"
+        },
+        {
+          "default": null,
+          "index": 2,
+          "name": "currency",
+          "type": "String"
+        }
+      ],
+      "version": 2
+    }
+  ],
+  "vectors": [
+    {
+      "canonical": true,
+      "framedHex": "1564",
+      "id": "null",
+      "rawHex": "64",
+      "type": "null",
+      "value": null
+    },
+    {
+      "canonical": true,
+      "framedHex": "154a00",
+      "id": "boolean-false",
+      "rawHex": "4a00",
+      "type": "Boolean",
+      "value": false
+    },
+    {
+      "canonical": true,
+      "framedHex": "154101",
+      "id": "integer-one",
+      "rawHex": "4101",
+      "type": "Integer",
+      "value": 1
+    },
+    {
+      "canonical": true,
+      "framedHex": "154201",
+      "id": "long-one",
+      "rawHex": "4201",
+      "type": "Long",
+      "value": "1"
+    },
+    {
+      "canonical": true,
+      "framedHex": "1541c001",
+      "id": "integer-negative-65",
+      "rawHex": "41c001",
+      "type": "Integer",
+      "value": -65
+    },
+    {
+      "canonical": true,
+      "framedHex": "154e00",
+      "id": "string-empty",
+      "rawHex": "4e00",
+      "type": "String",
+      "value": ""
+    },
+    {
+      "canonical": true,
+      "framedHex": "154e0141",
+      "id": "string-a",
+      "rawHex": "4e0141",
+      "type": "String",
+      "value": "A"
+    },
+    {
+      "canonical": true,
+      "framedHex": "154e066100f09f8c8d",
+      "id": "string-unicode-nul",
+      "rawHex": "4e066100f09f8c8d",
+      "type": "String",
+      "value": "a\u0000\ud83c\udf0d"
+    },
+    {
+      "canonical": true,
+      "framedHex": "15584b020001",
+      "id": "bytes-two",
+      "rawHex": "584b020001",
+      "type": "byte[]",
+      "value": [
+        0,
+        1
+      ]
+    },
+    {
+      "canonical": true,
+      "framedHex": "154c020001",
+      "id": "binary-two",
+      "rawHex": "4c020001",
+      "type": "Binary",
+      "value": [
+        0,
+        1
+      ]
+    },
+    {
+      "canonical": true,
+      "framedHex": "153d0040",
+      "id": "always-filter",
+      "rawHex": "3d0040",
+      "type": "AlwaysFilter",
+      "typeId": 61,
+      "value": {},
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "158f0100004114013d004040",
+      "id": "map-event-remove-always",
+      "rawHex": "8f0100004114013d004040",
+      "type": "MapEventFilter",
+      "typeId": 79,
+      "value": {
+        "mask": 20,
+        "predicate": "always"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "158f0100004129013d004040",
+      "id": "map-event-upsert-always",
+      "rawHex": "8f0100004129013d004040",
+      "type": "MapEventFilter",
+      "typeId": 79,
+      "value": {
+        "mask": 41,
+        "predicate": "always"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "158601000034004001410a40",
+      "id": "greater-identity-ten",
+      "rawHex": "8601000034004001410a40",
+      "type": "GreaterFilter",
+      "typeId": 70,
+      "value": {
+        "extractor": "IdentityExtractor",
+        "int32": 10
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "158f0100004114018601000034004001410a4040",
+      "id": "map-event-remove-gt10",
+      "rawHex": "8f0100004114018601000034004001410a4040",
+      "type": "MapEventFilter",
+      "typeId": 79,
+      "value": {
+        "mask": 20,
+        "predicate": "gt10"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "158f0100004129018601000034004001410a4040",
+      "id": "map-event-upsert-gt10",
+      "rawHex": "8f0100004129018601000034004001410a4040",
+      "type": "MapEventFilter",
+      "typeId": 79,
+      "value": {
+        "mask": 41,
+        "predicate": "gt10"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "15417f",
+      "id": "integer-minus-64",
+      "rawHex": "417f",
+      "type": "Integer",
+      "value": -64
+    },
+    {
+      "canonical": true,
+      "framedHex": "15413f",
+      "id": "integer-63",
+      "rawHex": "413f",
+      "type": "Integer",
+      "value": 63
+    },
+    {
+      "canonical": true,
+      "framedHex": "15418001",
+      "id": "integer-64",
+      "rawHex": "418001",
+      "type": "Integer",
+      "value": 64
+    },
+    {
+      "canonical": true,
+      "framedHex": "1541ffffffff0f",
+      "id": "integer-min",
+      "rawHex": "41ffffffff0f",
+      "type": "Integer",
+      "value": -2147483648
+    },
+    {
+      "canonical": true,
+      "framedHex": "154100",
+      "id": "integer-zero",
+      "rawHex": "4100",
+      "type": "Integer",
+      "value": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "1541bfffffff0f",
+      "id": "integer-max",
+      "rawHex": "41bfffffff0f",
+      "type": "Integer",
+      "value": 2147483647
+    },
+    {
+      "canonical": true,
+      "framedHex": "1542bfffffffffffffffff01",
+      "id": "long-max",
+      "rawHex": "42bfffffffffffffffff01",
+      "type": "Long",
+      "value": "9223372036854775807"
+    },
+    {
+      "canonical": true,
+      "framedHex": "1542ffffffffffffffffff01",
+      "id": "long-min",
+      "rawHex": "42ffffffffffffffffff01",
+      "type": "Long",
+      "value": "-9223372036854775808"
+    },
+    {
+      "canonical": true,
+      "framedHex": "154e0a6c656674007269676874",
+      "id": "string-embedded-nul",
+      "rawHex": "4e0a6c656674007269676874",
+      "type": "String",
+      "value": "left\u0000right"
+    },
+    {
+      "canonical": true,
+      "framedHex": "15584b00",
+      "id": "bytes-empty",
+      "rawHex": "584b00",
+      "type": "byte[]",
+      "value": []
+    },
+    {
+      "canonical": true,
+      "framedHex": "154c00",
+      "id": "binary-empty",
+      "rawHex": "4c00",
+      "type": "Binary",
+      "value": []
+    },
+    {
+      "canonical": true,
+      "framedHex": "155500",
+      "id": "list-empty",
+      "rawHex": "5500",
+      "type": "List",
+      "value": []
+    },
+    {
+      "canonical": true,
+      "framedHex": "155b00",
+      "id": "map-empty",
+      "rawHex": "5b00",
+      "type": "Map",
+      "value": {}
+    },
+    {
+      "canonical": false,
+      "framedHex": "15550441014e0374776f550241034e04666f75725b014e056974656d73550241054106",
+      "id": "list-nested",
+      "rawHex": "550441014e0374776f550241034e04666f75725b014e056974656d73550241054106",
+      "type": "List",
+      "value": [
+        1,
+        "two",
+        [
+          3,
+          "four"
+        ],
+        {
+          "items": [
+            5,
+            6
+          ]
+        }
+      ]
+    },
+    {
+      "canonical": false,
+      "framedHex": "155b024e066e756d62657241074e04746578744e05736576656e",
+      "id": "map-int-string",
+      "rawHex": "5b024e066e756d62657241074e04746578744e05736576656e",
+      "type": "Map",
+      "value": {
+        "number": 7,
+        "text": "seven"
+      }
+    },
+    {
+      "canonical": false,
+      "framedHex": "155b024e04746578744e05736576656e4e066e756d6265724107",
+      "id": "map-int-string-reversed",
+      "rawHex": "5b024e04746578744e05736576656e4e066e756d6265724107",
+      "type": "Map",
+      "value": {
+        "number": 7,
+        "text": "seven"
+      }
+    },
+    {
+      "canonical": true,
+      "framedHex": "15340040",
+      "id": "identity-extractor",
+      "rawHex": "340040",
+      "type": "IdentityExtractor",
+      "typeId": 52,
+      "value": "IdentityExtractor",
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "158401000034004001410740",
+      "id": "equals-filter",
+      "rawHex": "8401000034004001410740",
+      "type": "EqualsFilter",
+      "typeId": 68,
+      "value": {
+        "extractor": "IdentityExtractor",
+        "value": 7
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "15800300004e076765744e616d6540",
+      "id": "universal-extractor",
+      "rawHex": "800300004e076765744e616d6540",
+      "type": "UniversalExtractor",
+      "typeId": 192,
+      "value": {
+        "name": "getName"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "151c0040",
+      "id": "count-aggregator",
+      "rawHex": "1c0040",
+      "type": "Count",
+      "typeId": 28,
+      "value": "Count",
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "159f01000034004040",
+      "id": "extractor-processor",
+      "rawHex": "9f01000034004040",
+      "type": "ExtractorProcessor",
+      "typeId": 95,
+      "value": {
+        "extractor": "IdentityExtractor"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "152b000064016140",
+      "id": "safe-comparator",
+      "rawHex": "2b000064016140",
+      "type": "SafeComparator",
+      "typeId": 43,
+      "value": {
+        "kind": "safe-natural-order"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "151500004a000134004040",
+      "id": "raw-leading-marker",
+      "rawHex": "1500004a000134004040",
+      "type": "BigDecimalMax",
+      "typeId": 21,
+      "value": {
+        "extractor": "IdentityExtractor"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "154a01",
+      "id": "boolean-true",
+      "rawHex": "4a01",
+      "type": "Boolean",
+      "value": true
+    },
+    {
+      "canonical": true,
+      "framedHex": "1540ffff03",
+      "id": "short-min",
+      "rawHex": "40ffff03",
+      "type": "Short",
+      "value": -32768
+    },
+    {
+      "canonical": true,
+      "framedHex": "15443fc00000",
+      "id": "float-fraction",
+      "rawHex": "443fc00000",
+      "type": "Float",
+      "value": 1.5
+    },
+    {
+      "canonical": true,
+      "framedHex": "1545c002000000000000",
+      "id": "double-fraction",
+      "rawHex": "45c002000000000000",
+      "type": "Double",
+      "value": -2.25
+    },
+    {
+      "canonical": true,
+      "framedHex": "1558410340008001",
+      "id": "int-array-boundaries",
+      "rawHex": "58410340008001",
+      "type": "int[]",
+      "value": [
+        -1,
+        0,
+        64
+      ]
+    },
+    {
+      "canonical": true,
+      "framedHex": "155503644a014101",
+      "id": "list-null-boolean-integer",
+      "rawHex": "5503644a014101",
+      "type": "List",
+      "value": [
+        null,
+        true,
+        1
+      ]
+    },
+    {
+      "canonical": true,
+      "framedHex": "15919c0100004e04776573740142818080808080802040",
+      "id": "composite-key",
+      "rawHex": "919c0100004e04776573740142818080808080802040",
+      "type": "CompositeKey",
+      "typeId": 10001,
+      "value": {
+        "id": "9007199254740993",
+        "tenant": "west"
+      },
+      "version": 0
+    },
+    {
+      "canonical": true,
+      "framedHex": "15929c0101004e0341646101422a40",
+      "id": "account-v1",
+      "rawHex": "929c0101004e0341646101422a40",
+      "type": "Account",
+      "typeId": 10002,
+      "value": {
+        "balance": "42",
+        "owner": "Ada"
+      },
+      "version": 1
+    },
+    {
+      "canonical": true,
+      "framedHex": "15929c0102004e0341646101422a024e0345555240",
+      "id": "account-v2",
+      "rawHex": "929c0102004e0341646101422a024e0345555240",
+      "type": "Account",
+      "typeId": 10002,
+      "value": {
+        "balance": "42",
+        "currency": "EUR",
+        "owner": "Ada"
+      },
+      "version": 2
+    },
+    {
+      "canonical": true,
+      "framedHex": "15929c0102004e0341646101422b024e0345555240",
+      "id": "account-v2-after-v1-edit",
+      "rawHex": "929c0102004e0341646101422b024e0345555240",
+      "type": "Account",
+      "typeId": 10002,
+      "value": {
+        "balance": "43",
+        "currency": "EUR",
+        "owner": "Ada"
+      },
+      "version": 2
+    }
+  ],
+  "view": {
+    "events": [
+      {
+        "action": "ignore",
+        "new": 8,
+        "old": null
+      },
+      {
+        "action": "upsert",
+        "new": 12,
+        "old": null
+      },
+      {
+        "action": "ignore",
+        "new": null,
+        "old": 9
+      },
+      {
+        "action": "ignore",
+        "new": 8,
+        "old": 9
+      },
+      {
+        "action": "upsert",
+        "new": 12,
+        "old": 9
+      },
+      {
+        "action": "remove",
+        "new": null,
+        "old": 11
+      },
+      {
+        "action": "remove",
+        "new": 8,
+        "old": 11
+      },
+      {
+        "action": "upsert",
+        "new": 12,
+        "old": 11
+      }
+    ],
+    "masks": {
+      "remove": 20,
+      "upsert": 41
+    },
+    "predicate": "gt10"
+  }
+}
