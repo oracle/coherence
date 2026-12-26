@@ -35,7 +35,11 @@ import com.tangosol.internal.util.security.RemoteInstallGate;
 import com.tangosol.io.Serializer;
 import com.tangosol.io.SerializationRole;
 
+import com.tangosol.net.BackingMapManager;
+import com.tangosol.net.BackingMapManagerContext;
+import com.tangosol.net.CacheService;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
 import com.tangosol.net.cache.CacheEvent;
 import com.tangosol.net.grpc.GrpcDiagnosticsPolicy;
 
@@ -43,12 +47,15 @@ import com.tangosol.util.AbstractMapListener;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ConcurrentMap;
 import com.tangosol.util.Converter;
+import com.tangosol.util.ConverterCollections;
+import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
 import com.tangosol.util.MapEvent;
 import com.tangosol.util.MapListener;
 import com.tangosol.util.MapListenerSupport;
 import com.tangosol.util.MapTrigger;
 import com.tangosol.util.MapTriggerListener;
+import com.tangosol.util.NullImplementation;
 import com.tangosol.util.SegmentedConcurrentMap;
 import com.tangosol.util.filter.InKeySetFilter;
 
@@ -758,6 +765,7 @@ public class MapListenerProxy
      */
     protected MapEventResponse createMapEventResponse(MapEvent<?, ?> mapEvent)
         {
+        CacheRequestHolder<MapListenerRequest, Void> holder = m_holder;
         int              nEventId     = mapEvent.getId();
         Object           oKey         = mapEvent.getKey();
         Integer          nFlags       = f_mapKeys.get(oKey);
@@ -805,7 +813,14 @@ public class MapListenerProxy
                                  ? CacheEvent.TransformationState.TRANSFORMABLE.ordinal()
                                  : evtCache.getTransformationState().ordinal();
 
-        Serializer serializer = m_holder.getSerializer();
+        Serializer serializer = holder.getSerializer();
+        boolean fBinaryEvent = !fKeyLite && fFilterLite && !fPriming
+                && !(unwrapped instanceof MapListenerSupport.FilterEvent)
+                && evtCache != null && !evtCache.isPriming()
+                && evtCache.getTransformationState() != CacheEvent.TransformationState.TRANSFORMED
+                && serializer == holder.getCacheSerializer()
+                && isPassThruBinaryEvent(holder, mapEvent);
+
         MapEventResponse.Builder builder = MapEventResponse.newBuilder()
                 .setId(nEventId)
                 .addAllFilterIds(colFilterIds)
@@ -814,6 +829,22 @@ public class MapListenerProxy
                 .setTransformationStateValue(transformationState)
                 .setPriming(evtCache != null && evtCache.isPriming());
 
+        if (fBinaryEvent)
+            {
+            Object oNew = unwrapped.getNewValue();
+            Object oOld = unwrapped.getOldValue();
+            if ((oNew == null || oNew instanceof Binary) && (oOld == null || oOld instanceof Binary))
+                {
+                Binary binNull = getSerializedNull(serializer);
+                if (binNull != null)
+                    {
+                    // v0 represents explicit null with an empty event field
+                    builder.setNewValue(toEventValue((Binary) oNew, binNull));
+                    builder.setOldValue(toEventValue((Binary) oOld, binNull));
+                    return builder.build();
+                    }
+                }
+            }
 
         if (!fKeyLite || !fFilterLite || fPriming)
             {
@@ -834,6 +865,136 @@ public class MapListenerProxy
             }
 
         return builder.build();
+        }
+
+    /**
+     * Return whether the event wrappers use only the cache's internal value converter.
+     *
+     * @param holder  the request holder for this event
+     * @param event   the event received by this listener
+     *
+     * @return {@code true} if the event values are in the cache's internal format
+     */
+    private boolean isPassThruBinaryEvent(CacheRequestHolder<MapListenerRequest, Void> holder,
+                                          MapEvent<?, ?> event)
+        {
+        if (!(event instanceof ConverterCollections.ConverterMapEvent<?, ?>))
+            {
+            return false;
+            }
+
+        NamedCache<?, ?> cache = holder.getNonPassThruCache();
+        CacheService service = cache.getCacheService();
+        if (!(service instanceof PartitionedService))
+            {
+            return false;
+            }
+
+        BackingMapManager manager = service.getBackingMapManager();
+        if (manager == null)
+            {
+            return false;
+            }
+
+        BackingMapManagerContext context = manager.getContext();
+        if (context == null)
+            {
+            return false;
+            }
+
+        Converter<?, ?> converterInternal = context.getValueFromInternalConverter();
+        if (converterInternal == null)
+            {
+            return false;
+            }
+
+        // converter instances can be recreated for different class loaders
+        Class<?> classInternal = converterInternal.getClass();
+        boolean fInternalConverter = false;
+        while (event instanceof ConverterCollections.ConverterMapEvent<?, ?>)
+            {
+            ConverterCollections.ConverterMapEvent<?, ?> eventConverter =
+                    (ConverterCollections.ConverterMapEvent<?, ?>) event;
+            Converter<?, ?> converter = eventConverter.getConverterValueUp();
+            if (converter == NullImplementation.getConverter())
+                {
+                event = eventConverter.getMapEvent();
+                }
+            else if (!fInternalConverter && converter.getClass() == classInternal)
+                {
+                fInternalConverter = true;
+                event = eventConverter.getMapEvent();
+                }
+            else
+                {
+                return false;
+                }
+            }
+
+        return fInternalConverter && event instanceof CacheEvent;
+        }
+
+    /**
+     * Return the serialized null value, computing it once for this listener.
+     *
+     * @param serializer  the serializer used for event values
+     *
+     * @return the serialized null value, or {@code null} if the serializer cannot produce it
+     */
+    private Binary getSerializedNull(Serializer serializer)
+        {
+        if (!m_fNullSerialized)
+            {
+            synchronized (this)
+                {
+                if (!m_fNullSerialized)
+                    {
+                    try
+                        {
+                        m_binNull = ExternalizableHelper.toBinary(null, serializer);
+                        }
+                    catch (RuntimeException e)
+                        {
+                        m_binNull = null;
+                        }
+                    m_fNullSerialized = true;
+                    }
+                }
+            }
+        return m_binNull;
+        }
+
+    /**
+     * Return event bytes with the v0 null representation.
+     *
+     * @param value     the binary event value
+     * @param binNull   the serialized null value
+     *
+     * @return the event value bytes
+     */
+    private ByteString toEventValue(Binary value, Binary binNull)
+        {
+        if (value == null)
+            {
+            return ByteString.EMPTY;
+            }
+
+        Binary binary = undecorate(value);
+        return binNull.equals(binary) ? ByteString.EMPTY : BinaryHelper.toByteString(binary);
+        }
+
+    /**
+     * Remove any decorations from a binary value.
+     *
+     * @param binary  the binary value
+     *
+     * @return the undecorated binary value, or {@code null} if the input is {@code null}
+     */
+    private Binary undecorate(Binary binary)
+        {
+        return binary != null && ExternalizableHelper.isDecorated(binary)
+                ? ExternalizableHelper.getUndecorated(binary)
+                : binary;
         }
 
     /**
@@ -1182,6 +1343,12 @@ public class MapListenerProxy
      * that can convert between different serialization formats.
      */
     protected CacheRequestHolder<MapListenerRequest, Void> m_holder;
+
+    /** Whether the serialized null value has been computed. */
+    private volatile boolean m_fNullSerialized;
+
+    /** The serialized null value for the request serializer. */
+    private Binary m_binNull;
 
     /**
      * Wrapper map event listener. This listener registration should force a synthetic
