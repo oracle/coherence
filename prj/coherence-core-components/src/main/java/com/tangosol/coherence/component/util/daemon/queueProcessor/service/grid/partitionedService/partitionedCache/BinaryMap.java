@@ -4901,11 +4901,10 @@ public class BinaryMap
         // import java.util.Map;
         // import java.util.Map$Entry as java.util.Map.Entry;
 
-        PartitionedCache       service      = getService();
-        PartitionedCache.Contention[] aContention  = (PartitionedCache.Contention[]) service.getPartitionContention();
-        int           nBaseMonitor = System.identityHashCode(aContention);
-        Thread        threadThis   = Thread.currentThread();
-        final long    WAIT_MILLIS  = 200L;
+        PartitionedCache service     = getService();
+        int              cPartitions = service.getPartitionContention().length;
+        Thread           threadThis  = Thread.currentThread();
+        final long       WAIT_MILLIS = 200L;
 
         int cRejected = mapRejected.size();
         if (cRejected == 0)
@@ -4919,7 +4918,7 @@ public class BinaryMap
         while (true)
             {
             List         listContentions = new LinkedList();
-            PartitionSet partsProcessed  = new PartitionSet(aContention.length);
+            PartitionSet partsProcessed  = new PartitionSet(cPartitions);
 
             for (Iterator iter = mapRejected.entrySet().iterator(); iter.hasNext();)
                 {
@@ -4932,14 +4931,8 @@ public class BinaryMap
                     }
                 partsProcessed.add(iPartition);
 
-                PartitionedCache.Contention contention;
-
-                // this synchronization is used only to flush the contention array content
-                synchronized (Base.getCommonMonitor(nBaseMonitor + iPartition))
-                    {
-                    contention = aContention[iPartition];
-                    }
-
+                Member memberOld = (Member) entry.getValue();
+                PartitionedCache.Contention contention = service.getContentionForWait(iPartition, memberOld);
                 if (contention == null)
                     {
                     cCleared++;
@@ -4948,7 +4941,6 @@ public class BinaryMap
                     }
 
                 // check if the owner has changed since the last [failed] attempt
-                Member memberOld = (Member) entry.getValue();
                 Member memberNew = service.getPrimaryOwner(iPartition);
                 if (memberNew != null && memberNew != memberOld)
                     {
