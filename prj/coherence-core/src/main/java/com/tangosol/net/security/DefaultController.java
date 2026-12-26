@@ -1052,7 +1052,12 @@ public final class DefaultController
                 sAlgorithm = xml.getSafeElement("signature-algorithm").getString(sAlgorithm);
                 }
             }
-        catch (Throwable e) {}
+        catch (Throwable e)
+            {
+            err("Unable to load DefaultController configuration;");
+            err(e);
+            err("Using default configuration.");
+            }
 
         try
             {
