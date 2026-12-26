@@ -2244,28 +2244,32 @@ public class PagedTopic
 
                         String            sCacheName   = PagedTopicCaches.Names.CONTENT.cacheNameForTopicName(sTopic);
                         ServiceConfig.Map map          = getServiceConfigMap();
-                        XmlElement         xmlElement  = (XmlElement) map.get(sCacheName);
-                        if (xmlElement == null || xmlElement.getSafeAttribute("id").getLong() != task.getCacheId())
+                        Map                mapConfig   = map.getMap();
+                        synchronized (mapConfig)
                             {
-                            return;
-                            }
-                        XmlValue           xmlChannels = xmlElement.getAttribute("channels");
+                            XmlElement xmlElement = (XmlElement) mapConfig.get(sCacheName);
+                            if (xmlElement == null || xmlElement.getSafeAttribute("id").getLong() != task.getCacheId())
+                                {
+                                return;
+                                }
+                            XmlValue xmlChannels = xmlElement.getAttribute("channels");
 
-                        if (xmlChannels == null)
-                            {
-                            xmlChannels = xmlElement.addAttribute("channels");
-                            }
-                        xmlChannels.setInt(cChannel);
-                        map.put(sCacheName, xmlElement);
+                            if (xmlChannels == null)
+                                {
+                                xmlChannels = xmlElement.addAttribute("channels");
+                                }
+                            xmlChannels.setInt(cChannel);
+                            map.put(sCacheName, xmlElement);
 
-                        if (cConfigMap != cChannel)
-                            {
-                            // only log if we actually changed the count, we may have only updated the config map
-                            Logger.config("Increased channel count for topic \"" + sTopic + "\" from "
-                                + cActual + " to " + cChannel + " requested by " + task.getMember());
-                            }
+                            if (cConfigMap != cChannel)
+                                {
+                                // only log if we actually changed the count, we may have only updated the config map
+                                Logger.config("Increased channel count for topic \"" + sTopic + "\" from "
+                                    + cActual + " to " + cChannel + " requested by " + task.getMember());
+                                }
 
-                        PagedTopicConfigMap.setChannelCount(getTopicConfigMap(), sTopic, cChannel, getChannelAllocationStrategy());
+                            PagedTopicConfigMap.setChannelCount(getTopicConfigMap(), sTopic, cChannel, getChannelAllocationStrategy());
+                            }
                         }
                     finally
                         {
