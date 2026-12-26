@@ -727,7 +727,13 @@ public class NamedTopicSubscriber<V>
         m_cWaitsLast          = cWaitNow;
         m_cNotifyLast         = cNotifyNow;
 
-        TopicChannel[] aChannel        = m_aChannel;
+        TopicChannel[] aChannel = m_aChannel;
+        if (aChannel == null)
+            {
+            // reconnect diagnostics can run before channel initialization
+            aChannel = new TopicChannel[0];
+            }
+
         long           cChannelsPolled = Arrays.stream(aChannel).filter(TopicChannel::isPolled).count();
         String         sChannelsPolled = Arrays.toString(Arrays.stream(aChannel).filter(TopicChannel::isPolled).mapToInt(TopicChannel::getId).toArray());
         long           cChannelsHit    = Arrays.stream(aChannel).filter(TopicChannel::isHit).count();
