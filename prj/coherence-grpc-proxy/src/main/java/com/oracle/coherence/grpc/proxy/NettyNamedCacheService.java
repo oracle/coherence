@@ -49,6 +49,7 @@ import com.oracle.coherence.grpc.messages.cache.v0.ValuesRequest;
 import com.oracle.coherence.grpc.proxy.common.v0.BaseNamedCacheServiceImpl;
 import com.oracle.coherence.grpc.proxy.common.v0.NamedCacheService;
 import com.oracle.coherence.grpc.proxy.common.v0.PagedQueryHelper;
+import com.oracle.coherence.grpc.proxy.common.v0.SortedResultHelper;
 
 import com.tangosol.internal.util.processor.BinaryProcessors;
 import com.tangosol.internal.util.security.RemoteInstallGate;
@@ -79,7 +80,6 @@ import java.util.stream.Collectors;
 
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleError;
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleErrorOrComplete;
-import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleSetOfEntries;
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleStream;
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleUnary;
 
@@ -325,8 +325,10 @@ public class NettyNamedCacheService
                 }
             else
                 {
-                holder.runAsync(holder.getAsyncCache().entrySet(filter, comparator))
-                        .handleAsync((h, err) -> handleSetOfEntries(h, err, observer), f_executor);
+                CompletableFuture.supplyAsync(() -> SortedResultHelper.entrySet(holder, filter, comparator), f_executor)
+                        .handleAsync((entries, err) -> err == null
+                                ? handleStream(entries, null, observer)
+                                : handleError(err, observer), f_executor);
                 }
             }
         catch (Throwable t)
@@ -950,9 +952,10 @@ public class NettyNamedCacheService
                 }
             else
                 {
-                holder.runAsync(holder.getAsyncCache().values(filter, comparator))
-                        .handleAsync((h, err) -> handleStream(h, err, observer), f_executor)
-                        .handleAsync((v, err) -> handleError(err, observer), f_executor);
+                CompletableFuture.supplyAsync(() -> SortedResultHelper.values(holder, filter, comparator), f_executor)
+                        .handleAsync((values, err) -> err == null
+                                ? handleStream(values, null, observer)
+                                : handleError(err, observer), f_executor);
                 }
             }
         catch (Throwable t)
