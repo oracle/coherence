@@ -65,6 +65,7 @@ import com.tangosol.io.SerializationRole;
 
 import com.tangosol.net.Member;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.cache.TypeAssertion;
 
 import com.tangosol.net.cache.CacheMap;
 
@@ -89,7 +90,6 @@ import io.grpc.stub.StreamObserver;
 
 import java.net.SocketException;
 
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -865,21 +865,22 @@ public class NamedCacheProxyProtocol
                     .build());
             };
 
-        Set<Map.Entry<Binary, Binary>> set;
         if (comparator == null)
             {
-            set = proxy.entrySet(filter);
+            Set<Map.Entry<Binary, Binary>> set = proxy.entrySet(filter);
+            for (Map.Entry<Binary, Binary> entry : set)
+                {
+                callback.accept(entry);
+                }
             }
         else
             {
-            set = proxy.entrySet(filter, comparator);
+            NamedCache<?, ?> cache = getNonPassThruCache(proxy);
+            for (Map.Entry<?, ?> entry : cache.entrySet(filter, comparator))
+                {
+                sendEntry(proxy, entry, observer);
+                }
             }
-
-        for (Map.Entry<Binary, Binary> entry : set)
-            {
-            callback.accept(entry);
-            }
-
         observer.onCompleted();
         }
 
@@ -911,30 +912,72 @@ public class NamedCacheProxyProtocol
         QueryRequest  query      = unpack(request, QueryRequest.class);
         Filter<?>     filter     = query.hasFilter() ? fromByteString(query.getFilter()) : AlwaysFilter.INSTANCE();
         Comparator<?> comparator = query.hasComparator() ? fromByteString(query.getComparator()) : null;
-        int           cacheId    = proxy.getCacheId();
 
         RemoteInstallGate.enforceCacheFilterInstall(filter, SerializationRole.GRPC, null);
         RemoteInstallGate.enforceCacheComparatorInstall(comparator, SerializationRole.GRPC, null);
-        Consumer<Binary> callback = binary ->
-            {
-            observer.onNext(NamedCacheResponse.newBuilder()
-                    .setCacheId(cacheId)
-                    .setType(ResponseType.Message)
-                    .setMessage(Any.pack(BinaryHelper.toBytesValue(binary)))
-                    .build());
-            };
-
-        Collection<Binary> values;
         if (comparator == null)
             {
-            values = proxy.values(filter);
+            Consumer<Binary> callback = binary -> sendValue(proxy, binary, observer);
+            proxy.values(filter).forEach(callback);
             }
         else
             {
-            values = proxy.values(filter, comparator);
+            NamedCache<?, ?> cache = getNonPassThruCache(proxy);
+            for (Map.Entry<?, ?> entry : cache.entrySet(filter, comparator))
+                {
+                sendValue(proxy, ExternalizableHelper.toBinary(entry.getValue(), getSerializer()), observer);
+                }
             }
-        values.forEach(callback);
         observer.onCompleted();
+        }
+
+    /**
+     * Obtain the non-pass-through cache used to execute object queries.
+     *
+     * @param proxy  the cache proxy
+     *
+     * @return the non-pass-through cache
+     */
+    protected NamedCache<?, ?> getNonPassThruCache(NamedCacheProxy proxy)
+        {
+        return m_ccf.ensureTypedCache(proxy.getCacheName(), m_ccf.getConfigClassLoader(), TypeAssertion.WITHOUT_TYPE_CHECKING);
+        }
+
+    /**
+     * Send an entry serialized using the protocol serializer.
+     *
+     * @param proxy     the cache proxy
+     * @param entry     the entry to send
+     * @param observer  the response observer
+     */
+    protected void sendEntry(NamedCacheProxy proxy, Map.Entry<?, ?> entry, StreamObserver<NamedCacheResponse> observer)
+        {
+        BinaryKeyAndValue keyAndValue = BinaryKeyAndValue.newBuilder()
+                .setKey(BinaryHelper.toByteString(ExternalizableHelper.toBinary(entry.getKey(), getSerializer())))
+                .setValue(BinaryHelper.toByteString(ExternalizableHelper.toBinary(entry.getValue(), getSerializer())))
+                .build();
+
+        observer.onNext(NamedCacheResponse.newBuilder()
+                .setCacheId(proxy.getCacheId())
+                .setType(ResponseType.Message)
+                .setMessage(Any.pack(keyAndValue))
+                .build());
+        }
+
+    /**
+     * Send a value serialized using the protocol serializer.
+     *
+     * @param proxy     the cache proxy
+     * @param value     the value to send
+     * @param observer  the response observer
+     */
+    protected void sendValue(NamedCacheProxy proxy, Binary value, StreamObserver<NamedCacheResponse> observer)
+        {
+        observer.onNext(NamedCacheResponse.newBuilder()
+                .setCacheId(proxy.getCacheId())
+                .setType(ResponseType.Message)
+                .setMessage(Any.pack(BinaryHelper.toBytesValue(value)))
+                .build());
         }
 
     protected void onRemove(NamedCacheProxy proxy, NamedCacheRequest request, StreamObserver<NamedCacheResponse> observer)
