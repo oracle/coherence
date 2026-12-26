@@ -68,6 +68,8 @@ import com.tangosol.util.MapIndex;
 import com.tangosol.util.ValueExtractor;
 import com.tangosol.util.aggregator.Count;
 import com.tangosol.util.aggregator.ReducerAggregator;
+import com.tangosol.util.comparator.ExtractorComparator;
+import com.tangosol.util.comparator.InverseComparator;
 import com.tangosol.util.comparator.SafeComparator;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.UniversalExtractor;
@@ -75,6 +77,7 @@ import com.tangosol.util.extractor.UniversalExtractor;
 import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.EqualsFilter;
 import com.tangosol.util.filter.InKeySetFilter;
+import com.tangosol.util.filter.LimitFilter;
 import com.tangosol.util.filter.MapEventFilter;
 import com.tangosol.util.processor.ExtractorProcessor;
 import grpc.proxy.GetEntryExpiry;
@@ -1081,6 +1084,167 @@ public class NamedCacheProxyProtocolIT
 
         List<Map.Entry<String, Integer>> listResult = toListOfEntries(list, serializer);
         assertThat(listResult, is(expectedList));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPreserveComparatorOrderForSignedAndDuplicateValues(String ignored, Serializer serializer, String sScope)
+            throws Exception
+        {
+        String                       sCacheName = ensureUniqueName("sorted-signed-values");
+        NamedCache<String, Integer> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        int[] anValue = {-69, 75, -1, 3, 2048, 999, 128, -57, 3};
+        for (int i = 0; i < anValue.length; i++)
+            {
+            cache.put("key-" + i, anValue[i]);
+            }
+
+        Filter<Integer>     filter     = Filters.greater(Extractors.identity(), -1000);
+        Comparator<Integer> comparator = new ExtractorComparator<>(IdentityExtractor.INSTANCE());
+        List<Integer>       expected   = Arrays.asList(-69, -57, -1, 3, 3, 75, 128, 999, 2048);
+        QueryRequest request = QueryRequest.newBuilder()
+                .setFilter(BinaryHelper.toByteString(filter, serializer))
+                .setComparator(BinaryHelper.toByteString(comparator, serializer))
+                .build();
+
+        List<NamedCacheResponse> entries = querySorted(serializer, sScope, sCacheName, NamedCacheRequestType.QueryEntries, request);
+        List<Integer> entryValues = this.<String, Integer>toListOfEntries(entries, serializer).stream()
+                .map(Map.Entry::getValue).collect(Collectors.toList());
+        assertThat(entryValues, is(expected));
+
+        List<NamedCacheResponse> values = querySorted(serializer, sScope, sCacheName, NamedCacheRequestType.QueryValues, request);
+        List<Integer> actual = values.stream()
+                .map(response -> unpack(response.getMessage(), BytesValue.class))
+                .map(value -> (Integer) BinaryHelper.fromBytesValue(value, serializer))
+                .collect(Collectors.toList());
+        assertThat(actual, is(expected));
+
+        LimitFilter<Integer> pageFilter = new LimitFilter<>(filter, 3);
+        QueryRequest pageRequest = QueryRequest.newBuilder()
+                .setFilter(BinaryHelper.toByteString(pageFilter, serializer))
+                .setComparator(BinaryHelper.toByteString(comparator, serializer))
+                .build();
+        List<NamedCacheResponse> pageEntries = querySorted(serializer, sScope, sCacheName,
+                NamedCacheRequestType.QueryEntries, pageRequest);
+        List<Integer> page = this.<String, Integer>toListOfEntries(pageEntries, serializer).stream()
+                .map(Map.Entry::getValue).collect(Collectors.toList());
+        assertThat(page, is(expected.subList(0, 3)));
+
+        List<NamedCacheResponse> pageValues = querySorted(serializer, sScope, sCacheName,
+                NamedCacheRequestType.QueryValues, pageRequest);
+        List<Integer> pageValueList = pageValues.stream()
+                .map(response -> unpack(response.getMessage(), BytesValue.class))
+                .map(value -> (Integer) BinaryHelper.fromBytesValue(value, serializer))
+                .collect(Collectors.toList());
+        assertThat(pageValueList, is(expected.subList(0, 3)));
+
+        pageFilter.setPage(1);
+        QueryRequest nextPageRequest = QueryRequest.newBuilder()
+                .setFilter(BinaryHelper.toByteString(pageFilter, serializer))
+                .setComparator(BinaryHelper.toByteString(comparator, serializer))
+                .build();
+        List<NamedCacheResponse> nextPageEntries = querySorted(serializer, sScope, sCacheName,
+                NamedCacheRequestType.QueryEntries, nextPageRequest);
+        List<Integer> nextPage = this.<String, Integer>toListOfEntries(nextPageEntries, serializer).stream()
+                .map(Map.Entry::getValue).collect(Collectors.toList());
+        assertThat(nextPage, is(expected.subList(3, 6)));
+
+        List<NamedCacheResponse> nextPageValues = querySorted(serializer, sScope, sCacheName,
+                NamedCacheRequestType.QueryValues, nextPageRequest);
+        List<Integer> nextPageValueList = nextPageValues.stream()
+                .map(response -> unpack(response.getMessage(), BytesValue.class))
+                .map(value -> (Integer) BinaryHelper.fromBytesValue(value, serializer))
+                .collect(Collectors.toList());
+        assertThat(nextPageValueList, is(expected.subList(3, 6)));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPreserveSerializedNullValuesWhenSorting(String ignored, Serializer serializer, String sScope)
+            throws Exception
+        {
+        String                      sCacheName = ensureUniqueName("sorted-null-values");
+        NamedCache<String, Integer> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        cache.put("three", 3);
+        cache.put("null", null);
+        cache.put("minus-one", -1);
+
+        Filter<Integer>     filter     = Filters.always();
+        Comparator<Integer> comparator = new ExtractorComparator<>(IdentityExtractor.INSTANCE());
+        QueryRequest request = QueryRequest.newBuilder()
+                .setFilter(BinaryHelper.toByteString(filter, serializer))
+                .setComparator(BinaryHelper.toByteString(comparator, serializer))
+                .build();
+        ByteString nullBytes = BinaryHelper.toByteString(null, serializer);
+        List<ByteString> expected = Arrays.asList(nullBytes,
+                BinaryHelper.toByteString(-1, serializer), BinaryHelper.toByteString(3, serializer));
+
+        List<NamedCacheResponse> entries = querySorted(serializer, sScope, sCacheName, NamedCacheRequestType.QueryEntries, request);
+        List<ByteString> encodedEntries = entries.stream()
+                .map(response -> unpack(response.getMessage(), BinaryKeyAndValue.class))
+                .map(BinaryKeyAndValue::getValue).collect(Collectors.toList());
+        assertThat(encodedEntries, is(expected));
+
+        List<NamedCacheResponse> values = querySorted(serializer, sScope, sCacheName, NamedCacheRequestType.QueryValues, request);
+        List<ByteString> encodedValues = values.stream()
+                .map(response -> unpack(response.getMessage(), BytesValue.class))
+                .map(BytesValue::getValue).collect(Collectors.toList());
+        assertThat(encodedValues, is(expected));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPreserveExtractorComparatorOrderForEntriesAndValues(String ignored, Serializer serializer, String sScope)
+            throws Exception
+        {
+        String                      sCacheName = ensureUniqueName("sorted-people");
+        NamedCache<String, Person> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        int[] anAge = {75, 44, 67, 52, 48, 80, 99, 61, 52};
+        for (int i = 0; i < anAge.length; i++)
+            {
+            cache.put("person-" + i, new Person("Person", "" + i, anAge[i], "unknown"));
+            }
+
+        Filter<Person>     filter    = Filters.greater(new UniversalExtractor<>("age"), 41);
+        Comparator<Person> ascending = new SafeComparator<>(new UniversalExtractor<>("age"));
+        assertPersonOrder(serializer, sScope, sCacheName, filter, ascending,
+                Arrays.asList(44, 48, 52, 52, 61, 67, 75, 80, 99));
+        assertPersonOrder(serializer, sScope, sCacheName, filter, new InverseComparator<>(ascending),
+                Arrays.asList(99, 80, 75, 67, 61, 52, 52, 48, 44));
+        }
+
+    private void assertPersonOrder(Serializer serializer, String sScope, String sCacheName,
+                                   Filter<Person> filter, Comparator<Person> comparator,
+                                   List<Integer> expectedAges) throws Exception
+        {
+        QueryRequest request = QueryRequest.newBuilder()
+                .setFilter(BinaryHelper.toByteString(filter, serializer))
+                .setComparator(BinaryHelper.toByteString(comparator, serializer))
+                .build();
+        List<NamedCacheResponse> entries = querySorted(serializer, sScope, sCacheName, NamedCacheRequestType.QueryEntries, request);
+        List<Integer> entryAges = this.<String, Person>toListOfEntries(entries, serializer).stream()
+                .map(Map.Entry::getValue).map(Person::getAge).collect(Collectors.toList());
+        assertThat(entryAges, is(expectedAges));
+
+        List<NamedCacheResponse> values = querySorted(serializer, sScope, sCacheName, NamedCacheRequestType.QueryValues, request);
+        List<Integer> valueAges = values.stream()
+                .map(response -> unpack(response.getMessage(), BytesValue.class))
+                .map(value -> (Person) BinaryHelper.fromBytesValue(value, serializer))
+                .map(Person::getAge).collect(Collectors.toList());
+        assertThat(valueAges, is(expectedAges));
+        }
+
+    private List<NamedCacheResponse> querySorted(Serializer serializer, String sScope, String sCacheName,
+                                                 NamedCacheRequestType type, QueryRequest request) throws Exception
+        {
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+        return sendStreamCacheRequest(channel, observer, cacheId, type, request);
         }
 
     // ----- Events ---------------------------------------------------------
