@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -50,6 +50,7 @@ import com.oracle.coherence.grpc.messages.cache.v0.ValuesRequest;
 import com.oracle.coherence.grpc.proxy.common.v0.BaseNamedCacheServiceImpl;
 import com.oracle.coherence.grpc.proxy.common.v0.NamedCacheService;
 import com.oracle.coherence.grpc.proxy.common.v0.PagedQueryHelper;
+import com.oracle.coherence.grpc.proxy.common.v0.SortedResultHelper;
 import com.tangosol.internal.util.processor.BinaryProcessors;
 import com.tangosol.internal.util.processor.CacheProcessors;
 import com.tangosol.io.Serializer;
@@ -69,14 +70,12 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleErrorOrComplete;
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleStream;
-import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleStreamOfEntries;
 import static com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers.handleUnary;
 import static com.tangosol.internal.util.processor.BinaryProcessors.BinaryContainsValueProcessor;
 import static com.tangosol.internal.util.processor.BinaryProcessors.BinaryReplaceMappingProcessor;
@@ -274,8 +273,7 @@ public class HelidonNamedCacheService
                 }
             else
                 {
-                Set<Map.Entry<Binary, Binary>> entries = holder.getCache().entrySet(filter, comparator);
-                handleStreamOfEntries(holder, entries.stream(), safeObserver);
+                handleStream(SortedResultHelper.entrySet(holder, filter, comparator), null, safeObserver);
                 }
             }
         catch (Throwable t)
@@ -856,8 +854,7 @@ public class HelidonNamedCacheService
                 }
             else
                 {
-                Collection<Binary> col = holder.getCache().values(filter, comparator);
-                col.stream().map(holder::toBytesValue).forEach(safeObserver::onNext);
+                handleStream(SortedResultHelper.values(holder, filter, comparator), null, safeObserver);
                 }
             }
         catch (Throwable e)
