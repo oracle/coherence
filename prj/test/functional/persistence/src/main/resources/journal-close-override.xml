@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<coherence xmlns="http://xmlns.oracle.com/coherence/coherence-operational-config">
+  <cluster-config>
+    <persistence-environments>
+      <persistence-environment id="close-journal">
+        <instance>
+          <class-name>persistence.JournalCloseTests$Environment</class-name>
+          <init-params>
+            <init-param><param-value>{active-directory}</param-value></init-param>
+            <init-param><param-value>{backup-directory}</param-value></init-param>
+            <init-param><param-value>{snapshot-directory}</param-value></init-param>
+            <init-param><param-value>{trash-directory}</param-value></init-param>
+          </init-params>
+        </instance>
+        <persistence-mode>active-backup</persistence-mode>
+        <persistence-type>journal</persistence-type>
+        <active-directory system-property="test.close.active">target/close-active</active-directory>
+        <backup-directory system-property="test.close.backup">target/close-backup</backup-directory>
+        <snapshot-directory system-property="test.close.snapshot">target/close-snapshot</snapshot-directory>
+        <trash-directory system-property="test.close.trash">target/close-trash</trash-directory>
+      </persistence-environment>
+    </persistence-environments>
+  </cluster-config>
+</coherence>

@@ -38,6 +38,7 @@ import com.tangosol.util.BinaryLongMap;
 import com.tangosol.util.BinaryRadixTree;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
@@ -66,9 +67,11 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -280,8 +283,61 @@ public class JournalPersistenceManager
             }
         finally
             {
-            detachMBeanIfAttached();
+            try
+                {
+                if (m_closer != null)
+                    {
+                    m_closer.close();
+                    }
+                }
+            finally
+                {
+                detachMBeanIfAttached();
+                }
             }
+        }
+
+    /**
+     * Enable bounded background close for backup journal rotation. The handler
+     * must enqueue persistence failure handling without waiting for the service.
+     *
+     * @param onFailure  asynchronous persistence failure handler
+     */
+    public synchronized void enableAsyncClose(Consumer<PersistenceException> onFailure)
+        {
+        enableAsyncClose(onFailure, 256);
+        }
+
+    synchronized void enableAsyncClose(Consumer<PersistenceException> onFailure, int cQueue)
+        {
+        if (m_closer == null && !m_journalConfig.isWriteSynchronous())
+            {
+            m_onCloseFailure = java.util.Objects.requireNonNull(onFailure);
+            m_closer = new JournalFileCloser(cQueue);
+            }
+        }
+
+    /**
+     * Return whether sealed files remain open or a close failure is unresolved.
+     *
+     * @return true if the manager is not ready for member drain completion
+     */
+    public boolean hasPendingCloses()
+        {
+        JournalFileCloser closer = m_closer;
+        // observe completion before its associated failure, never in the reverse order
+        return closer != null && closer.hasPendingCloses() || f_closeFailure.get() != null;
+        }
+
+    /**
+     * Close a detached append handle.
+     *
+     * @param file  sealed append handle
+     * @throws IOException on close failure
+     */
+    protected void closeJournalFile(Closeable file) throws IOException
+        {
+        file.close();
         }
 
     // ----- AbstractPersistenceManager methods -----------------------------
@@ -1605,6 +1661,11 @@ public class JournalPersistenceManager
 
             try
                 {
+                PersistenceException failure = f_closeFailure.get();
+                if (failure != null)
+                    {
+                    throw failure;
+                    }
                 token.execute(m_journalConfig.isWriteSynchronous());
                 }
             catch (IOException e)
@@ -2783,6 +2844,7 @@ public class JournalPersistenceManager
                         }
 
                     m_journal.forceRotate();
+                    m_journal.awaitPendingCloses();
                     writeCheckpoint("snapshot");
 
                     return m_nCheckpointFileNo;
@@ -3430,7 +3492,7 @@ public class JournalPersistenceManager
 
                     m_fCompactionInProgress = true;
                     m_fCompactionRequested  = false;
-                    Daemons.commonPool().execute(this::runAsyncCompaction);
+                    submitCompaction();
                     }
                 }
 
@@ -3440,8 +3502,8 @@ public class JournalPersistenceManager
             private void runAsyncCompaction()
                 {
                 boolean fReschedule = false;
-                int     cCompacted  = 0;
-                long    ldtStart    = System.nanoTime();
+                boolean fSuccess    = false;
+                int     cCompacted   = 0;
 
                 try
                     {
@@ -3459,8 +3521,45 @@ public class JournalPersistenceManager
                         {
                         f_lockExtentWrite.unlock();
                         }
+                    fSuccess = true;
                     }
-                catch (IOException e)
+                catch (IOException | RuntimeException e)
+                    {
+                    Logger.warn("Failed to compact journal extent " + m_dirExtent, e);
+                    }
+                finally
+                    {
+                    synchronized (f_compactionLock)
+                        {
+                        boolean fRequested = m_fCompactionRequested;
+                        m_fCompactionRequested = false;
+                        fReschedule = fSuccess && !m_fBackgroundWorkSuspended
+                                && (fRequested || cCompacted >= DEFAULT_COMPACTION_MAX_FILES_PER_RUN);
+                        if (!fReschedule)
+                            {
+                            m_fCompactionInProgress = false;
+                            f_compactionLock.notifyAll();
+                            }
+                        }
+                    }
+
+                if (fReschedule)
+                    {
+                    submitCompaction();
+                    }
+                }
+
+            /**
+             * Submit the reserved compaction pass without stranding lifecycle waiters
+             * if the executor rejects it.
+             */
+            private void submitCompaction()
+                {
+                try
+                    {
+                    Daemons.commonPool().execute(this::runAsyncCompaction);
+                    }
+                catch (RuntimeException | Error e)
                     {
                     synchronized (f_compactionLock)
                         {
@@ -3468,26 +3567,7 @@ public class JournalPersistenceManager
                         m_fCompactionInProgress = false;
                         f_compactionLock.notifyAll();
                         }
-                    return;
-                    }
-
-                synchronized (f_compactionLock)
-                    {
-                    boolean fRequested = m_fCompactionRequested;
-                    m_fCompactionRequested = false;
-
-                    fReschedule = !m_fBackgroundWorkSuspended
-                            && (fRequested || cCompacted >= DEFAULT_COMPACTION_MAX_FILES_PER_RUN);
-                    if (!fReschedule)
-                        {
-                        m_fCompactionInProgress = false;
-                        f_compactionLock.notifyAll();
-                        }
-                    }
-
-                if (fReschedule)
-                    {
-                    Daemons.commonPool().execute(this::runAsyncCompaction);
+                    throw e;
                     }
                 }
 
@@ -3796,7 +3876,17 @@ public class JournalPersistenceManager
                 {
                 FileHelper.ensureDir(m_dirExtent);
 
-                m_journal = new PartitionJournal(m_dirExtent, m_journalConfig);
+                JournalFileCloser closer = m_closer;
+                m_journal = new PartitionJournal(m_dirExtent, m_journalConfig,
+                        closer == null ? null : file -> closer.close(() -> closeJournalFile(file), failure ->
+                            {
+                            PersistenceException error = ensurePersistenceException(failure);
+                            if (f_closeFailure.compareAndSet(null, error))
+                                {
+                                Logger.err("Failed to close sealed journal file for store " + getId(), error);
+                                m_onCloseFailure.accept(error);
+                                }
+                            }));
                 m_journal.open();
 
                 m_tree = new BinaryRadixTree();
@@ -4281,6 +4371,21 @@ public class JournalPersistenceManager
      */
     private PartitionJournalConfig m_journalConfig =
             new PartitionJournalConfig().setMaximumFileSize(DEFAULT_MAX_FILE_SIZE);
+
+    /**
+     * Manager-owned bounded closer, enabled only for asynchronous backups.
+     */
+    private volatile JournalFileCloser m_closer;
+
+    /**
+     * Non-blocking bridge to the service persistence failure policy.
+     */
+    private Consumer<PersistenceException> m_onCloseFailure;
+
+    /**
+     * First close failure; prevents further commits and successful member drain.
+     */
+    private final AtomicReference<PersistenceException> f_closeFailure = new AtomicReference<>();
 
     /**
      * Most recent local recovery summary.
