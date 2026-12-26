@@ -27697,9 +27697,9 @@ public abstract class PartitionedService
 
                 int               nPartition = GUIDHelper.getPartition(store.getId());
                 PartitionedService.PartitionControl ctrl       = service.getPartitionControl(nPartition);
-                int               nLockState = ctrl.getLockType();
-            
-                if (ctrl.isLocked() && nLockState == PartitionedService.PartitionControl.LOCK_PERSISTENCE)
+                int               nLockState = ctrl == null ? 0 : ctrl.getLockType();
+
+                if (ctrl != null && ctrl.isLocked() && nLockState == PartitionedService.PartitionControl.LOCK_PERSISTENCE)
                     {
                     throw e;
                     }
@@ -28305,6 +28305,19 @@ public abstract class PartitionedService
         public void setBackupManager(com.oracle.coherence.persistence.PersistenceManager managerBackup)
             {
             __m_BackupManager = managerBackup;
+            if (SafePersistenceWrappers.unwrap(managerBackup) instanceof JournalPersistenceManager manager)
+                {
+                PartitionedService service = (PartitionedService) get_Module();
+                manager.enableAsyncClose(failure ->
+                    service.getContinuations().wrapAsMessage(result ->
+                        {
+                        // a late failure belongs to the original manager incarnation
+                        if (getBackupManager() == managerBackup)
+                            {
+                            onActivePersistenceFailure((PersistenceException) result);
+                            }
+                        }).proceed(failure));
+                }
             }
         
         // Accessor for the property "Disabled"

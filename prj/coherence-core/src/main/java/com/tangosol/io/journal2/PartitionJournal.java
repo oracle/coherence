@@ -25,6 +25,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
 import java.util.zip.CRC32;
 
 /**
@@ -112,6 +115,19 @@ public class PartitionJournal
      */
     public PartitionJournal(File dirPartition, PartitionJournalConfig config)
         {
+        this(dirPartition, config, null);
+        }
+
+    /**
+     * Construct a journal with an optional closer for sealed append handles.
+     * Synchronous commits retain inline closes and report failures directly.
+     *
+     * @param dirPartition  partition directory
+     * @param config        journal configuration
+     * @param closer        closer for rotated files, or null for inline close
+     */
+    public PartitionJournal(File dirPartition, PartitionJournalConfig config, FileCloser closer)
+        {
         if (dirPartition == null)
             {
             throw new IllegalArgumentException("partition directory cannot be null");
@@ -123,6 +139,7 @@ public class PartitionJournal
 
         m_dirPartition = dirPartition;
         f_config       = config.validate();
+        f_closer       = config.isWriteSynchronous() ? null : closer;
         m_mapStoreEntryMetadata.defaultReturnValue(NO_PACKED_METADATA);
         }
 
@@ -521,8 +538,7 @@ public class PartitionJournal
 
         if (cbNewSize >= getMaximumFileSize())
             {
-            info.setState(FileState.FULL);
-            info.closeAppendFile();
+            seal(info);
             }
 
         return lTicket;
@@ -933,8 +949,7 @@ public class PartitionJournal
         JournalFileInfoInternal info = m_mapFiles.get(m_nCurrentFileId);
         if (info != null && info.getState() == FileState.APPENDING)
             {
-            info.setState(FileState.FULL);
-            info.closeAppendFile();
+            seal(info);
             }
 
         int nNext = nextFileId(m_nCurrentFileId);
@@ -942,6 +957,50 @@ public class PartitionJournal
         m_nCurrentFileId = nNext;
         }
 
+
+    /**
+     * Wait for sealed handles before copying a snapshot or syncing dirty
+     * files. Close tasks never need the journal monitor to signal completion.
+     *
+     * @throws IOException if a background close failed
+     */
+    public synchronized void awaitPendingCloses()
+            throws IOException
+        {
+        for (JournalFileInfoInternal info : m_mapFiles.values())
+            {
+            info.awaitClose();
+            }
+        }
+
+    private void seal(JournalFileInfoInternal info)
+            throws IOException
+        {
+        info.setState(FileState.FULL);
+        RandomAccessFile file = info.m_rafAppend;
+        if (file != null)
+            {
+            info.m_rafAppend = null;
+            try
+                {
+                if (f_closer == null)
+                    {
+                    file.close();
+                    }
+                else
+                    {
+                    info.m_close = f_closer.close(file);
+                    }
+                }
+            catch (IOException | RuntimeException | Error e)
+                {
+                // preserve failed ownership for lifecycle cleanup and exclude reclamation
+                info.m_rafAppend = file;
+                info.m_close = CompletableFuture.failedFuture(e);
+                throw e;
+                }
+            }
+        }
 
     // ----- compaction support --------------------------------------------
 
@@ -1054,7 +1113,11 @@ public class PartitionJournal
             }
 
         info.closeQuietly();
-        info.getFile().delete();
+        if (!info.getFile().delete() && info.getFile().exists())
+            {
+            info.setState(FileState.FULL);
+            throw new UncheckedIOException(new IOException("Unable to delete journal file " + info.getFile()));
+            }
         info.setState(FileState.DISCARDED);
         m_mapFiles.remove(nFileId);
         removeMetadataForFileId(nFileId);
@@ -1596,7 +1659,7 @@ public class PartitionJournal
          */
         private JournalFileInfo toExternal()
             {
-            return new JournalFileInfo(m_nFileId, m_state, m_cbSize, m_cbLive);
+            return new JournalFileInfo(m_nFileId, getState(), m_cbSize, m_cbLive);
             }
 
         private int getFileId()
@@ -1616,6 +1679,19 @@ public class PartitionJournal
 
         private FileState getState()
             {
+            // neither checkpoint reclamation nor compaction may claim this file yet
+            if (m_close != null)
+                {
+                if (!m_close.isDone())
+                    {
+                    return FileState.CLOSING;
+                    }
+                if (m_close.isCompletedExceptionally())
+                    {
+                    return FileState.CLOSE_FAILED;
+                    }
+                m_close = null;
+                }
             return m_state;
             }
 
@@ -1679,6 +1755,7 @@ public class PartitionJournal
         private void sync()
                 throws IOException
             {
+            awaitClose();
             if (!m_fDirty)
                 {
                 return;
@@ -1700,18 +1777,34 @@ public class PartitionJournal
             m_fDirty = false;
             }
 
-        private void closeAppendFile()
+        private void awaitClose()
                 throws IOException
             {
-            if (m_rafAppend != null)
+            if (m_close != null)
                 {
-                m_rafAppend.close();
-                m_rafAppend = null;
+                try
+                    {
+                    m_close.join();
+                    m_close = null;
+                    }
+                catch (CompletionException e)
+                    {
+                    throw new IOException("Failed to close sealed journal file " + m_file, e.getCause());
+                    }
                 }
             }
 
         private void closeQuietly()
             {
+            try
+                {
+                awaitClose();
+                }
+            catch (IOException ignored)
+                {
+                // already reported to the persistence failure handler
+                }
+
             if (m_rafAppend != null)
                 {
                 try
@@ -1749,6 +1842,7 @@ public class PartitionJournal
         private long m_cbLive;
         private RandomAccessFile m_rafAppend;
         private RandomAccessFile m_rafRead;
+        private CompletableFuture<Void> m_close;
         private boolean m_fDirty;
         }
 
@@ -1904,6 +1998,21 @@ public class PartitionJournal
         }
 
 
+    /**
+     * Takes ownership of a sealed append handle and signals completion
+     * independently of the journal and extent locks.
+     */
+    @FunctionalInterface
+    public interface FileCloser
+        {
+        /**
+         * @param file  the sealed file
+         * @return the close completion
+         * @throws IOException if closing inline failed
+         */
+        CompletableFuture<Void> close(RandomAccessFile file) throws IOException;
+        }
+
     // ----- enum: FileState ------------------------------------------------
 
     /**
@@ -1915,7 +2024,9 @@ public class PartitionJournal
         FULL,
         EVACUATING,
         GARBAGE,
-        DISCARDED
+        DISCARDED,
+        CLOSING,
+        CLOSE_FAILED
         }
 
 
@@ -1952,6 +2063,11 @@ public class PartitionJournal
      * Configuration.
      */
     private final PartitionJournalConfig f_config;
+
+    /**
+     * Optional manager-owned closer for sealed files.
+     */
+    private final FileCloser f_closer;
 
     /**
      * Open flag.
