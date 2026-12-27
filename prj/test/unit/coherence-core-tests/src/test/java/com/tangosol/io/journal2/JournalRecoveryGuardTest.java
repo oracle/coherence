@@ -338,10 +338,50 @@ public class JournalRecoveryGuardTest
         assertNull(collect(store).getFirst().fingerprint());
         }
 
-    @Test public void shouldRetainMissingMetadataAsUnknown() throws Exception
+    @Test public void shouldExcludeMissingMetadataOnlyWithWorkerRejection() throws Exception
         {
         Path store = create("a", 1, false, false, false);
         Files.delete(store.resolve("meta.properties"));
+        assertThrows(IOException.class, () -> JournalRecoveryGuard.validateRecoverySource(store, () -> {}));
+        assertTrue(collect(store).isEmpty());
+        assertFalse(Files.exists(store.resolve("meta.properties")));
+        }
+
+    @Test public void shouldRecoverFromBackupDespiteUnpublishedPrimary() throws Exception
+        {
+        Path backup = create("backup", 1, false, false, false);
+        Path primary = Files.createDirectory(folder.newFolder("primary").toPath().resolve("0-4-1-1"));
+        Path temporary = primary.resolve("meta.properties123.tmp");
+        byte[] metadata = Files.readAllBytes(backup.resolve("meta.properties"));
+        Files.write(temporary, metadata);
+        assertThrows(IOException.class, () -> JournalRecoveryGuard.validateRecoverySource(primary, () -> {}));
+        List<JournalRecoveryGuard.Candidate> candidates = JournalRecoveryGuard.collect(backup.getParent().toFile(),
+                new PersistentStoreInfo[]{new PersistentStoreInfo("0-4-1-1", false)}, parts(), true, () -> {});
+        assertEquals(1, candidates.size());
+        assertNotNull(candidates.getFirst().fingerprint());
+        assertTrue(collect(primary).isEmpty());
+        assertNull(JournalRecoveryGuard.refusal(Map.of(1, collect(primary), 2, candidates), new int[]{1,2}, parts()));
+        assertArrayEquals(metadata, Files.readAllBytes(temporary));
+        try (var files = Files.list(primary))
+            {
+            assertEquals(List.of(temporary), files.toList());
+            }
+        }
+
+    @Test public void shouldRetainUnreadableMetadataAsUnknown() throws Exception
+        {
+        Path store = create("unreadable-metadata", 1, false, false, false);
+        Files.delete(store.resolve("meta.properties"));
+        Files.createDirectory(store.resolve("meta.properties"));
+        assertThrows(IOException.class, () -> JournalRecoveryGuard.validateRecoverySource(store, () -> {}));
+        assertNull(collect(store).getFirst().fingerprint());
+        }
+
+    @Test public void shouldRetainUnsupportedFormatAsUnknown() throws Exception
+        {
+        Path store = create("unsupported-format", 1, false, false, false);
+        Files.writeString(store.resolve("meta.properties"), "storage.format=FUTURE\n");
+        assertThrows(IOException.class, () -> JournalRecoveryGuard.validateRecoverySource(store, () -> {}));
         assertNull(collect(store).getFirst().fingerprint());
         }
 
