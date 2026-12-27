@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<coherence xmlns="http://xmlns.oracle.com/coherence/coherence-operational-config"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-operational-config coherence-operational-config.xsd">
+  <cluster-config>
+    <persistence-environments>
+      <persistence-environment id="metadata-journal">
+        <persistence-mode>active</persistence-mode>
+        <persistence-type>journal</persistence-type>
+        <active-directory system-property="test.metadata.active">target/metadata-active</active-directory>
+        <snapshot-directory system-property="test.metadata.snapshot">target/metadata-snapshot</snapshot-directory>
+        <trash-directory system-property="test.metadata.trash">target/metadata-trash</trash-directory>
+      </persistence-environment>
+    </persistence-environments>
+  </cluster-config>
+</coherence>

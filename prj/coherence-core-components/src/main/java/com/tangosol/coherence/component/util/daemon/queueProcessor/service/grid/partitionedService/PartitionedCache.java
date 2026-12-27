@@ -1487,7 +1487,7 @@ public class PartitionedCache
         
         if (getPersistenceManager() != null && storage != null)
             {
-            LongArray    laCaches = getPersistentCacheIds();
+            LongArray    laCaches = getPersistentCacheNames(false);
             long         lCacheId = storage.getCacheId();
             PartitionSet parts    = calculatePartitionSet(getThisMember(), 0);
         
@@ -2121,7 +2121,7 @@ public class PartitionedCache
             store.ensureExtent(lCacheId);
             }
         
-        com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(store, laCaches);
+        com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(store, getPersistentCacheNames(fSnapshot));
         }
     
     /**
@@ -3213,6 +3213,33 @@ public class PartitionedCache
      */
     public com.tangosol.util.LongArray getPersistentCacheIds(boolean fSnapshot)
         {
+        return getPersistentCacheIds(fSnapshot, false);
+        }
+
+    /**
+     * Return the complete cache-id to name mapping for persistent storages.
+     * Persistent backing maps write their own values, but still require their
+     * names in the service-managed metadata used during recovery.
+     *
+     * @param fSnapshot  whether to apply snapshot persistence configuration
+     *
+     * @return the persistent cache names, including persistent backing maps
+     */
+    public com.tangosol.util.LongArray getPersistentCacheNames(boolean fSnapshot)
+        {
+        return getPersistentCacheIds(fSnapshot, true);
+        }
+
+    /**
+     * Return persistent cache ids, optionally including persistent backing maps.
+     *
+     * @param fSnapshot     whether to apply snapshot persistence configuration
+     * @param fBackingMaps  whether to include persistent backing maps
+     *
+     * @return the selected cache-id to name mapping
+     */
+    protected com.tangosol.util.LongArray getPersistentCacheIds(boolean fSnapshot, boolean fBackingMaps)
+        {
         // import com.tangosol.util.LongArray;
         // import com.tangosol.util.SparseArray;
         // import com.tangosol.net.BackingMapManager;
@@ -3236,7 +3263,7 @@ public class PartitionedCache
 
             if (storage.isValid()
                     && fPersist
-                    && !storage.isPersistentBackingMap()
+                    && (fBackingMaps || !storage.isPersistentBackingMap())
                     && (!fSnapshot || manager == null || manager.isBackingMapPersistent(sCache, true)))
                 {
                 laCaches.set(lCacheId, sCache);
@@ -34831,7 +34858,7 @@ public class PartitionedCache
 
                             if (laCaches == null)
                                 {
-                                laCaches = ((PartitionedCache) get_Module()).getPersistentCacheIds();
+                                laCaches = ((PartitionedCache) get_Module()).getPersistentCacheNames(false);
                                 sCacheName = (String) laCaches.get(lExtentId);
                                 }
 
@@ -34913,7 +34940,7 @@ public class PartitionedCache
                                 {
                                 if (laCaches == null)
                                     {
-                                    laCaches = ((PartitionedCache) get_Module()).getPersistentCacheIds();
+                                    laCaches = ((PartitionedCache) get_Module()).getPersistentCacheNames(false);
                                     }
             
                                 com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(aStore[i], laCaches);
@@ -34970,7 +34997,7 @@ public class PartitionedCache
             // import com.tangosol.util.LongArray;
             // import com.tangosol.util.LongArray$Iterator as com.tangosol.util.LongArray.Iterator;
 
-            LongArray                 laCaches   = ((PartitionedCache) get_Module()).getPersistentCacheIds();
+            LongArray                 laCaches   = ((PartitionedCache) get_Module()).getPersistentCacheNames(false);
             CopyOnWriteArraySet<Long> setExtents = getPersistentBackupExtents();
             
             // need to "ensure" all of the cache-ids
@@ -35038,7 +35065,7 @@ public class PartitionedCache
             // import com.tangosol.util.LongArray;
             // import com.tangosol.util.LongArray$Iterator as com.tangosol.util.LongArray.Iterator;
             
-            LongArray                 laCaches   = ((PartitionedCache) get_Module()).getPersistentCacheIds();
+            LongArray                 laCaches   = ((PartitionedCache) get_Module()).getPersistentCacheNames(false);
             CopyOnWriteArraySet<Long> setExtents = getPersistentExtents();
 
             // need to "ensure" all of the cache-ids outside of the excludes
