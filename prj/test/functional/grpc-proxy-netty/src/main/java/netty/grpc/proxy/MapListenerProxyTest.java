@@ -10,6 +10,7 @@ package netty.grpc.proxy;
 import com.google.protobuf.ByteString;
 
 import com.oracle.coherence.grpc.BinaryHelper;
+import com.oracle.coherence.grpc.GrpcSecurityContext;
 import com.oracle.coherence.grpc.v0.Requests;
 
 import com.oracle.coherence.grpc.messages.cache.v0.MapEventResponse;
@@ -69,6 +70,7 @@ import com.tangosol.util.function.Remote;
 
 import grpc.proxy.TestNamedCacheServiceProvider;
 import grpc.proxy.TestStreamObserver;
+import io.grpc.Context;
 import io.grpc.Status;
 
 import java.io.Serializable;
@@ -76,8 +78,18 @@ import java.io.Serializable;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+
+import javax.security.auth.Subject;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -102,9 +114,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.ArgumentMatchers.same;
 
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1242,6 +1256,186 @@ class MapListenerProxyTest
         }
 
     @Test
+    public void shouldNotBlockDeactivationWhenCancellationIsRemovingListeners() throws Exception
+        {
+        assertDeactivationDoesNotBlockTerminal(proxy -> proxy.onError(Status.CANCELLED.asRuntimeException()), false);
+        }
+
+    @Test
+    public void shouldNotBlockDeactivationWhenCompletionIsRemovingListeners() throws Exception
+        {
+        assertDeactivationDoesNotBlockTerminal(MapListenerProxy::onCompleted, true);
+        }
+
+    private void assertDeactivationDoesNotBlockTerminal(java.util.function.Consumer<MapListenerProxy> terminalAction,
+                                                        boolean fCompleted) throws Exception
+        {
+        CountDownLatch deactivationTaskFinished = new CountDownLatch(1);
+        Executor directExecutor = task ->
+            {
+            try
+                {
+                task.run();
+                }
+            finally
+                {
+                deactivationTaskFinished.countDown();
+                }
+            };
+        TestStreamObserver<MapListenerResponse> observer = new TestStreamObserver<>();
+        MapListenerProxy proxy = newProxy(observer, directExecutor);
+        proxy.onNext(Requests.initListenerChannel(GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, JAVA_FORMAT));
+        observer.awaitCount(1, 1, TimeUnit.SECONDS).assertValueCount(1).assertNoErrors();
+        proxy.onNext(Requests.addFilterMapListener(GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, JAVA_FORMAT,
+                s_filterBytes, 1L, false, false, ByteString.EMPTY));
+        observer.awaitCount(2, 1, TimeUnit.SECONDS).assertValueCount(2).assertNoErrors();
+
+        MapListener deactivationListener = proxy.getDeactivationListener();
+        CountDownLatch removalEntered = new CountDownLatch(1);
+        CountDownLatch allowRemoval = new CountDownLatch(1);
+        CountDownLatch destroyCallbackReturned = new CountDownLatch(1);
+        AtomicInteger cRemoval = new AtomicInteger();
+        doAnswer(invocation ->
+            {
+            if (cRemoval.incrementAndGet() == 1)
+                {
+                removalEntered.countDown();
+                if (!allowRemoval.await(5, TimeUnit.SECONDS))
+                    {
+                    throw new AssertionError("listener removal was not released");
+                    }
+                }
+            return true;
+            }).when(s_namedCache).removeMapListener(same(deactivationListener));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try
+            {
+            Future<?> terminal = executor.submit(() -> terminalAction.accept(proxy));
+            assertThat(removalEntered.await(2, TimeUnit.SECONDS), is(true));
+
+            Future<?> destroy = executor.submit(() ->
+                {
+                try
+                    {
+                    deactivationListener.entryDeleted(new MapEvent<>(s_namedCache, MapEvent.ENTRY_DELETED, ONE, TWO, THREE));
+                    }
+                finally
+                    {
+                    destroyCallbackReturned.countDown();
+                    }
+                });
+
+            boolean fCallbackReturned = destroyCallbackReturned.await(1, TimeUnit.SECONDS);
+            allowRemoval.countDown();
+            terminal.get(3, TimeUnit.SECONDS);
+            destroy.get(3, TimeUnit.SECONDS);
+            assertThat(deactivationTaskFinished.await(3, TimeUnit.SECONDS), is(true));
+
+            assertThat(fCallbackReturned, is(true));
+            assertThat(observer.values().stream()
+                    .filter(response -> response.getResponseTypeCase() == MapListenerResponse.ResponseTypeCase.DESTROYED)
+                    .count(), is(0L));
+            if (fCompleted)
+                {
+                observer.assertComplete().assertNoErrors();
+                }
+            else
+                {
+                observer.assertNotComplete().assertNoErrors();
+                }
+
+            verify(s_namedCache, times(1)).removeMapListener(same(deactivationListener));
+            ArgumentCaptor<MapListener> added = ArgumentCaptor.forClass(MapListener.class);
+            verify(s_namedCache, times(1)).addMapListener(added.capture(), eq(s_filter), eq(false));
+            ArgumentCaptor<MapListener> removed = ArgumentCaptor.forClass(MapListener.class);
+            verify(s_namedCache, times(1)).removeMapListener(removed.capture(), eq(s_filter));
+            assertThat(removed.getValue(), is(sameInstance(added.getValue())));
+            }
+        finally
+            {
+            allowRemoval.countDown();
+            executor.shutdownNow();
+            }
+        }
+
+    @Test
+    public void shouldPreserveSubjectAndCompleteOnceWhenDestroyExecutorRejects() throws Exception
+        {
+        Subject subject = new Subject();
+        subject.getPrincipals().add(() -> "grpc-listener-test");
+        AtomicReference<Subject> deliveredSubject = new AtomicReference<>();
+        AtomicReference<Subject> completedSubject = new AtomicReference<>();
+        AtomicInteger cCompleted = new AtomicInteger();
+        CountDownLatch rejectionCountDown = new CountDownLatch(2);
+        TestStreamObserver<MapListenerResponse> observer = new TestStreamObserver<>()
+            {
+            @Override
+            public void onNext(MapListenerResponse response)
+                {
+                if (response.getResponseTypeCase() == MapListenerResponse.ResponseTypeCase.DESTROYED)
+                    {
+                    deliveredSubject.set(GrpcSecurityContext.getCurrentSubject());
+                    }
+                super.onNext(response);
+                }
+
+            @Override
+            public void onCompleted()
+                {
+                completedSubject.set(GrpcSecurityContext.getCurrentSubject());
+                cCompleted.incrementAndGet();
+                super.onCompleted();
+                }
+            };
+        Executor rejectingExecutor = task ->
+            {
+            rejectionCountDown.countDown();
+            throw new RejectedExecutionException("test executor rejects listener completion");
+            };
+
+        Context context = GrpcSecurityContext.withSubject(Context.current(), subject);
+        Context previous = context.attach();
+        MapListenerProxy proxy;
+        try
+            {
+            proxy = newProxy(observer, rejectingExecutor);
+            proxy.onNext(Requests.initListenerChannel(GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, JAVA_FORMAT));
+            proxy.onNext(Requests.addFilterMapListener(GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, JAVA_FORMAT,
+                    s_filterBytes, 1L, false, false, ByteString.EMPTY));
+            observer.awaitCount(2, 1, TimeUnit.SECONDS).assertValueCount(2).assertNoErrors();
+            }
+        finally
+            {
+            context.detach(previous);
+            }
+
+        assertThat(GrpcSecurityContext.getCurrentSubject(), is((Subject) null));
+        MapListener deactivationListener = proxy.getDeactivationListener();
+        MapEvent event = new MapEvent<>(s_namedCache, MapEvent.ENTRY_DELETED, ONE, TWO, THREE);
+        deactivationListener.entryDeleted(event);
+        deactivationListener.entryDeleted(event);
+
+        assertThat(rejectionCountDown.await(3, TimeUnit.SECONDS), is(true));
+        observer.awaitDone(3, TimeUnit.SECONDS).assertComplete().assertNoErrors();
+        assertThat(observer.valueCount(), is(3));
+        assertThat(observer.valueAt(2).getResponseTypeCase(), is(MapListenerResponse.ResponseTypeCase.DESTROYED));
+        assertThat(observer.values().stream()
+                .filter(response -> response.getResponseTypeCase() == MapListenerResponse.ResponseTypeCase.DESTROYED)
+                .count(), is(1L));
+        assertThat(cCompleted.get(), is(1));
+        assertThat(deliveredSubject.get(), is(sameInstance(subject)));
+        assertThat(completedSubject.get(), is(sameInstance(subject)));
+
+        verify(s_namedCache, times(1)).removeMapListener(same(deactivationListener));
+        ArgumentCaptor<MapListener> added = ArgumentCaptor.forClass(MapListener.class);
+        verify(s_namedCache, times(1)).addMapListener(added.capture(), eq(s_filter), eq(false));
+        ArgumentCaptor<MapListener> removed = ArgumentCaptor.forClass(MapListener.class);
+        verify(s_namedCache, times(1)).removeMapListener(removed.capture(), eq(s_filter));
+        assertThat(removed.getValue(), is(sameInstance(added.getValue())));
+        }
+
+    @Test
     public void shouldPublishInsertEvent()
         {
         NamedCacheService.DefaultDependencies deps = new NamedCacheService.DefaultDependencies(GrpcDependencies.ServerType.Asynchronous);
@@ -1443,11 +1637,20 @@ class MapListenerProxyTest
 
     private MapListenerProxy newProxy(TestStreamObserver<MapListenerResponse> observer)
         {
+        return newProxy(observer, null);
+        }
+
+    private MapListenerProxy newProxy(TestStreamObserver<MapListenerResponse> observer, Executor executor)
+        {
         NamedCacheService.DefaultDependencies deps =
                 new NamedCacheService.DefaultDependencies(GrpcDependencies.ServerType.Asynchronous);
         deps.setConfigurableCacheFactorySupplier(m_ccfSupplier);
         deps.setSerializerFactory(s_serializerProducer);
         deps.setAcceptor(new GrpcAcceptor());
+        if (executor != null)
+            {
+            deps.setExecutor(executor);
+            }
         return new MapListenerProxy(s_serviceProvider.getService(deps), observer,
                 NamedCacheService.Dependencies.NO_EVENTS_HEARTBEAT);
         }
