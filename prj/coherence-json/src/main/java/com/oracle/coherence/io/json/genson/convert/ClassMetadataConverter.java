@@ -28,6 +28,7 @@ import com.oracle.coherence.io.json.genson.stream.ObjectWriter;
 import com.oracle.coherence.io.json.genson.stream.ValueType;
 import com.oracle.coherence.io.json.internal.SerializationGate;
 import java.lang.reflect.Type;
+import java.util.Collection;
 import jakarta.json.JsonValue;
 
 /**
@@ -93,7 +94,15 @@ public class ClassMetadataConverter<T> extends Wrapper<Converter<T>> implements 
   }
 
   public void serialize(T obj, ObjectWriter writer, Context ctx) throws Exception {
-    if (obj != null && !isDefaultObjectType(obj, ctx) && !isJsonValue(obj.getClass()) &&
+    // When the declared type is Object, omit metadata for a collection only if its
+    // runtime converter handles metadata itself. This lets the ordinary CollectionConverter
+    // write a JSON array for POF collection views while preserving alias enforcement for
+    // custom collection converters that do not declare @HandleClassMetadata.
+    boolean fCollectionHandlesMetadata = obj instanceof Collection && Object.class.equals(tClass) &&
+        Wrapper.toAnnotatedElement(ctx.genson.provideConverter(obj.getClass()))
+              .isAnnotationPresent(HandleClassMetadata.class);
+    if (obj != null && !fCollectionHandlesMetadata && !isDefaultObjectType(obj, ctx) &&
+        !isJsonValue(obj.getClass()) &&
         (classMetadataWithStaticType || !tClass.equals(obj.getClass()))) {
           writer.beginNextObjectMetadata()
                   .writeMetadata("class", ctx.genson.aliasFor(obj.getClass()));

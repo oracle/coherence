@@ -118,6 +118,7 @@ import static com.oracle.coherence.grpc.proxy.common.v0.BaseNamedCacheServiceImp
 import static com.oracle.coherence.grpc.proxy.common.v0.BaseNamedCacheServiceImpl.INVALID_REQUEST_MESSAGE;
 import static com.oracle.coherence.grpc.proxy.common.v0.BaseNamedCacheServiceImpl.MISSING_EXTRACTOR_MESSAGE;
 import static com.oracle.coherence.grpc.proxy.common.v0.BaseNamedCacheServiceImpl.MISSING_PROCESSOR_MESSAGE;
+import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
@@ -1110,6 +1111,46 @@ class NamedCacheServiceImplTest
         }
 
     @Test
+    public void shouldHandleGetAllCallbackConversionError() throws Exception
+        {
+        when(m_testAsyncCache.invokeAll(any(Collection.class), any(BinaryProcessors.BinaryGetProcessor.class), any(Consumer.class)))
+                .thenAnswer(invocation ->
+                    {
+                    Consumer<Map.Entry<Binary, Binary>> consumer = invocation.getArgument(2, Consumer.class);
+                    consumer.accept(Map.entry(serialize("one"), serialize("first")));
+                    try
+                        {
+                        // the asynchronous cache processor logs and suppresses callback exceptions;
+                        // its operation can still complete successfully after the callback fails.
+                        consumer.accept(Map.entry(serialize("two"), serialize(new FailingReadResolve())));
+                        }
+                    catch (RuntimeException ignored)
+                        {
+                        }
+                    consumer.accept(Map.entry(serialize("three"), serialize("after-error")));
+                    return CompletableFuture.completedFuture(null);
+                    });
+
+        List<ByteString> keys = List.of(BinaryHelper.toByteString("one", POF_SERIALIZER),
+                                        BinaryHelper.toByteString("two", POF_SERIALIZER),
+                                        BinaryHelper.toByteString("three", POF_SERIALIZER));
+        TestStreamObserver<Entry> observer = new TestStreamObserver<>();
+        NamedCacheService service = s_serviceProvider.getService(m_dependencies);
+        try (SystemPropertyResource ignored = new SystemPropertyResource(
+                "coherence.serialization.allowed", FailingReadResolve.class.getName()))
+            {
+            service.getAll(Requests.getAll(GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, POF_FORMAT, keys), observer);
+
+            assertThat(observer.await(1, TimeUnit.MINUTES), is(true));
+            observer.assertValueCount(1)
+                    .assertError(StatusRuntimeException.class)
+                    .assertNotComplete();
+            assertThat(rootCause(observer.getError()), is(instanceOf(java.io.IOException.class)));
+            assertThat(rootCause(observer.getError()).getMessage(), containsString(ERROR.getMessage()));
+            }
+        }
+
+    @Test
     public void shouldHandleGetAllAsyncError() throws Exception
         {
         CompletableFuture<Map<Binary, Binary>> failed = failedFuture(ERROR);
@@ -1993,6 +2034,16 @@ class NamedCacheServiceImplTest
     private static final Serializer POF_SERIALIZER = new ConfigurablePofContext("test-pof-config.xml");
 
     private static final RuntimeException ERROR = new RuntimeException("Computer says No!");
+
+    private static final class FailingReadResolve implements java.io.Serializable
+        {
+        private static final long serialVersionUID = 1L;
+
+        private Object readResolve()
+            {
+            throw ERROR;
+            }
+        }
 
     // ----- data members ---------------------------------------------------
 
