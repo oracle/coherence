@@ -2908,6 +2908,20 @@ public class PartitionedCache
         return control == null ? null : control.ensureOpenPersistentStore(null, false, true);
         }
 
+    // From interface: com.tangosol.internal.util.PartitionedCacheComponent
+    public boolean isPartitionStoreInitializing(int nPartition)
+        {
+        PartitionedCache.PartitionControl control = (PartitionedCache.PartitionControl) getPartitionControl(nPartition);
+        if (control == null)
+            {
+            return false;
+            }
+
+        int nLock = control.getLockType();
+        return nLock == PartitionControl.LOCK_PRIMARY_XFER_IN
+                || nLock == PartitionControl.LOCK_PERSISTENCE;
+        }
+
     // From interface: com.tangosol.net.CacheService
     // From interface: com.tangosol.net.DistributedCacheService
     public java.util.Enumeration getCacheNames()
@@ -10962,11 +10976,10 @@ public class PartitionedCache
         }
 
     /**
-     * Return {@code true} if backup persistent stores should survive backup
-     * ownership changes for this service.
+     * Return {@code true} if backup store deletion must be deferred until the
+     * directly persistent backup maps have released the partition.
      */
-    // TODO: tighten this service-wide check to inspect getPartitionControl(iPartition).getBackupMap()
-    // for per-partition precision if mixed cache-type over-retention becomes a concern.
+    // defer service-wide because all persistent caches share the partition store
     protected boolean shouldRetainBackupPersistentStore(int iPartition)
         {
         return !getPersistentBackupMapCacheIds().isEmpty();
@@ -13463,6 +13476,13 @@ public class PartitionedCache
                     }
                 storage.releasePartition(iPartition, iBackup == 0);
                 }
+            }
+
+        if (iBackup > 0 && isActivePersistence() && isBackupPersistence()
+                && shouldRetainBackupPersistentStore(iPartition))
+            {
+            // maps no longer reference the retired backup; do not retain a stale recovery candidate
+            getPartitionControl(iPartition).deleteBackupPersistentStore();
             }
         }
 

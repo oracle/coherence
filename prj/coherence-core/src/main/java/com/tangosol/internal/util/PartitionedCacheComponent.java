@@ -71,4 +71,16 @@ public interface PartitionedCacheComponent
      * @return {@code true} iff active persistence is configured
      */
     boolean isActivePersistence();
+
+    /**
+     * Return whether an ownership transition is still initializing the partition
+     * store. Direct backing-map writes must leave sealing to that transition.
+     *
+     * @param nPartition  the partition id
+     * @return whether the store is being initialized
+     */
+    default boolean isPartitionStoreInitializing(int nPartition)
+        {
+        return false;
+        }
     }

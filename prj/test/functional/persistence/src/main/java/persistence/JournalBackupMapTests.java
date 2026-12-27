@@ -64,6 +64,7 @@ import static org.hamcrest.CoreMatchers.is;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -606,10 +607,16 @@ public class JournalBackupMapTests
             File dirBackup = persistenceRoot(stateBackup.getBackupDirectory(),
                     sClusterName, service.getInfo().getServiceName());
             String sActiveGUID = findNewestStoreGUID(dirActive, nPart);
-            String sBackupGUID = findNewestStoreGUID(dirBackup, nPart);
 
             assertNotNull("expected promoted active store", sActiveGUID);
-            assertNotNull("expected retained backup store", sBackupGUID);
+            assertNull("completed promotion must retire the obsolete backup",
+                    findNewestStoreGUID(dirBackup, nPart));
+
+            // model a complete legacy retained copy after both members have stopped
+            String sBackupGUID = sActiveGUID;
+            FileHelper.copyDir(new File(dirActive, sActiveGUID), new File(dirBackup, sBackupGUID));
+            assertEquals("expected explicit legacy backup fixture", sBackupGUID,
+                    findNewestStoreGUID(dirBackup, nPart));
 
             long   lVersion = Math.max(GUIDHelper.getVersion(sActiveGUID),
                     GUIDHelper.getVersion(sBackupGUID)) + 1L;
