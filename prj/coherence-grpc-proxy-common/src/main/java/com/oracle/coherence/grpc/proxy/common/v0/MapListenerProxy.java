@@ -13,6 +13,8 @@ import com.oracle.coherence.common.base.Logger;
 
 import com.oracle.coherence.grpc.BinaryHelper;
 import com.oracle.coherence.grpc.ErrorsHelper;
+import com.oracle.coherence.grpc.GrpcSecurityContext;
+import com.oracle.coherence.grpc.proxy.common.BaseGrpcServiceImpl;
 import com.oracle.coherence.grpc.v0.CacheRequestHolder;
 
 import com.oracle.coherence.grpc.messages.cache.v0.CacheDestroyedResponse;
@@ -59,6 +61,7 @@ import com.tangosol.util.NullImplementation;
 import com.tangosol.util.SegmentedConcurrentMap;
 import com.tangosol.util.filter.InKeySetFilter;
 
+import io.grpc.Context;
 import io.grpc.Status;
 import io.grpc.StatusException;
 import io.grpc.StatusRuntimeException;
@@ -71,6 +74,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -290,6 +294,76 @@ public class MapListenerProxy
                 {
                 f_lock.unlock();
                 }
+            }
+        }
+
+    /**
+     * Dispatch a cache-destroy notification and completion away from the cache
+     * service thread. Removing listeners can wait for that thread, so performing
+     * the cleanup from a deactivation callback can deadlock.
+     *
+     * @param sCacheName  the name of the destroyed cache
+     */
+    protected void onCacheDestroyed(String sCacheName)
+        {
+        try
+            {
+            ForkJoinPool.commonPool().execute(() ->
+                {
+                Runnable task = () ->
+                    {
+                    f_lock.lock();
+                    try
+                        {
+                        if (!m_fCompleted)
+                            {
+                            CacheDestroyedResponse response = CacheDestroyedResponse
+                                    .newBuilder()
+                                    .setCache(sCacheName)
+                                    .build();
+
+                            f_observer.onNext(MapListenerResponse.newBuilder().setDestroyed(response).build());
+                            onCompleted();
+                            }
+                        }
+                    catch (Throwable t)
+                        {
+                        Logger.err("Failed to send cache destroy response for cache " + sCacheName);
+                        Logger.err(t);
+                        }
+                    finally
+                        {
+                        f_lock.unlock();
+                        }
+                    };
+
+                GrpcSecurityContext.runInContext(f_context, () ->
+                    {
+                    if (f_service instanceof BaseGrpcServiceImpl)
+                        {
+                        try
+                            {
+                            ((BaseGrpcServiceImpl) f_service).getExecutor().execute(task);
+                            return;
+                            }
+                        catch (RuntimeException ignored)
+                            {
+                            // The service is shutting down or its executor failed.
+                            // Run on this already asynchronous worker while retaining
+                            // the stream context.
+                            }
+                        }
+
+                    task.run();
+                    });
+                });
+            }
+        catch (Throwable t)
+            {
+            // Never run this work on the cache service thread: listener removal
+            // can wait for that same thread to finish the deactivation callback.
+            Logger.err("Failed to schedule cache destroy response for cache " + sCacheName);
+            Logger.err(t);
             }
         }
 
@@ -1088,13 +1162,7 @@ public class MapListenerProxy
                 String sCacheName = ((NamedCache) source).getCacheName();
                 try
                     {
-                    CacheDestroyedResponse response = CacheDestroyedResponse
-                            .newBuilder()
-                            .setCache(sCacheName)
-                            .build();
-
-                    f_proxy.f_observer.onNext(MapListenerResponse.newBuilder().setDestroyed(response).build());
-                    f_proxy.onCompleted();
+                    f_proxy.onCacheDestroyed(sCacheName);
                     }
                 catch (Throwable t)
                     {
@@ -1307,6 +1375,11 @@ public class MapListenerProxy
      * The owning {@link NamedCacheService}.
      */
     protected final NamedCacheService f_service;
+
+    /**
+     * The gRPC context active when this listener stream was created.
+     */
+    protected final Context f_context = Context.current();
 
     /**
      * The {@link StreamObserver} to stream {@link com.tangosol.util.MapEvent} instances to.
