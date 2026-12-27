@@ -1256,6 +1256,29 @@ class MapListenerProxyTest
         }
 
     @Test
+    public void shouldNotEmitDestroyedWhenCacheIsReleased() throws Exception
+        {
+        TestStreamObserver<MapListenerResponse> observer = new TestStreamObserver<>();
+        MapListenerProxy proxy = newProxy(observer, Runnable::run);
+        proxy.onNext(Requests.initListenerChannel(GrpcDependencies.DEFAULT_SCOPE, TEST_CACHE_NAME, JAVA_FORMAT));
+        observer.awaitCount(1, 1, TimeUnit.SECONDS).assertValueCount(1).assertNoErrors().assertNotComplete();
+
+        MapListener deactivationListener = proxy.getDeactivationListener();
+        when(s_namedCache.isReleased()).thenReturn(true);
+        when(s_namedCache.isDestroyed()).thenReturn(false);
+        assertThat(s_namedCache.isReleased(), is(true));
+        assertThat(s_namedCache.isDestroyed(), is(false));
+        deactivationListener.entryDeleted(new MapEvent<>(s_namedCache, MapEvent.ENTRY_DELETED, ONE, TWO, THREE));
+
+        observer.assertValueCount(1).assertNoErrors().assertNotComplete();
+        verify(s_namedCache, never()).removeMapListener(same(deactivationListener));
+
+        proxy.onCompleted();
+        observer.assertComplete().assertNoErrors();
+        verify(s_namedCache, times(1)).removeMapListener(same(deactivationListener));
+        }
+
+    @Test
     public void shouldNotBlockDeactivationWhenCancellationIsRemovingListeners() throws Exception
         {
         assertDeactivationDoesNotBlockTerminal(proxy -> proxy.onError(Status.CANCELLED.asRuntimeException()), false);
@@ -1291,6 +1314,7 @@ class MapListenerProxyTest
         observer.awaitCount(2, 1, TimeUnit.SECONDS).assertValueCount(2).assertNoErrors();
 
         MapListener deactivationListener = proxy.getDeactivationListener();
+        when(s_namedCache.isDestroyed()).thenReturn(true);
         CountDownLatch removalEntered = new CountDownLatch(1);
         CountDownLatch allowRemoval = new CountDownLatch(1);
         CountDownLatch destroyCallbackReturned = new CountDownLatch(1);
@@ -1412,6 +1436,7 @@ class MapListenerProxyTest
 
         assertThat(GrpcSecurityContext.getCurrentSubject(), is((Subject) null));
         MapListener deactivationListener = proxy.getDeactivationListener();
+        when(s_namedCache.isDestroyed()).thenReturn(true);
         MapEvent event = new MapEvent<>(s_namedCache, MapEvent.ENTRY_DELETED, ONE, TWO, THREE);
         deactivationListener.entryDeleted(event);
         deactivationListener.entryDeleted(event);
