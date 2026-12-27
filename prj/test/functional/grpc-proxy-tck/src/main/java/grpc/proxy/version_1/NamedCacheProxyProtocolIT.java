@@ -125,6 +125,7 @@ import static org.hamcrest.collection.IsMapContaining.hasEntry;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 
 import static org.hamcrest.number.OrderingComparison.greaterThan;
+import static org.hamcrest.number.OrderingComparison.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SuppressWarnings({"rawtypes", "unchecked", "DuplicatedCode", "resource", "UnusedReturnValue"})
@@ -2909,6 +2910,28 @@ public class NamedCacheProxyProtocolIT
 
     // ----- PutIfAbsent ----------------------------------------------------
 
+    @Test
+    public void shouldRejectPutIfAbsentForReadOnlyProxyBeforeRequestProcessing()
+        {
+        NamedCacheProxy proxy = new NamedCacheProxy();
+        NamedCache       cache = org.mockito.Mockito.mock(NamedCache.class);
+        org.mockito.Mockito.when(cache.getCacheName()).thenReturn("read-only");
+        proxy.setNamedCache(cache);
+        proxy.setReadOnly(true);
+
+        assertThrows(SecurityException.class,
+                () -> new ExposedNamedCacheProxyProtocol().putIfAbsent(proxy));
+        }
+
+    private static class ExposedNamedCacheProxyProtocol
+            extends NamedCacheProxyProtocol
+        {
+        void putIfAbsent(NamedCacheProxy proxy)
+            {
+            onPutIfAbsent(proxy, NamedCacheRequest.getDefaultInstance(), null);
+            }
+        }
+
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
     public void shouldPutIfAbsentForNonExistentKey(String ignored, Serializer serializer, String sScope) throws Exception
@@ -2984,6 +3007,183 @@ public class NamedCacheProxyProtocolIT
         assertThat(oResult, is(notNullValue()));
         assertThat(fromBytesValue(oResult, serializer, String.class), is(nullValue()));
         assertThat(cache.get("key-1"), is("value-2"));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPutIfAbsentWithPositiveExpiry(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        long nTtl    = 30_000L;
+        long nNow    = System.currentTimeMillis();
+        long nExpiry = nNow + nTtl - 1_000L;
+        PutRequest request = PutRequest.newBuilder()
+                .setKey(toByteString("key-1", serializer))
+                .setValue(toByteString("value-1", serializer))
+                .setTtl(nTtl)
+                .build();
+        NamedCacheResponse response = sendCacheRequest(channel, observer, cacheId,
+                NamedCacheRequestType.PutIfAbsent, request);
+        BytesValue previous = response.getMessage().unpack(BytesValue.class);
+
+        assertThat(previous.getValue().isEmpty(), is(true));
+        assertThat(cache.get("key-1"), is("value-1"));
+        long nActualExpiry = (long) cache.invoke("key-1", GetEntryExpiry.INSTANCE);
+        assertThat(nActualExpiry, is(greaterThan(nExpiry)));
+        assertThat(nActualExpiry, is(lessThan(nNow + nTtl + 5_000L)));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPutIfAbsentWithDefaultExpiry(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        cache.put("control", "value");
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        PutRequest omitted = PutRequest.newBuilder()
+                .setKey(toByteString("omitted", serializer))
+                .setValue(toByteString("value", serializer))
+                .build();
+        PutRequest explicitDefault = PutRequest.newBuilder()
+                .setKey(toByteString("default", serializer))
+                .setValue(toByteString("value", serializer))
+                .setTtl(0L)
+                .build();
+        sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutIfAbsent, omitted);
+        sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutIfAbsent, explicitDefault);
+
+        long nControlExpiry = (long) cache.invoke("control", GetEntryExpiry.INSTANCE);
+        assertThat((long) cache.invoke("omitted", GetEntryExpiry.INSTANCE), is(nControlExpiry));
+        assertThat((long) cache.invoke("default", GetEntryExpiry.INSTANCE), is(nControlExpiry));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPutIfAbsentWithNeverExpiry(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        PutRequest request = PutRequest.newBuilder()
+                .setKey(toByteString("key-1", serializer))
+                .setValue(toByteString("value-1", serializer))
+                .setTtl(-1L)
+                .build();
+        sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutIfAbsent, request);
+
+        assertThat(cache.get("key-1"), is("value-1"));
+        assertThat((long) cache.invoke("key-1", GetEntryExpiry.INSTANCE), is(0L));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPutIfAbsentPreserveExistingExpiry(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        cache.put("key-1", "existing", 30_000L);
+        long nExpiry = (long) cache.invoke("key-1", GetEntryExpiry.INSTANCE);
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        PutRequest request = PutRequest.newBuilder()
+                .setKey(toByteString("key-1", serializer))
+                .setValue(toByteString("replacement", serializer))
+                .setTtl(-1L)
+                .build();
+        NamedCacheResponse response = sendCacheRequest(channel, observer, cacheId,
+                NamedCacheRequestType.PutIfAbsent, request);
+        BytesValue previous = response.getMessage().unpack(BytesValue.class);
+
+        assertThat(fromBytesValue(previous, serializer, String.class), is("existing"));
+        assertThat(cache.get("key-1"), is("existing"));
+        assertThat((long) cache.invoke("key-1", GetEntryExpiry.INSTANCE), is(nExpiry));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPutIfAbsentReplaceMappedNullAndApplyExpiry(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+        cache.put("key-1", null);
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        long nNow = System.currentTimeMillis();
+        PutRequest request = PutRequest.newBuilder()
+                .setKey(toByteString("key-1", serializer))
+                .setValue(toByteString("value-1", serializer))
+                .setTtl(30_000L)
+                .build();
+        NamedCacheResponse response = sendCacheRequest(channel, observer, cacheId,
+                NamedCacheRequestType.PutIfAbsent, request);
+        BytesValue previous = response.getMessage().unpack(BytesValue.class);
+
+        boolean fCompatible = ExternalizableHelper.isSerializerCompatible(serializer, cache.getCacheService().getSerializer());
+        assertThat(previous.getValue().isEmpty(), is(!fCompatible));
+        if (fCompatible)
+            {
+            assertThat(previous.getValue(), is(BinaryHelper.toByteString(null, serializer)));
+            }
+        assertThat(fromBytesValue(previous, serializer, String.class), is(nullValue()));
+        assertThat(cache.get("key-1"), is("value-1"));
+        long nActualExpiry = (long) cache.invoke("key-1", GetEntryExpiry.INSTANCE);
+        assertThat(nActualExpiry, is(greaterThan(nNow + 29_000L)));
+        assertThat(nActualExpiry, is(lessThan(nNow + 35_000L)));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldEventuallyExpirePutIfAbsentValue(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        PutRequest request = PutRequest.newBuilder()
+                .setKey(toByteString("key-1", serializer))
+                .setValue(toByteString("value-1", serializer))
+                .setTtl(1_000L)
+                .build();
+        sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutIfAbsent, request);
+
+        assertThat(cache.get("key-1"), is("value-1"));
+        Eventually.assertDeferred(() -> cache.get("key-1"), is(nullValue()));
         }
 
     // ----- Remove ---------------------------------------------------------

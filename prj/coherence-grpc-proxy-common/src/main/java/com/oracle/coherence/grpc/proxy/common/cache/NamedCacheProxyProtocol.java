@@ -808,19 +808,34 @@ public class NamedCacheProxyProtocol
     @SuppressWarnings("unchecked")
     protected void onPutIfAbsent(NamedCacheProxy proxy, NamedCacheRequest request, StreamObserver<NamedCacheResponse> observer)
         {
+        proxy.assertWriteable();
         PutRequest putRequest = unpack(request, PutRequest.class);
+        long       ttl        = putRequest.hasTtl() ? putRequest.getTtl() : CacheMap.EXPIRY_DEFAULT;
         Binary     binKey     = BinaryHelper.toBinary(putRequest.getKey());
         Binary     binValue   = BinaryHelper.toBinary(putRequest.getValue());
         Binary     binResult;
 
         if (((ChannelStub) proxy.getChannel()).isSerializerCompatible())
             {
-            binResult = (Binary) proxy.invoke(binKey, BinaryProcessors.putIfAbsent(binValue, NamedCache.EXPIRY_DEFAULT));
+            binResult = (Binary) proxy.invoke(binKey, BinaryProcessors.putIfAbsent(binValue, ttl));
             binResult = ExternalizableHelper.fromBinary(binResult, proxy.getCacheService().getSerializer());
             }
         else
             {
-            binResult = (Binary) proxy.putIfAbsent(binKey, fromBinary(binValue));
+            ConvertingNamedCache cache       = (ConvertingNamedCache) proxy.getNamedCache();
+            Binary                binKeyConv = (Binary) cache.getConverterKeyUp().convert(cache.getConverterKeyDown().convert(binKey));
+            Object                oValue     = cache.getConverterValueDown().convert(binValue);
+            Binary                binValueConv = ExternalizableHelper.toBinary(oValue, cache.getService().getSerializer());
+            Binary                binary     = (Binary) cache.invokePassThru(binKeyConv, BinaryProcessors.putIfAbsent(binValueConv, ttl));
+            if (binary != null)
+                {
+                Object oResult = ExternalizableHelper.fromBinary(binary, cache.getService().getSerializer());
+                binResult = oResult == null ? null : (Binary) cache.getConverterValueUp().convert(oResult);
+                }
+            else
+                {
+                binResult = null;
+                }
             }
         complete(binResult, proxy.getCacheId(), observer);
         }
