@@ -3426,9 +3426,10 @@ public abstract class PartitionedService
         }
 
     /**
-     * Return the contention to wait on for a rejected request. If cancellation
-     * raced ahead of registration, allow one local retry. Consume the signal
-     * under the registration monitor so repeated rejections still back off.
+     * Return the contention to wait on for a rejected request. If a primary
+     * arrived or an outgoing transfer was cancelled before registration,
+     * allow one retry on the local owner. Consume the signal under the
+     * registration monitor so repeated rejections still back off.
      */
     public Contention getContentionForWait(int iPartition, com.tangosol.net.Member memberRejected)
         {
@@ -3440,10 +3441,11 @@ public abstract class PartitionedService
                     && isOwnershipEnabled())
                 {
                 PartitionControl control = getPartitionControl(iPartition);
-                if (control != null && control.m_fPrimaryTransferCancelled
-                        && control.getLockType() == PartitionControl.LOCK_NONE)
+                if (control != null && control.m_fRetryAfterTransfer
+                        && control.getLockType() == PartitionControl.LOCK_NONE
+                        && memberRejected == getPrimaryOwner(iPartition))
                     {
-                    control.m_fPrimaryTransferCancelled = false;
+                    control.m_fRetryAfterTransfer = false;
                     return null;
                     }
                 }
@@ -21372,8 +21374,8 @@ public abstract class PartitionedService
          */
         private volatile int __m_PartitionState;
 
-        // one retry for a rejection registered after an outgoing transfer was cancelled
-        private volatile boolean m_fPrimaryTransferCancelled;
+        // one retry for a late rejection when the transfer leaves the primary local
+        private volatile boolean m_fRetryAfterTransfer;
         
         /**
          * Property PendingBackups
@@ -22855,7 +22857,7 @@ public abstract class PartitionedService
                     fLocked = getGate().close(cWait);
                     if (fLocked)
                         {
-                        m_fPrimaryTransferCancelled = false;
+                        m_fRetryAfterTransfer = false;
                         }
                     }
                 finally
@@ -23530,10 +23532,11 @@ public abstract class PartitionedService
                             fActioned &= enter(0L);
                             }
             
+                        boolean fReceived = !fRollBack && getLockType() == LOCK_PRIMARY_XFER_IN;
                         fCancelled = fRollBack && getLockType() == LOCK_PRIMARY_XFER_OUT;
                         setLockType(LOCK_NONE);
                         getGate().open();
-                        m_fPrimaryTransferCancelled = fCancelled;
+                        m_fRetryAfterTransfer = fCancelled || fReceived;
             
                         break;
                         }

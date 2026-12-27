@@ -22,6 +22,7 @@ import java.util.Map;
 import org.junit.Test;
 
 import static com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.PartitionControl.LOCK_BACKUP_XFER_OUT;
+import static com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.PartitionControl.LOCK_PRIMARY_XFER_IN;
 import static com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.PartitionControl.LOCK_PRIMARY_XFER_OUT;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -30,7 +31,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Exercise the two possible orderings of registration and transfer cancellation.
+ * Exercise contention registration before and after primary transfers finish.
  *
  * @author Aleks Seovic  2026.12.26
  * @since 27.01
@@ -57,6 +58,56 @@ public class BinaryMapRedistributionTest
         assertTrue(f_control.lock(0, LOCK_PRIMARY_XFER_OUT));
         f_control.unlock(true);
         retry();
+        assertThrows(RequestTimeoutException.class, this::retry);
+        }
+
+    @Test
+    public void shouldRetryOnceWhenReceiveNotificationBeatsRegistration()
+        {
+        assertTrue(f_control.lock(0, LOCK_PRIMARY_XFER_IN));
+        f_control.unlock();
+        f_service.clearContention(0);
+
+        retry();
+        assertThrows(RequestTimeoutException.class, this::retry);
+        }
+
+    @Test
+    public void shouldWaitForReceiveToFinishBeforeRetrying()
+        {
+        assertTrue(f_control.lock(0, LOCK_PRIMARY_XFER_IN));
+        try
+            {
+            assertThrows(RequestTimeoutException.class, this::retry);
+            }
+        finally
+            {
+            f_control.unlock();
+            }
+
+        // the ownership notification still releases registered waiters
+        Contention waiting = f_service.getPartitionContention()[0];
+        assertFalse(waiting.isCleared());
+        f_service.clearContention(0);
+        assertTrue(waiting.isCleared());
+        }
+
+    @Test
+    public void shouldNotRetryAfterRolledBackReceive()
+        {
+        assertTrue(f_control.lock(0, LOCK_PRIMARY_XFER_IN));
+        f_control.unlock(true);
+        assertThrows(RequestTimeoutException.class, this::retry);
+        }
+
+    @Test
+    public void shouldIgnoreReceiveWhenThePrimaryIsNoLongerLocal()
+        {
+        assertTrue(f_control.lock(0, LOCK_PRIMARY_XFER_IN));
+        f_control.unlock();
+        f_service.m_owner = new Member();
+        f_service.registerContention(0);
+        assertNotNull(f_service.getContentionForWait(0, f_service.getThisMember()));
         assertThrows(RequestTimeoutException.class, this::retry);
         }
 
