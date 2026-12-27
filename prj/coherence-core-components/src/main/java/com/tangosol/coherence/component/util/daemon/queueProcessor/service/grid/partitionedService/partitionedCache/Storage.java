@@ -8148,17 +8148,38 @@ public class Storage
         }
 
     /**
-     * Ensure that the index associated with the specified extractor is
-     * properly persisted (or removed) from this partition's persistent form
-     * (if applicable).
+     * Return global partitions whose registrations this member must persist.
+     * Primary registrations remain authoritative for legacy recovery images.
      *
-     * @param nPartition      the partition
-     * @param extractor       the value extractor associated with the index
-     * to persist or remove
-     * @param comparator   the comparator associated with the index to add
-     * (only used with fAdd = true)
-     * @param fAdd               true iff the index should be added to the
-     * persistent form, or removed otherwise
+     * @param parts  owned primary partitions for the registration request
+     * @return owned global primaries and live journal backups
+     */
+    protected PartitionSet getPersistentGlobalPartitions(PartitionSet parts)
+        {
+        PartitionedCache service = getService();
+        PartitionSet partsGlobal = com.tangosol.persistence.CachePersistenceHelper.getGlobalPartitions(service);
+        PartitionSet partsPersist = new PartitionSet(partsGlobal);
+        partsPersist.retain(parts);
+
+        // registration requests reach every storage member, including live backup owners
+        if (service.isBackupPersistence()
+                && com.tangosol.persistence.SafePersistenceWrappers.unwrap(
+                        service.getPersistenceControl().getBackupManager())
+                        instanceof com.tangosol.persistence.journal.JournalPersistenceManager)
+            {
+            for (int iPart = partsGlobal.next(0); iPart >= 0; iPart = partsGlobal.next(iPart + 1))
+                {
+                if (service.isBackupOwner(iPart))
+                    {
+                    partsPersist.add(iPart);
+                    }
+                }
+            }
+        return partsPersist;
+        }
+
+    /**
+     * Persist or remove an index on owned primary and live journal backup stores.
      */
     protected void persistIndexRegistration(com.tangosol.net.partition.PartitionSet parts, com.tangosol.util.ValueExtractor extractor, java.util.Comparator comparator, boolean fAdd)
         {
@@ -8176,8 +8197,7 @@ public class Storage
             // if the cache requires persistence, ensure that the index registration is
             // persisted with any partitions that are responsible for "global" metadata
 
-            PartitionSet partsGlobal = com.tangosol.persistence.CachePersistenceHelper.getGlobalPartitions(service);
-            partsGlobal.retain(parts);
+            PartitionSet partsGlobal = getPersistentGlobalPartitions(parts);
 
             if (!partsGlobal.isEmpty())
                 {
@@ -8192,15 +8212,19 @@ public class Storage
                     //       metadata, and the additional complexity seems unwarranted
 
                     PartitionedCache.PartitionControl ctrlPart = (PartitionedCache.PartitionControl) service.getPartitionControl(iPart);
-                    PersistentStore   store    = ctrlPart.ensureOpenPersistentStore(/*storeFrom*/ null, /*fSeal*/ true);
+                    boolean fBackup = !parts.contains(iPart);
+                    PersistentStore store = ctrlPart.ensureOpenPersistentStore(null, true, fBackup);
 
-                    if (store != null)
+                    if (store != null && (!fBackup || ctrlPart.ensureBackupPersistentExtent(getCacheId())))
                         {
                         if (fAdd)
                             {
                             // ensure lazily written cache metadata is persisted to ensure index
                             // is materialized on recovery
-                            ctrlPart.ensurePersistentExtent(getCacheId());
+                            if (!fBackup)
+                                {
+                                ctrlPart.ensurePersistentExtent(getCacheId());
+                                }
 
                             com.tangosol.persistence.CachePersistenceHelper.registerIndex(store, getCacheId(), binExtractor,
                                                                                           com.tangosol.util.ExternalizableHelper.toBinary(comparator, serializer), /*oToken*/ null);
@@ -8231,9 +8255,7 @@ public class Storage
         if (isPersistent())
             {
             PartitionedCache service = getService();
-            PartitionSet partsGlobal = com.tangosol.persistence.CachePersistenceHelper
-                    .getGlobalPartitions(service);
-            partsGlobal.retain(parts);
+            PartitionSet partsGlobal = getPersistentGlobalPartitions(parts);
 
             if (!partsGlobal.isEmpty())
                 {
@@ -8245,14 +8267,17 @@ public class Storage
                     {
                     PartitionedCache.PartitionControl ctrlPart =
                             (PartitionedCache.PartitionControl) service.getPartitionControl(iPart);
-                    PersistentStore store = ctrlPart.ensureOpenPersistentStore(
-                            /*storeFrom*/ null, /*fSeal*/ true);
+                    boolean fBackup = !parts.contains(iPart);
+                    PersistentStore store = ctrlPart.ensureOpenPersistentStore(null, true, fBackup);
 
-                    if (store != null)
+                    if (store != null && (!fBackup || ctrlPart.ensureBackupPersistentExtent(getCacheId())))
                         {
                         if (fAdd)
                             {
-                            ctrlPart.ensurePersistentExtent(getCacheId());
+                            if (!fBackup)
+                                {
+                                ctrlPart.ensurePersistentExtent(getCacheId());
+                                }
                             com.tangosol.persistence.CachePersistenceHelper
                                     .registerContinuousAggregation(store, getCacheId(),
                                             com.tangosol.internal.net.ContinuousAggregationPersistence
@@ -8389,13 +8414,22 @@ public class Storage
 
             // if the cache requires persistence, ensure that the trigger registration is
             // persisted with any partitions that are responsible for "global" metadata
-            PartitionSet partsGlobal = com.tangosol.persistence.CachePersistenceHelper.getGlobalPartitions(service);
-            partsGlobal.retain(parts);
+            PartitionSet partsGlobal = getPersistentGlobalPartitions(parts);
 
             for (int iPart = partsGlobal.next(0); iPart >= 0; iPart = partsGlobal.next(iPart + 1))
                 {
-                Binary          binTrigger = com.tangosol.util.ExternalizableHelper.toBinary(trigger, serializer);
-                PersistentStore store      = service.getPartitionControl(iPart).ensureOpenPersistentStore(/*storeFrom*/ null, /*fSeal*/ true);
+                Binary binTrigger = com.tangosol.util.ExternalizableHelper.toBinary(trigger, serializer);
+                PartitionedCache.PartitionControl ctrlPart = (PartitionedCache.PartitionControl) service.getPartitionControl(iPart);
+                boolean fBackup = !parts.contains(iPart);
+                PersistentStore store = ctrlPart.ensureOpenPersistentStore(null, true, fBackup);
+                if (store == null || fBackup && !ctrlPart.ensureBackupPersistentExtent(getCacheId()))
+                    {
+                    continue;
+                    }
+                if (fAdd && !fBackup)
+                    {
+                    ctrlPart.ensurePersistentExtent(getCacheId());
+                    }
 
                 if (fAdd)
                     {

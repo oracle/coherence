@@ -503,6 +503,32 @@ public class JournalBackingMapTest
         }
 
     @Test
+    public void testDirectWritesDoNotSealInitializingStore()
+        {
+        PartitionedCache service = mock(PartitionedCache.class);
+        when(service.ensureOpenPersistentStore(7)).thenReturn(m_store);
+        when(service.getPartitionCount()).thenReturn(257);
+        when(service.isPartitionStoreInitializing(7)).thenReturn(true);
+
+        JournalBackingMap map = new JournalBackingMap();
+        map.setPartitionedCacheService(service);
+        map.setPartition(7);
+        map.setExtentId(1L);
+        map.setCacheName("promotion");
+        Binary key = new Binary(new byte[]{7, 1});
+        Binary value = new Binary(new byte[]{71});
+        map.put(key, value);
+        map.putAll(Map.of(new Binary(new byte[]{7, 2}), value));
+        map.remove(key);
+        assertFalse(CachePersistenceHelper.isSealed(m_store));
+
+        // a later ordinary write must not inherit a cached successful seal
+        when(service.isPartitionStoreInitializing(7)).thenReturn(false);
+        map.put(key, value);
+        assertTrue(CachePersistenceHelper.isSealed(m_store));
+        }
+
+    @Test
     @SuppressWarnings("unchecked")
     public void testStoreReplacementRequiresNewSeal()
         {

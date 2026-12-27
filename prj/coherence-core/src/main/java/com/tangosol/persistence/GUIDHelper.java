@@ -10,8 +10,8 @@ import com.oracle.coherence.common.base.Logger;
 
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
+import com.tangosol.io.journal2.JournalRecoveryGuard;
 import com.tangosol.net.Member;
-
 import com.tangosol.net.internal.QuorumInfo;
 import com.tangosol.net.partition.PartitionSet;
 
@@ -148,7 +148,9 @@ public class GUIDHelper
 
     /**
      * Select the local primary stores eligible for journal recovery. A
-     * populated backup takes precedence over an empty active directory.
+     * populated backup takes precedence over an empty or older active directory,
+     * except that a populated global primary retains authoritative registrations.
+     * The senior validates agreement before selecting that physical primary.
      * Keep other empty primaries identifiable so the senior can compare their
      * GUIDs with the last recorded ownership. Empty backups are still reported
      * as history, so a member with only placeholders cannot look brand-new.
@@ -163,17 +165,23 @@ public class GUIDHelper
     public static PersistentStoreInfo[] getJournalRecoveryPrimaries(PersistentStoreInfo[] aActive,
             PersistentStoreInfo[] aBackup)
         {
-        Set<Integer> partsBackup = new HashSet<>();
+        Map<Integer, Long> mapBackupVersions = new HashMap<>();
         for (PersistentStoreInfo store : aBackup)
             {
             if (!store.isEmpty())
                 {
-                partsBackup.add(getPartition(store.getId()));
+                mapBackupVersions.merge(getPartition(store.getId()), getVersion(store.getId()), Math::max);
                 }
             }
 
         return Arrays.stream(aActive)
-                .filter(store -> !store.isEmpty() || !partsBackup.contains(getPartition(store.getId())))
+                .filter(store ->
+                    {
+                    Long nBackupVersion = mapBackupVersions.get(getPartition(store.getId()));
+                    return nBackupVersion == null || !store.isEmpty() &&
+                            (CachePersistenceHelper.isGlobalPartitioningSchemePID(getPartition(store.getId()))
+                                    || getVersion(store.getId()) >= nBackupVersion);
+                    })
                 .map(store -> store.isEmpty() ? PersistentStoreInfo.emptyPrimary(store.getId()) : store)
                 .toArray(PersistentStoreInfo[]::new);
         }
@@ -574,6 +582,31 @@ public class GUIDHelper
             return f_fJournalBackups;
             }
 
+        /**
+         * Register unpruned journal evidence for a responding storage member.
+         *
+         * @param member      the member id
+         * @param candidates  the evidence, or null for an unsupported peer
+         */
+        public void registerJournalEvidence(int member, List<JournalRecoveryGuard.Candidate> candidates)
+            {
+            m_mapJournalEvidence.put(member, candidates);
+            }
+
+        /**
+         * Check the complete journal inventory before allowing recovery.
+         *
+         * @param parts    the requested partitions
+         * @param members  all current storage member ids
+         * @return a refusal diagnostic, or null
+         */
+        public String getJournalRecoveryRefusal(PartitionSet parts, int[] members)
+            {
+            return hasJournalBackups() ? JournalRecoveryGuard.refusal(m_mapJournalEvidence, members, parts) : null;
+            }
+
+        private final Map<Integer, List<JournalRecoveryGuard.Candidate>> m_mapJournalEvidence = new HashMap<>();
+
         // ----- GUIDResolver methods ---------------------------------------
 
         /**
@@ -650,11 +683,46 @@ public class GUIDHelper
             }
 
         /**
-         * Return the list of the newest GUIDs for the specified set of partitions.
+         * Return ownership-version floors independently of physical source selection.
+         * Include unpruned evidence so a metadata-authoritative primary cannot reset
+         * the version below a retained backup generation.
          *
-         * @param parts     the set of partitions to return GUIDs for
+         * @param guids  the selected source GUIDs
+         * @return highest observed versions aligned with the selected GUIDs
+         */
+        public int[] getRecoveryVersions(String[] guids)
+            {
+            Map<Integer, Long> versions = new HashMap<>();
+            for (PersistentStoreInfo[] inventory : f_mapStoreInfo.values())
+                {
+                for (PersistentStoreInfo info : inventory)
+                    {
+                    versions.merge(getPartition(info.getId()), getVersion(info.getId()), Math::max);
+                    }
+                }
+            for (List<JournalRecoveryGuard.Candidate> inventory : m_mapJournalEvidence.values())
+                {
+                for (JournalRecoveryGuard.Candidate candidate : inventory)
+                    {
+                    versions.merge(getPartition(candidate.guid()), getVersion(candidate.guid()), Math::max);
+                    }
+                }
+            int[] result = new int[guids.length];
+            for (int i = 0; i < guids.length; i++)
+                {
+                result[i] = Math.toIntExact(Math.max(getVersion(guids[i]),
+                        versions.getOrDefault(getPartition(guids[i]), 0L)));
+                if (result[i] == Integer.MAX_VALUE)
+                    throw new IllegalStateException("recovery ownership version exhausted");
+                }
+            return result;
+            }
+
+        /**
+         * Return the selected physical store GUIDs for the specified partitions.
          *
-         * @return the list of newest GUIDs
+         * @param parts  the partitions
+         * @return selected source GUIDs in partition order
          */
         public String[] getNewestGUIDs(PartitionSet parts)
             {
@@ -801,6 +869,25 @@ public class GUIDHelper
             Map<Member, PartitionSet> mapOwnershipRecover = new HashMap<>();
 
             Collection<PersistentStoreInfo> colStoreInfo = new ImmutableMultiList(f_mapStoreInfo.values());
+            PartitionSet partsPrimaryMetadata = new PartitionSet(cPartitions);
+            Set<String> primaryMetadataGUIDs = new HashSet<>();
+            if (hasJournalBackups())
+                {
+                for (var entry : f_mapStoreInfo.entrySet())
+                    {
+                    for (PersistentStoreInfo info : entry.getValue())
+                        {
+                        int part = getPartition(info.getId());
+                        if (part < cPartitions && CachePersistenceHelper.isGlobalPartitioningSchemePID(part)
+                                && isVerifiedJournalPrimary(entry.getKey(), info))
+                            {
+                            partsPrimaryMetadata.add(part);
+                            primaryMetadataGUIDs.add(info.getId());
+                            }
+                        }
+                    }
+                }
+
             // A journal GUID identifies the partition generation, not the physical
             // copy on a particular member. Never use an empty copy of a GUID for
             // which data exists, or schedule that GUID for deletion.
@@ -832,6 +919,12 @@ public class GUIDHelper
                     setPrevGUIDs.add(sGUID);
                     continue;
                     }
+
+                // A backup's version is not an ordering for primary-only metadata.
+                // The guard checks data agreement and primary metadata conflicts
+                // before this selection is allowed to launch any recovery work.
+                if (partsPrimaryMetadata.contains(iPartition) && !primaryMetadataGUIDs.contains(sGUID))
+                    continue;
 
                 PersistentStoreInfo infoLatest = aStoreNewest[iPartition];
 
@@ -879,7 +972,8 @@ public class GUIDHelper
                     if (!(storeInfo.isEmpty() && setPopulated.contains(storeInfo.getId())) &&
                         !setPrevGUIDs.contains(storeInfo.getId()) &&
                         infoNewest != null &&
-                        equals(storeInfo.getId(), infoNewest.getId()))
+                        equals(storeInfo.getId(), infoNewest.getId()) &&
+                        (!partsPrimaryMetadata.contains(iPart) || isVerifiedJournalPrimary(member, storeInfo)))
                         {
                         parts.add(iPart);
                         }
@@ -938,6 +1032,28 @@ public class GUIDHelper
             m_mapCleanup      = mapOwnershipCleanup;
 
             return mapOwnershipRecover;
+            }
+
+        /**
+         * Verify the physical primary copy, not merely another member's copy of
+         * the same GUID. Unknown evidence must not become metadata authority.
+         */
+        private boolean isVerifiedJournalPrimary(Member member, PersistentStoreInfo info)
+            {
+            List<JournalRecoveryGuard.Candidate> evidence = m_mapJournalEvidence.get(member.getId());
+            if (info.isEmpty() || evidence == null || evidence.stream().noneMatch(candidate ->
+                    !candidate.backup() && candidate.guid().equals(info.getId())
+                            && candidate.fingerprint() != null && candidate.registrations() != null))
+                {
+                return false;
+                }
+
+            // an unverifiable newer primary must reach normal recovery failure handling
+            int part = getPartition(info.getId());
+            long version = getVersion(info.getId());
+            return m_mapJournalEvidence.values().stream().flatMap(List::stream).noneMatch(candidate ->
+                    !candidate.backup() && getPartition(candidate.guid()) == part
+                            && getVersion(candidate.guid()) > version);
             }
 
         // ----- data members -----------------------------------------------

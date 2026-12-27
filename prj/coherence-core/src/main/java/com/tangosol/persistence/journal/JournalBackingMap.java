@@ -488,7 +488,7 @@ public class JournalBackingMap
             {
             synchronized (this)
                 {
-                if (!m_fStoreSealed)
+                if (!m_fStoreSealed && !service.isPartitionStoreInitializing(m_nPartition))
                     {
                     CachePersistenceHelper.seal(store, (PartitionedService) service, null);
                     m_fStoreSealed = true;
