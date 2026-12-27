@@ -1091,7 +1091,7 @@ public class MapListenerProxy
         public void entryDeleted(MapEvent evt)
             {
             Object source = evt.getSource();
-            if (source instanceof NamedCache)
+            if (source instanceof NamedCache && ((NamedCache) source).isDestroyed())
                 {
                 String sCacheName = ((NamedCache) source).getCacheName();
                 try

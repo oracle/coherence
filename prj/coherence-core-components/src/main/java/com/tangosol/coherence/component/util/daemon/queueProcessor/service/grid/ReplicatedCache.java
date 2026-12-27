@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -480,7 +480,7 @@ public class ReplicatedCache
         
             while (true)
                 {
-                handler.invalidate();
+                handler.invalidate(true);
         
                 com.tangosol.coherence.component.util.CacheHandler hNext = handler.getNextHandler();
                 if (hNext == null)
