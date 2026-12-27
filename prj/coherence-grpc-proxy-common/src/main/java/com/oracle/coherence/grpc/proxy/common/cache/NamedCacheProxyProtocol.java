@@ -1327,8 +1327,13 @@ public class NamedCacheProxyProtocol
         @Override
         public void entryDeleted(MapEvent evt)
             {
-            // Cache destroyed
-            send(ResponseType.Destroyed);
+            // Deactivation also dispatches entryDeleted when a cache is released
+            // or its local cache service stops; only report true destruction.
+            Object source = evt.getSource();
+            if (source instanceof NamedCache && ((NamedCache) source).isDestroyed())
+                {
+                send(ResponseType.Destroyed);
+                }
             }
 
         private void send(ResponseType type)

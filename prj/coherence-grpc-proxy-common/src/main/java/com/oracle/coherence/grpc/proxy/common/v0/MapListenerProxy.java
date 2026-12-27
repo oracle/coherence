@@ -1157,7 +1157,9 @@ public class MapListenerProxy
         public void entryDeleted(MapEvent evt)
             {
             Object source = evt.getSource();
-            if (source instanceof NamedCache)
+            // Deactivation also dispatches entryDeleted when a cache is released
+            // or its local cache service stops; only report true destruction.
+            if (source instanceof NamedCache && ((NamedCache) source).isDestroyed())
                 {
                 String sCacheName = ((NamedCache) source).getCacheName();
                 try

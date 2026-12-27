@@ -1450,7 +1450,7 @@ public class PartitionedCache
                 "The cache to destroy is not owned by this service: " + this);
             }
         
-        releaseCache(cache);
+        releaseCache(cache, true);
         
         String     sName     = cache.getCacheName();
         BinaryMap mapBinary = (BinaryMap) getReferencesBinaryMap().get(sName);
@@ -12931,6 +12931,15 @@ public class PartitionedCache
     // From interface: com.tangosol.net.DistributedCacheService
     public void releaseCache(com.tangosol.net.NamedCache cache)
         {
+        releaseCache(cache, false);
+        }
+
+    /**
+     * Release a cache view, preserving whether the release was initiated by
+     * an explicit cache destruction.
+     */
+    private void releaseCache(com.tangosol.net.NamedCache cache, boolean fDestroyed)
+        {
         // import com.tangosol.net.internal.ScopedCacheReferenceStore as com.tangosol.net.internal.ScopedCacheReferenceStore;
         
         if (cache.getCacheService() != this)
@@ -12951,8 +12960,8 @@ public class PartitionedCache
                 store.releaseCache(cache, mapCache.getClassLoader());
                 }
         
-            // invalidate the cache
-            mapCache.invalidate(false);
+            // invalidate the cache with its lifecycle intent
+            mapCache.invalidate(fDestroyed);
             }
         }
     
