@@ -108,7 +108,6 @@ public class JournalCacheMetadataTests
                 "-Xmx512m", "-XX:ActiveProcessorCount=2", "-cp", classPath,
                 "-Dcoherence.cluster=" + cluster, "-Dcoherence.localhost=127.0.0.1",
                 "-Dcoherence.wka=127.0.0.1", "-Dcoherence.clusterport=" + port,
-                "-Dcoherence.localport=" + port, "-Dcoherence.localport.adjust=false",
                 "-Dcoherence.management=none", "-Dcoherence.distributed.localstorage=true",
                 "-Dcoherence.override=journal-metadata-override.xml",
                 "-Dcoherence.cacheconfig=journal-metadata-cache-config.xml",
