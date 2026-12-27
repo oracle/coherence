@@ -255,6 +255,123 @@ public class JournalCloseLifecycleTest
             }
         }
 
+    @Test
+    public void shouldRetireBackupWithoutWaitingForClose() throws Exception
+        {
+        File dir = FileHelper.createTempDir();
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicReference<File> work = new AtomicReference<>();
+        AtomicReference<PersistenceException> failure = new AtomicReference<>();
+        JournalPersistenceManager manager = new JournalPersistenceManager(dir, null, "test")
+            {
+            protected void closeJournalFile(java.io.Closeable file) throws IOException
+                {entered.countDown(); await(release); file.close();}
+            protected File createPromotionDirectory(String id) throws IOException
+                {File result = super.createPromotionDirectory(id); work.set(result); return result;}
+            };
+        manager.setJournalConfig(new PartitionJournalConfig().setMaximumFileSize(64).setBlockSize(16)
+                .setCheckpointBytesThreshold(0));
+        manager.enableAsyncClose(failure::set);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try
+            {
+            String id = "1-1-1-1";
+            var old = manager.open(id, null);
+            old.ensureExtent(1);
+            Binary key = new Binary(new byte[] {1});
+            old.store(1, key, new Binary(new byte[40]), null);
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> manager.delete(id, false)).get(5, TimeUnit.SECONDS));
+            assertFalse(old.isOpen());
+            assertFalse(new File(dir, id).exists());
+            assertEquals(0, manager.listStoreInfo().length);
+            assertEquals(0, manager.listOpen().length);
+            assertTrue(manager.hasPendingCloses());
+            assertTrue(new File(work.get(), id).isDirectory());
+
+            // another manager must neither offer nor reclaim the live retired store
+            JournalPersistenceManager observer = new JournalPersistenceManager(dir, null, "observer");
+            try
+                {
+                assertEquals(0, observer.listStoreInfo().length);
+                assertTrue(new File(work.get(), id).isDirectory());
+                }
+            finally {observer.release();}
+
+            var replacement = manager.open(id, null);
+            replacement.ensureExtent(1);
+            assertNull(replacement.load(1, key));
+            Binary value = new Binary(new byte[] {9});
+            replacement.store(1, key, value, null);
+            release.countDown();
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (manager.hasPendingCloses() && System.nanoTime() < end) Thread.sleep(10);
+            assertFalse(manager.hasPendingCloses());
+            assertNull(failure.get());
+            assertFalse(work.get().exists());
+            assertEquals(value, replacement.load(1, key).toBinary());
+            manager.close(id);
+            assertEquals(value, manager.open(id, null).load(1, key).toBinary());
+            }
+        finally {release.countDown(); manager.release(); executor.shutdownNow(); FileHelper.deleteDirSilent(dir);}
+        }
+
+    @Test
+    public void shouldWaitForRetiredStoreWhenManagerIsReleased() throws Exception
+        {
+        File dir = FileHelper.createTempDir();
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        JournalPersistenceManager manager = new JournalPersistenceManager(dir, null, "test")
+            {
+            protected void closeJournalFile(java.io.Closeable file) throws IOException
+                {entered.countDown(); await(release); file.close();}
+            };
+        manager.setJournalConfig(new PartitionJournalConfig().setMaximumFileSize(64).setBlockSize(16)
+                .setCheckpointBytesThreshold(0));
+        manager.enableAsyncClose(failure -> fail(failure.toString()));
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try
+            {
+            var store = manager.open("1-1-1-1", null);
+            store.ensureExtent(1);
+            store.store(1, new Binary(new byte[] {1}), new Binary(new byte[40]), null);
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> manager.delete("1-1-1-1", false)).get(5, TimeUnit.SECONDS));
+            var closing = executor.submit(manager::release);
+            assertThrows(java.util.concurrent.TimeoutException.class, () -> closing.get(100, TimeUnit.MILLISECONDS));
+            release.countDown();
+            closing.get(10, TimeUnit.SECONDS);
+            assertFalse(manager.hasPendingCloses());
+            }
+        finally {release.countDown(); manager.release(); executor.shutdownNow(); FileHelper.deleteDirSilent(dir);}
+        }
+
+    @Test
+    public void shouldPreserveStoreIfRetirementCannotBeStaged() throws Exception
+        {
+        File dir = FileHelper.createTempDir();
+        JournalPersistenceManager manager = new JournalPersistenceManager(dir, null, "test")
+            {
+            protected File createPromotionDirectory(String id) throws IOException
+                {throw new IOException("injected retirement staging failure");}
+            };
+        manager.enableAsyncClose(failure -> fail(failure.toString()));
+        try
+            {
+            var store = manager.open("1-1-1-1", null);
+            store.ensureExtent(1);
+            Binary key = new Binary(new byte[] {1}), value = new Binary(new byte[] {2});
+            store.store(1, key, value, null);
+            assertThrows(PersistenceException.class, () -> manager.delete("1-1-1-1", false));
+            assertSame(store, manager.open("1-1-1-1", null));
+            assertEquals(value, store.load(1, key).toBinary());
+            assertEquals(1, manager.listStoreInfo().length);
+            assertTrue(new File(dir, "1-1-1-1").isDirectory());
+            assertFalse(manager.hasPendingCloses());
+            }
+        finally {manager.release(); FileHelper.deleteDirSilent(dir);}
+        }
+
     private static Field field(Object target, String name) throws Exception
         {
         Field field = target.getClass().getDeclaredField(name);

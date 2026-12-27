@@ -6,21 +6,29 @@
  */
 package persistence;
 
+import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
 import com.tangosol.coherence.component.util.SafeService;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService;
+import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.io.FileHelper;
+import com.tangosol.io.ReadBuffer;
+import com.tangosol.net.BackingMapManagerContext;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.Coherence;
 import com.tangosol.net.Member;
 import com.tangosol.net.NamedMap;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.net.partition.SimpleAssignmentStrategy;
+import com.tangosol.persistence.CachePersistenceHelper;
+import com.tangosol.util.Binary;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.BindException;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -173,10 +181,20 @@ public class JournalRecoveryCleanupTests
 
     private static int findPort() throws Exception
         {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress()))
+        InetAddress address = InetAddress.getByName("127.0.0.1");
+        for (int attempt = 0; attempt < 50; ++attempt)
             {
-            return socket.getLocalPort();
+            try (ServerSocket socket = new ServerSocket(0, 1, address);
+                 DatagramSocket datagram = new DatagramSocket(socket.getLocalPort(), address))
+                {
+                return socket.getLocalPort();
+                }
+            catch (BindException e)
+                {
+                // the WKA port must be available for both TCP and UDP
+                }
             }
+        throw new IOException("Unable to allocate a loopback TCP/UDP port");
         }
 
     private static void restart(List<Process> members, Path dir, String sCluster,
@@ -301,14 +319,14 @@ public class JournalRecoveryCleanupTests
                             assertEquals("value-" + part, map.get(key));
                             }
                         Files.createFile(dir.resolve("written"));
-                        await("local backup was not populated", () -> hasPopulatedBackup(service));
+                        await("local backup was not sealed with its seeded value", () -> hasSeededBackup(service));
                         printState(service, "SEED_OWNERS");
                         System.out.println("SEED_READY");
                         }
                     else
                         {
                         await("writer did not finish", () -> Files.exists(dir.resolve("written")));
-                        await("local backup was not populated", () -> hasPopulatedBackup(service));
+                        await("local backup was not sealed with its seeded value", () -> hasSeededBackup(service));
                         printState(service, "SEED_OWNERS");
                         System.out.println("PEER_READY");
                         }
@@ -347,10 +365,35 @@ public class JournalRecoveryCleanupTests
                     Arrays.toString(active), Arrays.toString(backup));
             }
 
-        private static boolean hasPopulatedBackup(PartitionedService service)
+        private static boolean hasSeededBackup(PartitionedService service)
             {
-            return Arrays.stream(service.getPersistenceControl().getBackupManager().listStoreInfo())
-                    .anyMatch(info -> !info.isEmpty());
+            PartitionedCache         cacheService = (PartitionedCache) service;
+            BackingMapManagerContext context      = cacheService.getBackingMapManager().getContext();
+            long                     extent       = cacheService.getCacheId("orders");
+            boolean                  found        = false;
+            for (int part = 0; part < 2; part++)
+                {
+                if (service.getThisMember().equals(service.getBackupOwner(part, 1)))
+                    {
+                    found = true;
+                    PersistentStore<ReadBuffer> store = cacheService.getBackupPersistentStore(part);
+                    // a nonempty directory can precede the asynchronous metadata and data writes
+                    if (store == null || !store.isOpen() || extent == 0
+                            || !store.containsExtent(CachePersistenceHelper.META_EXTENT)
+                            || !store.containsExtent(extent) || !CachePersistenceHelper.isSealed(store))
+                        {
+                        return false;
+                        }
+                    Binary key = (Binary) context.getKeyToInternalConverter().convert(key(service, part));
+                    ReadBuffer value = store.load(extent, key);
+                    if (value == null || !("value-" + part).equals(
+                            context.getValueFromInternalConverter().convert(value.toBinary())))
+                        {
+                        return false;
+                        }
+                    }
+                }
+            return found;
             }
 
         private static String key(PartitionedService service, int part)

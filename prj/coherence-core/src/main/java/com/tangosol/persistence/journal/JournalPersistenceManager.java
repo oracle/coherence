@@ -352,6 +352,37 @@ public class JournalPersistenceManager
         file.close();
         }
 
+    /**
+     * Retire an obsolete backup before waiting for its sealed files to close.
+     * The atomic move removes it from recovery inventories, including those
+     * read by older members. Cleanup owns the detached store and its private
+     * directory, never a subsequently reused store identifier.
+     *
+     * Safe deletion and managers without asynchronous close retain the normal
+     * synchronous delete contract. A saturated close queue also retains its
+     * bounded, inline fallback.
+     */
+    @Override
+    public boolean delete(String sId, boolean fSafe)
+        {
+        JournalFileCloser closer = m_closer;
+        if (fSafe || closer == null)
+            {
+            return super.delete(sId, fSafe);
+            }
+
+        ensureActive();
+        String id = validatePersistentStoreId(sId);
+        AtomicBoolean retired = new AtomicBoolean();
+        getPersistentStoreMap().computeIfPresent(id, (key, store) ->
+            {
+            store.retire(closer);
+            retired.set(true);
+            return null;
+            });
+        return retired.get() || super.delete(id, false);
+        }
+
     // ----- AbstractPersistenceManager methods -----------------------------
 
     /**
@@ -699,7 +730,8 @@ public class JournalPersistenceManager
         }
 
     /**
-     * Create an isolated work directory for a store promotion.
+     * Create a leased work directory for a store promotion or retirement.
+     * Neither kind of work is visible in the manager's recovery inventory.
      *
      * @param sId  store identifier
      *
@@ -1193,6 +1225,83 @@ public class JournalPersistenceManager
             finally
                 {
                 m_fDeleteInProgress = false;
+                }
+            }
+
+        /**
+         * Detach this store from the recovery inventory and hand its resources
+         * to the manager's bounded close worker. The caller holds the map's
+         * per-identifier lock until this method returns.
+         *
+         * @param closer  manager-owned close worker
+         */
+        private void retire(JournalFileCloser closer)
+            {
+            lockWrite();
+            File    dirWork = null;
+            boolean fMoved  = false;
+            try
+                {
+                for (ExtentState state : m_mapExtentState.values())
+                    {
+                    state.quiesceBackgroundWork();
+                    }
+
+                dirWork = createPromotionDirectory(f_sId);
+                Files.move(f_dirStore.toPath(), new File(dirWork, f_sId).toPath(),
+                        StandardCopyOption.ATOMIC_MOVE);
+                fMoved = true;
+
+                // no further writes, checkpoints or operations may use the old path
+                m_fDeleteInProgress = true;
+                setState(STORE_STATE_CLOSED);
+                File dirRetired = dirWork;
+                closer.close(() ->
+                    {
+                    try
+                        {
+                        release(true);
+                        }
+                    finally
+                        {
+                        cleanupPromotionDirectory(dirRetired);
+                        }
+                    }, this::reportCloseFailure);
+                }
+            catch (IOException e)
+                {
+                throw ensurePersistenceException(e, "Unable to retire journal store " + f_sId);
+                }
+            finally
+                {
+                if (!fMoved)
+                    {
+                    for (ExtentState state : m_mapExtentState.values())
+                        {
+                        state.m_fBackgroundWorkSuspended = false;
+                        }
+                    if (dirWork != null)
+                        {
+                        cleanupPromotionDirectory(dirWork);
+                        }
+                    }
+                unlockWrite();
+                }
+            }
+
+        /**
+         * Report a delayed close or retirement failure once, retaining the
+         * affected store identity for the service's failure handler.
+         *
+         * @param failure  close failure
+         */
+        private void reportCloseFailure(IOException failure)
+            {
+            PersistenceException error = ensurePersistenceException(failure);
+            if (f_closeFailure.compareAndSet(null, error))
+                {
+                Logger.err("Failed to close journal files for store " + getId(), error);
+                m_onCloseFailure.accept(error);
                 }
             }
 
@@ -2571,7 +2680,7 @@ public class JournalPersistenceManager
                 try
                     {
                     quiesceBackgroundWork();
-                    if (m_journal != null)
+                    if (m_journal != null && !m_fDeleteInProgress)
                         {
                         writeCheckpoint("shutdown");
                         }
@@ -3890,15 +3999,8 @@ public class JournalPersistenceManager
 
                 JournalFileCloser closer = m_closer;
                 m_journal = new PartitionJournal(m_dirExtent, m_journalConfig,
-                        closer == null ? null : file -> closer.close(() -> closeJournalFile(file), failure ->
-                            {
-                            PersistenceException error = ensurePersistenceException(failure);
-                            if (f_closeFailure.compareAndSet(null, error))
-                                {
-                                Logger.err("Failed to close sealed journal file for store " + getId(), error);
-                                m_onCloseFailure.accept(error);
-                                }
-                            }));
+                        closer == null ? null : file -> closer.close(() -> closeJournalFile(file),
+                                JournalPersistentStore.this::reportCloseFailure));
                 m_journal.open();
 
                 m_tree = new BinaryRadixTree();
