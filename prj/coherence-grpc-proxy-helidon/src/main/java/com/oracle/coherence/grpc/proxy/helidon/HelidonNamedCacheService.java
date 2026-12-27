@@ -70,6 +70,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -319,9 +320,30 @@ public class HelidonNamedCacheService
                 CacheRequestHolder<GetAllRequest, Void> holder =
                         createRequestHolder(request, request.getScope(), request.getCache(), request.getFormat());
 
-                Consumer<? super Map.Entry<? extends Binary, ? extends Binary>> callback = holder.entryConsumer(observer);
+                AtomicReference<Throwable> error = new AtomicReference<>();
+                Consumer<? super Map.Entry<? extends Binary, ? extends Binary>> callback = entry ->
+                    {
+                    if (error.get() != null)
+                        {
+                        return;
+                        }
+                    try
+                        {
+                        safeObserver.onNext(holder.toEntry(entry.getKey(), entry.getValue()));
+                        }
+                    catch (RuntimeException t)
+                        {
+                        error.compareAndSet(null, t);
+                        }
+                    };
                 List<Binary> listKeys = listKey.stream().map(holder::convertKeyDown).toList();
                 holder.getAsyncCache().invokeAll(listKeys, BinaryProcessors.get(), callback).join();
+                Throwable t = error.get();
+                if (t != null)
+                    {
+                    safeObserver.onError(ErrorsHelper.ensureStatusRuntimeException(t));
+                    return;
+                    }
                 }
             safeObserver.onCompleted();
             }

@@ -80,6 +80,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -399,10 +400,26 @@ public class NettyNamedCacheService
      */
     protected Void getAll(CacheRequestHolder<GetAllRequest, Void> holder, StreamObserver<Entry> observer)
         {
-        Consumer<? super Map.Entry<? extends Binary, ? extends Binary>> callback = holder.entryConsumer(observer);
+        StreamObserver<Entry> safeObserver = SafeStreamObserver.ensureSafeObserver(observer);
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        Consumer<? super Map.Entry<? extends Binary, ? extends Binary>> callback = entry ->
+            {
+            if (error.get() != null)
+                {
+                return;
+                }
+            try
+                {
+                safeObserver.onNext(holder.toEntry(entry.getKey(), entry.getValue()));
+                }
+            catch (RuntimeException t)
+                {
+                error.compareAndSet(null, t);
+                }
+            };
         holder.runAsync(convertKeys(holder))
                 .thenComposeAsync(h -> h.runAsync(h.getAsyncCache().invokeAll(h.getResult(), BinaryProcessors.get(), callback)), f_executor)
-                .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+                .handleAsync((v, err) -> handleErrorOrComplete(err == null ? error.get() : err, safeObserver), f_executor);
         return VOID;
         }
 
