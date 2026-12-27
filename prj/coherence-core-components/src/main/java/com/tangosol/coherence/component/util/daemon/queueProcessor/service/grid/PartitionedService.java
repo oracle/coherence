@@ -4919,6 +4919,11 @@ public abstract class PartitionedService
      */
     public void onBackupAssignment(PartitionedService.BackupAssignment msgAssignment)
         {
+        if (deferBackupAction(msgAssignment.getPartition(), () -> onBackupAssignment(msgAssignment)))
+            {
+            return;
+            }
+
         // import Component.Net.Member;
         // import Component.Net.MemberSet;
         // import com.tangosol.net.partition.VersionedOwnership;
@@ -5395,6 +5400,11 @@ public abstract class PartitionedService
      */
     public void onFinalizeReceivePrimary(PartitionedService.TransferRequest msgLastTransfer)
         {
+        if (deferBackupAction((PartitionSet) null, () -> onFinalizeReceivePrimary(msgLastTransfer)))
+            {
+            return;
+            }
+
         // import Component.Net.Member;
         // import Component.Net.MemberSet;
         // import com.tangosol.net.partition.VersionedOwnership;
@@ -6188,6 +6198,11 @@ public abstract class PartitionedService
      */
     public void onNotifyServiceLeft(com.tangosol.coherence.component.net.Member member)
         {
+        if (deferBackupAction((PartitionSet) null, () -> onNotifyServiceLeft(member)))
+            {
+            return;
+            }
+
         // import com.tangosol.net.MemberEvent;
         
         // pull the original ownership-enabledness and whether 
@@ -6264,6 +6279,11 @@ public abstract class PartitionedService
      */
     public void onNotifyShutdown()
         {
+        if (deferBackupAction((PartitionSet) null, () -> onNotifyShutdown()))
+            {
+            return;
+            }
+
         setServiceState(SERVICE_STOPPING);
         
         if (!isOwnershipEnabled())
@@ -6303,6 +6323,11 @@ public abstract class PartitionedService
      */
     public void onOwnershipRequest(PartitionedService.OwnershipRequest msgRequest)
         {
+        if (deferBackupAction((PartitionSet) null, () -> onOwnershipRequest(msgRequest)))
+            {
+            return;
+            }
+
         // import Component.Net.Member;
         // import Component.Net.MemberSet;
         // import com.tangosol.net.partition.PartitionSet;
@@ -6643,6 +6668,11 @@ public abstract class PartitionedService
     
     public void onPartitionAbandonRequest(PartitionedService.PartitionAbandonRequest msgRequest)
         {
+        if (deferBackupAction(msgRequest.getPartitionSet(), () -> onPartitionAbandonRequest(msgRequest)))
+            {
+            return;
+            }
+
         abandonPartitions(msgRequest.getPartitionSet());
         }
     
@@ -6658,6 +6688,11 @@ public abstract class PartitionedService
      */
     public void onPartitionConfigUpdate(com.tangosol.util.MapEvent event)
         {
+        if (deferBackupAction((Integer) event.getKey(), () -> onPartitionConfigUpdate(event)))
+            {
+            return;
+            }
+
         // import Component.Net.Member;
         // import Component.Net.MemberSet;
         // import com.tangosol.net.partition.VersionedOwnership;
@@ -7279,6 +7314,11 @@ public abstract class PartitionedService
     
     public void onPartitionSwapRequest(PartitionedService.PartitionSwapRequest msgRequest)
         {
+        if (deferBackupAction(msgRequest.getPartition(), () -> onPartitionSwapRequest(msgRequest)))
+            {
+            return;
+            }
+
         // this should only be sent to ownership-enabled members
         _assert(isOwnershipEnabled());
         
@@ -7624,6 +7664,11 @@ public abstract class PartitionedService
      */
     public void onTransferRequest(PartitionedService.TransferRequest msgRequest)
         {
+        if (deferBackupAction(msgRequest.getPartition(), () -> onTransferRequest(msgRequest)))
+            {
+            return;
+            }
+
         // import Component.Net.Member;
         // import Component.Net.MemberSet;
         // import com.oracle.coherence.common.base.Continuation;
@@ -8574,6 +8619,10 @@ public abstract class PartitionedService
         // Note: the caller guarantees that we are a backup-owner for the corresponding partition
         
         int               iPartition = msgBackup.getPartition();
+        if (deferBackupAction(iPartition, msgBackup::onReceived))
+            {
+            return;
+            }
         PartitionedService.PartitionControl control    = getPartitionControl(iPartition);
         
         AtomicLong counter        = control.getVersionCounter();
@@ -8607,9 +8656,23 @@ public abstract class PartitionedService
             {
             // common case: versions match; process the backup request
             msgBackup.forwardOrReply(msgBackup);    
-            msgBackup.doBackup();
-            counter.set(lVersionNew);
-            control.flushDeferredBackups();
+            BackupOperation operation = createBackupOperation(msgBackup, null);
+            if (operation == null)
+                {
+                msgBackup.doBackup();
+                counter.set(lVersionNew);
+                control.flushDeferredBackups();
+                }
+            else
+                {
+                PartitionSet parts = new PartitionSet(getPartitionCount());
+                parts.add(iPartition);
+                submitBackupOperation(operation, parts, () ->
+                    {
+                    counter.set(lVersionNew);
+                    control.flushDeferredBackups();
+                    });
+                }
             }
         }
     
@@ -8627,6 +8690,10 @@ public abstract class PartitionedService
         // Note: the caller guarantees that we are a backup-owner for the corresponding partitions
         
         PartitionSet         parts      = msgBackup.getPartitionSet();
+        if (deferBackupAction(parts, msgBackup::onReceived))
+            {
+            return;
+            }
         PartitionSet         partsDefer = null;
         PrimitiveSparseArray paVersions = msgBackup.getPartitionVersions();
         
@@ -8700,21 +8767,285 @@ public abstract class PartitionedService
         
         if (!parts.isEmpty())
             {
-            msgBackup.doBackup(partsSkip);
-            msgBackup.skipPartitions(parts);
-        
-            // see the discussion about the algortihm in comments for COH-7577
-            for (int iPartition = parts.next(0); iPartition >= 0;
-                     iPartition = parts.next(iPartition + 1))
+            BackupOperation operation = createBackupOperation(msgBackup, partsSkip);
+            if (operation == null)
                 {
-                PartitionedService.PartitionControl control = getPartitionControl(iPartition);
-        
-                control.getVersionCounter().incrementAndGet();
-                control.flushDeferredBackups();
+                msgBackup.doBackup(partsSkip);
+                msgBackup.skipPartitions(parts);
+
+                for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
+                    {
+                    PartitionControl control = getPartitionControl(iPart);
+                    control.getVersionCounter().incrementAndGet();
+                    control.flushDeferredBackups();
+                    }
+                }
+            else
+                {
+                submitBackupOperation(operation, parts, () ->
+                    {
+                    msgBackup.skipPartitions(parts);
+
+                    // publish every completed version before draining a multi-partition request
+                    for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
+                        {
+                        getPartitionControl(iPart).getVersionCounter().incrementAndGet();
+                        }
+                    for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
+                        {
+                        getPartitionControl(iPart).flushDeferredBackups();
+                        }
+                    });
                 }
             }
         }
     
+    /**
+     * An optional worker phase and its service-thread bookkeeping phase.
+     * A null operation keeps the existing inline backup path.
+     */
+    protected BackupOperation createBackupOperation(BackupRequest request, PartitionSet partsSkip)
+        {
+        return null;
+        }
+
+    protected record BackupOperation(Runnable write, Runnable complete)
+        {
+        public BackupOperation {}
+        }
+
+    /**
+     * Retain at most one dispatched mutation per partition. Pending table
+     * mutations and deferred actions are confined to the service thread.
+     * Partition locks may inspect the table from workers.
+     */
+    protected void submitBackupOperation(BackupOperation operation, PartitionSet parts, Runnable completed)
+        {
+        PendingBackup pending = new PendingBackup(operation, completed);
+        for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
+            {
+            PartitionControl control = getPartitionControl(part);
+            pending.controls.put(part, control);
+            pending.versions.put(part, control.getVersionCounter().get());
+            pending.ownershipVersions.put(part, getOwnershipVersion(part));
+            _assert(m_mapPendingBackup.putIfAbsent(part, pending) == null);
+            }
+        try
+            {
+            dispatchBackupOperation(() ->
+                {
+                m_tloBackupOperation.set(pending);
+                try
+                    {
+                    operation.write().run();
+                    }
+                catch (Throwable failure)
+                    {
+                    pending.failure = failure;
+                    }
+                finally
+                    {
+                    m_tloBackupOperation.remove();
+                    getContinuations().wrapAsMessage(ignored -> completeBackupOperation(pending)).proceed(null);
+                    }
+                });
+            }
+        catch (Throwable failure)
+            {
+            pending.failure = failure;
+            completeBackupOperation(pending);
+            }
+        }
+
+    /**
+     * The common Coherence pool also supports services configured with no workers.
+     * Never fall through to DaemonPool.add's inline execution during shutdown.
+     */
+    protected void dispatchBackupOperation(Runnable operation)
+        {
+        com.tangosol.internal.util.DaemonPool pool = getDaemonPool();
+        if (!pool.isRunning())
+            {
+            pool = com.tangosol.internal.util.Daemons.commonPool();
+            }
+        if (!pool.isRunning())
+            {
+            throw new IllegalStateException("No running worker pool for journal backup");
+            }
+        pool.add(operation);
+        }
+
+    protected void completeBackupOperation(PendingBackup pending)
+        {
+        boolean valid = !isExiting() && getServiceState() < SERVICE_STOPPING;
+        for (Map.Entry<Integer, PartitionControl> entry : pending.controls.entrySet())
+            {
+            int part = entry.getKey();
+            valid &= getPartitionControl(part) == entry.getValue()
+                    && entry.getValue().getVersionCounter().get() == pending.versions.get(part)
+                    && getOwnershipVersion(part) == pending.ownershipVersions.get(part);
+            m_mapPendingBackup.remove(part, pending);
+            }
+        if (!valid)
+            {
+            drainDeferredBackupActions();
+            return;
+            }
+        if (pending.failure != null)
+            {
+            onBackupOperationFailure(pending.failure);
+            return;
+            }
+        boolean replaying = m_fReplayingBackupActions;
+        m_fReplayingBackupActions = true;
+        try
+            {
+            pending.operation.complete().run();
+            pending.completed.run();
+            // these messages arrived before any later service-wide lifecycle fence
+            for (Runnable action : pending.deferred)
+                {
+                action.run();
+                }
+            }
+        finally
+            {
+            m_fReplayingBackupActions = replaying;
+            }
+        drainDeferredBackupActions();
+        }
+
+    protected void onBackupOperationFailure(Throwable failure)
+        {
+        try
+            {
+            if (failure instanceof PersistenceException exception)
+                {
+                getPersistenceControl().onActivePersistenceFailure(exception);
+                }
+            }
+        finally
+            {
+            // direct storage has no heap copy to fall back to if persistence is disabled
+            if (getServiceState() < SERVICE_STOPPING)
+                {
+                _trace("Stopping service after a direct backup failed: " + getStackTrace(failure), 1);
+                stop();
+                }
+            }
+        }
+
+    /**
+     * Safe persistence wrappers normally consume failures after invoking the
+     * configured policy. Retain a worker failure for service-thread completion
+     * so a failed mutation cannot publish a successful partition version.
+     */
+    protected boolean recordBackupFailure(PersistenceException failure)
+        {
+        PendingBackup pending = m_tloBackupOperation.get();
+        if (pending == null || failure == null)
+            {
+            return false;
+            }
+        if (pending.failure == null)
+            {
+            pending.failure = failure;
+            }
+        return true;
+        }
+
+    protected boolean isBackupApplicationPending(int partition)
+        {
+        return m_mapPendingBackup.containsKey(partition);
+        }
+
+    protected boolean deferBackupAction(int partition, Runnable action)
+        {
+        if (!m_fReplayingBackupActions && !m_queueDeferredBackupActions.isEmpty())
+            {
+            m_queueDeferredBackupActions.add(action);
+            return true;
+            }
+        PendingBackup pending = m_mapPendingBackup.get(partition);
+        if (pending == null)
+            {
+            return false;
+            }
+        pending.deferred.add(action);
+        return true;
+        }
+
+    protected boolean deferBackupAction(PartitionSet parts, Runnable action)
+        {
+        if (!m_fReplayingBackupActions && !m_queueDeferredBackupActions.isEmpty()
+                || parts == null && !m_mapPendingBackup.isEmpty())
+            {
+            // a service-wide lifecycle action fences later backup admission; this
+            // also keeps cache creation/destruction ahead of their subsequent updates
+            m_queueDeferredBackupActions.add(action);
+            return true;
+            }
+        if (parts != null)
+            {
+            for (Map.Entry<Integer, PendingBackup> entry : m_mapPendingBackup.entrySet())
+                {
+                if (parts.contains(entry.getKey()))
+                    {
+                    entry.getValue().deferred.add(action);
+                    return true;
+                    }
+                }
+            }
+        return false;
+        }
+
+    /**
+     * Resume service-wide lifecycle actions in arrival order once earlier I/O
+     * has completed. Stop draining when a replayed backup starts another write.
+     */
+    protected void drainDeferredBackupActions()
+        {
+        if (m_fReplayingBackupActions)
+            {
+            return;
+            }
+        m_fReplayingBackupActions = true;
+        try
+            {
+            while (!m_queueDeferredBackupActions.isEmpty() && m_mapPendingBackup.isEmpty()
+                    && !isExiting() && getServiceState() < SERVICE_STOPPING)
+                {
+                m_queueDeferredBackupActions.remove().run();
+                }
+            }
+        finally
+            {
+            m_fReplayingBackupActions = false;
+            }
+        }
+
+    protected static class PendingBackup
+        {
+        PendingBackup(BackupOperation operation, Runnable completed)
+            {
+            this.operation = operation;
+            this.completed = completed;
+            }
+
+        final BackupOperation operation;
+        final Runnable completed;
+        final Map<Integer, PartitionControl> controls = new HashMap<>();
+        final Map<Integer, Long> versions = new HashMap<>();
+        final Map<Integer, Integer> ownershipVersions = new HashMap<>();
+        final List<Runnable> deferred = new ArrayList<>();
+        Throwable failure;
+        }
+
+    private final Map<Integer, PendingBackup> m_mapPendingBackup = new ConcurrentHashMap<>();
+    private final ThreadLocal<PendingBackup> m_tloBackupOperation = new ThreadLocal<>();
+    private final java.util.ArrayDeque<Runnable> m_queueDeferredBackupActions = new java.util.ArrayDeque<>();
+    private boolean m_fReplayingBackupActions;
+
     /**
      * Update all nodes in regard to the specified partition's ownership.
      */
@@ -15394,6 +15725,10 @@ public abstract class PartitionedService
                     {
                     case TYPE_PERSISTENCE_ERROR_HANDLER:
                         PersistenceException e     = (PersistenceException) oResult;
+                        if (service.recordBackupFailure(e))
+                            {
+                            throw e;
+                            }
                         PersistentStore      store = e == null ? null : e.getPersistentStore();
                         if (store != null && !service.isRecovering(GUIDHelper.getPartition(store.getId())))
                             {
@@ -23319,10 +23654,12 @@ public abstract class PartitionedService
             // import com.tangosol.util.Gate;
             
             Gate gate = getGate();
-            if (gate.isEnteredByCurrentThread() ||
+            if (getService().isBackupApplicationPending(getPartitionId()) ||
+                gate.isEnteredByCurrentThread() ||
                 gate.isClosedByCurrentThread() && nLockType != getLockType())
                 {
-                // there are two cases where we prevent locking:
+                // pending backup I/O must finish before a transfer or snapshot lock
+                // there are also two gate ownership cases where we prevent locking:
                 //   1. service thread has entered the partition; this mechanism is used
                 //      to prevent trasfer - see onTransferRequest/transferBackup
                 //   2. service thread has locked the partition for another purpose; this
@@ -24238,6 +24575,10 @@ public abstract class PartitionedService
                 // import java.util.Iterator;
                 
                 PartitionedService.PartitionControl ctrlPartition = getPartitionControl();
+                if (getService().deferBackupAction(ctrlPartition.getPartitionId(), () -> proceed(FResponded)))
+                    {
+                    return;
+                    }
                 boolean           fResponded    = ((Boolean) FResponded).booleanValue();
                 
                 if (fResponded)
@@ -25174,6 +25515,10 @@ public abstract class PartitionedService
             // import java.util.Map;
 
             PartitionedService   service = (PartitionedService) getService();
+            if (service.deferBackupAction((PartitionSet) null, this::scheduleRecoveryJobs))
+                {
+                return;
+                }
             String[]  asGUIDs = getGUIDs();
             int       cGUIDs  = asGUIDs.length;                                    
             int       cFair   = Config.getInteger("coherence.distributed.persistence.recover.threads",
@@ -26768,6 +27113,11 @@ public abstract class PartitionedService
             {
             // import java.util.concurrent.atomic.AtomicLong;
             
+            PartitionedService servicePending = (PartitionedService) getService();
+            if (servicePending.deferBackupAction(getPartition(), this::onReceived))
+                {
+                return;
+                }
             super.onReceived();
             
             int               nPartition = getPartition();

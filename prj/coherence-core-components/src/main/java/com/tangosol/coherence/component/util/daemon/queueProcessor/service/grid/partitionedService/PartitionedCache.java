@@ -1558,6 +1558,13 @@ public class PartitionedCache
      */
     protected void doBackupAll(com.tangosol.coherence.component.net.RequestContext ctx, com.tangosol.net.partition.PartitionSet partsSkip, long lCacheId, java.util.Map mapEntries, java.util.Map mapEvents, java.util.Map mapResults, com.tangosol.coherence.component.net.Member memberOwner)
         {
+        doBackupAll(ctx, partsSkip, lCacheId, mapEntries, mapEvents, mapResults, memberOwner, Runnable::run);
+        }
+
+    protected void doBackupAll(com.tangosol.coherence.component.net.RequestContext ctx, PartitionSet partsSkip,
+            long lCacheId, Map mapEntries, Map mapEvents, Map mapResults,
+            com.tangosol.coherence.component.net.Member memberOwner, java.util.function.Consumer<Runnable> completed)
+        {
         // import com.tangosol.util.Base;
         // import com.tangosol.util.Binary;
         // import com.tangosol.util.ExternalizableHelper as com.tangosol.util.ExternalizableHelper;
@@ -1576,7 +1583,7 @@ public class PartitionedCache
         Map     mapUpdate     = null;
         Set     setRemove     = null;
         
-        // Service thread; unconditionally follow requests by the primary owner
+        // ownership is retained until the backup operation completes
         for (Iterator iter = mapEntries.entrySet().iterator(); iter.hasNext();)
             {
             java.util.Map.Entry   entry       = (java.util.Map.Entry) iter.next();
@@ -1664,8 +1671,12 @@ public class PartitionedCache
                         }
                     }
 
-                registerEvent(PartitionedCache.MapEvent.decompressEventHolder(
-                    oEvent, lCacheId, binKey, binValueOld, binValue), memberOwner);
+                Object event = PartitionedCache.MapEvent.decompressEventHolder(
+                        oEvent, lCacheId, binKey, binValueOld, binValue);
+                if (event != null)
+                    {
+                    completed.accept(() -> registerEvent(event, memberOwner));
+                    }
                 }
             else // !isBackupOwner(binKey)
                 {
@@ -3077,7 +3088,8 @@ public class PartitionedCache
     
     protected PartitionedCache.LazyLookup getLazyLookup(java.util.Map mapLookup, Object oKey)
         {
-        PartitionedCache.LazyLookup lazyLookup = getLazyLookupReadBuffer();
+        PartitionedCache.LazyLookup lazyLookup = Thread.currentThread() == getThread()
+                ? getLazyLookupReadBuffer() : new PartitionedCache.LazyLookup();
         
         lazyLookup.setLookupMap(mapLookup);
         lazyLookup.setLookupKey(oKey);
@@ -5001,10 +5013,86 @@ public class PartitionedCache
         private final AtomicBoolean f_fClaimed = new AtomicBoolean();
         }
     
+    @Override
+    protected BackupOperation createBackupOperation(
+            com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.BackupRequest request,
+            PartitionSet partsSkip)
+        {
+        if (request instanceof PartitionedCache.BackupSingleRequest single)
+            {
+            Storage storage = getKnownStorage(single.getCacheId());
+            if (storage != null && storage.isPersistentBackup())
+                {
+                List<Runnable> completions = new ArrayList<>();
+                return new BackupOperation(() -> onBackupSingleRequest(single, completions::add),
+                        () -> completions.forEach(Runnable::run));
+                }
+            }
+        else if (request instanceof PartitionedCache.BackupAllRequest all)
+            {
+            boolean direct = false;
+            if (all.getCacheId() == -1L)
+                {
+                for (Object id : all.getMap().keySet())
+                    {
+                    Storage storage = getKnownStorage((Long) id);
+                    if (storage != null && storage.isPersistentBackup())
+                        {
+                        direct = true;
+                        break;
+                        }
+                    }
+                }
+            else
+                {
+                Storage storage = getKnownStorage(all.getCacheId());
+                direct = storage != null && storage.isPersistentBackup();
+                }
+            if (direct)
+                {
+                List<Runnable> writes = new ArrayList<>();
+                List<Runnable> completions = new ArrayList<>();
+                onBackupAllRequest(all, partsSkip, writes, completions);
+                return new BackupOperation(() -> writes.forEach(Runnable::run),
+                        () -> completions.forEach(Runnable::run));
+                }
+            }
+        return null;
+        }
+
+    /**
+     * Keep non-persistent backup maps on their existing service-thread path,
+     * including requests spanning both journal and ordinary backup caches.
+     */
+    protected void prepareBackupAll(RequestContext context, PartitionSet partsSkip, long cacheId,
+            Map entries, Map events, Map results, com.tangosol.coherence.component.net.Member owner,
+            List<Runnable> writes, List<Runnable> completions)
+        {
+        if (writes == null)
+            {
+            doBackupAll(context, partsSkip, cacheId, entries, events, results, owner);
+            }
+        else if (getKnownStorage(cacheId).isPersistentBackup())
+            {
+            writes.add(() -> doBackupAll(context, partsSkip, cacheId, entries, events, results, owner,
+                    completions::add));
+            }
+        else
+            {
+            completions.add(() -> doBackupAll(context, partsSkip, cacheId, entries, events, results, owner));
+            }
+        }
+
     /**
      * Called on the service thread only.
      */
     public void onBackupAllRequest(PartitionedCache.BackupAllRequest msgRequest, com.tangosol.net.partition.PartitionSet partsSkip)
+        {
+        onBackupAllRequest(msgRequest, partsSkip, null, null);
+        }
+
+    protected void onBackupAllRequest(PartitionedCache.BackupAllRequest msgRequest, PartitionSet partsSkip,
+            List<Runnable> writes, List<Runnable> completions)
         {
         // import Component.Net.Member as com.tangosol.coherence.component.net.Member;
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
@@ -5050,9 +5138,9 @@ public class PartitionedCache
                         }
                     else
                         {
-                        doBackupAll(ctx, partsSkip, lId,
+                        prepareBackupAll(ctx, partsSkip, lId,
                                     (Map) mapEntries.get(LId), (Map) mapEvents.get(LId),
-                                    lId == lCacheIdResults ? mapResults : null, memberOwner);
+                                    lId == lCacheIdResults ? mapResults : null, memberOwner, writes, completions);
                         }
                     }
                 }
@@ -5073,52 +5161,19 @@ public class PartitionedCache
                     }
                 else
                     {
-                    doBackupAll(ctx, partsSkip, lCacheId, mapEntries, mapEvents, mapResults, memberOwner);
+                    prepareBackupAll(ctx, partsSkip, lCacheId, mapEntries, mapEvents, mapResults, memberOwner,
+                            writes, completions);
                     }
                 }
         
-            // register the partition result
-            PrimitiveSparseArray paVersions = msgRequest.getPartitionVersions();
-            if (paVersions.getSize() == 1 && partsSkip == null)
+            Runnable finish = () -> finishBackupAllRequest(msgRequest, partsSkip);
+            if (completions == null)
                 {
-                // common case optimization
-                registerMultiResult(ctx, (int) paVersions.getFirstIndex(), mapResults);
+                finish.run();
                 }
             else
                 {
-                PartitionSet parts = msgRequest.getPartitionSet();
-                if (partsSkip != null)
-                    {
-                    parts.remove(partsSkip);
-                    }
-                registerMultiResult(ctx, parts, mapResults);
-                }
-        
-            // maintain the latest version, so if we do become primary we can maintain
-            // the property of montonically increasing version numbers from the
-            // perspective of MapListeners
-            Map mapVersions = msgRequest.getMapEventVersions();
-            for (Iterator iter = mapVersions.entrySet().iterator(); iter.hasNext(); )
-                {
-                java.util.Map.Entry entry       = (java.util.Map.Entry) iter.next();
-                long  lCacheIdCur = ((Long) entry.getKey()).longValue();
-
-                Storage storage = getKnownStorage(lCacheIdCur);
-
-                if (storage != null)
-                    {
-                    VersionedPartitions versions       = (VersionedPartitions) entry.getValue();
-                    StorageVersion      storageVersion = storage.getVersion();
-
-                    for (com.tangosol.net.partition.VersionedPartitions.VersionedIterator iterPart = versions.iterator(); iterPart.hasNext(); )
-                        {
-                        long lVersion = iterPart.nextVersion();
-
-                        storageVersion.resetSubmitted(iterPart.getPartition(), lVersion);
-                        }
-                    }
-                // else either storage has been destroyed or has not been created; for
-                // the latter we simply wait for the next backup
+                completions.add(finish);
                 }
             }
         else
@@ -5126,7 +5181,59 @@ public class PartitionedCache
             _assert(getServiceState() >= SERVICE_STOPPING);
             }
         }
-    
+
+    protected void finishBackupAllRequest(PartitionedCache.BackupAllRequest msgRequest, PartitionSet partsSkip)
+        {
+        RequestContext ctx = msgRequest.getRequestContext();
+        Map mapResults = msgRequest.getResultMap();
+        // register the partition result
+        PrimitiveSparseArray paVersions = msgRequest.getPartitionVersions();
+        if (paVersions.getSize() == 1 && partsSkip == null)
+            {
+            // common case optimization
+            registerMultiResult(ctx, (int) paVersions.getFirstIndex(), mapResults);
+            }
+        else
+            {
+            PartitionSet parts = msgRequest.getPartitionSet();
+            if (partsSkip != null)
+                {
+                parts.remove(partsSkip);
+                }
+            registerMultiResult(ctx, parts, mapResults);
+            }
+
+        // maintain the latest version, so if we do become primary we can maintain
+        // the property of montonically increasing version numbers from the
+        // perspective of MapListeners
+        Map mapVersions = msgRequest.getMapEventVersions();
+        for (Iterator iter = mapVersions.entrySet().iterator(); iter.hasNext(); )
+            {
+            java.util.Map.Entry entry       = (java.util.Map.Entry) iter.next();
+            long  lCacheIdCur = ((Long) entry.getKey()).longValue();
+
+            Storage storage = getKnownStorage(lCacheIdCur);
+
+            if (storage != null)
+                {
+                VersionedPartitions versions       = (VersionedPartitions) entry.getValue();
+                StorageVersion      storageVersion = storage.getVersion();
+
+                for (com.tangosol.net.partition.VersionedPartitions.VersionedIterator iterPart = versions.iterator(); iterPart.hasNext(); )
+                    {
+                    long lVersion = iterPart.nextVersion();
+
+                    if (partsSkip == null || !partsSkip.contains(iterPart.getPartition()))
+                        {
+                        storageVersion.resetSubmitted(iterPart.getPartition(), lVersion);
+                        }
+                    }
+                }
+            // else either storage has been destroyed or has not been created; for
+            // the latter we simply wait for the next backup
+            }
+        }
+
     /**
      * Called on the service thread only.
      */
@@ -5275,6 +5382,12 @@ public class PartitionedCache
      */
     public void onBackupSingleRequest(PartitionedCache.BackupSingleRequest msgRequest)
         {
+        onBackupSingleRequest(msgRequest, Runnable::run);
+        }
+
+    protected void onBackupSingleRequest(PartitionedCache.BackupSingleRequest msgRequest,
+            java.util.function.Consumer<Runnable> completed)
+        {
         // import Component.Net.Member as com.tangosol.coherence.component.net.Member;
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
         // import com.tangosol.util.Binary;
@@ -5356,24 +5469,30 @@ public class PartitionedCache
                     persistBackup(iPartition, lCacheId, binKey, binValue, fRemove);
                     }
 
-                // register the result for the key
-                registerSingleResult(ctx, binKey,
-                    Storage.decompressResult(msgRequest.getResult(), binValueOld, binValue));
-
-                if (fEvent)
+                Binary key = binKey;
+                Binary value = binValue;
+                Binary previous = binValueOld;
+                completed.accept(() ->
                     {
-                    // register the events
-                    registerEvent(PartitionedCache.MapEvent.decompressEventHolder(
-                        oEvent, lCacheId, binKey, binValueOld, binValue), memberOwner);
-                    }
+                    // register the result for the key
+                    registerSingleResult(ctx, key,
+                        Storage.decompressResult(msgRequest.getResult(), previous, value));
 
-                // maintain the latest version, so if we do become primary we can maintain
-                // the property of montonically increasing version numbers from the
-                // perspective of MapListeners
-                if (lVersion > 0)
-                    {
-                    storage.getVersion().resetSubmitted(iPartition, lVersion);
-                    }
+                    if (fEvent)
+                        {
+                        // register the events
+                        registerEvent(PartitionedCache.MapEvent.decompressEventHolder(
+                            oEvent, lCacheId, key, previous, value), memberOwner);
+                        }
+
+                    // maintain the latest version, so if we do become primary we can maintain
+                    // the property of montonically increasing version numbers from the
+                    // perspective of MapListeners
+                    if (lVersion > 0)
+                        {
+                        storage.getVersion().resetSubmitted(iPartition, lVersion);
+                        }
+                    });
                 }
             }
         else
@@ -5387,6 +5506,12 @@ public class PartitionedCache
      */
     public void onClearRequest(PartitionedCache.ClearRequest msgRequest)
         {
+        // truncate runs on the service thread and can close every backup extent
+        if (msgRequest.isTruncate() && deferBackupAction((PartitionSet) null, () -> onClearRequest(msgRequest)))
+            {
+            return;
+            }
+
         // import com.tangosol.net.partition.PartitionSet;
         // import com.tangosol.net.GuardSupport;
         // import com.tangosol.net.security.StorageAccessAuthorizer as com.tangosol.net.security.StorageAccessAuthorizer;
@@ -8038,6 +8163,11 @@ public class PartitionedCache
      */
     public void onNotifyServiceLeft(com.tangosol.coherence.component.net.Member member)
         {
+        if (deferBackupAction((PartitionSet) null, () -> onNotifyServiceLeft(member)))
+            {
+            return;
+            }
+
         // import java.util.Iterator;
         // import java.util.List;
         
@@ -10275,6 +10405,11 @@ public class PartitionedCache
      */
     public void onTransferRequest(com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.TransferRequest msgRequest)
         {
+        if (deferBackupAction((PartitionSet) null, () -> onTransferRequest(msgRequest)))
+            {
+            return;
+            }
+
         // import com.tangosol.util.LongArray;
         // import com.tangosol.util.LongArray$Iterator as com.tangosol.util.LongArray.Iterator;
         // import java.util.Map;
@@ -43592,6 +43727,12 @@ public class PartitionedCache
             // Declared at the super level
             public void entryDeleted(com.tangosol.util.MapEvent evt)
                 {
+                PartitionedCache pendingService = (PartitionedCache) get_Module();
+                if (pendingService.deferBackupAction((PartitionSet) null, () -> entryDeleted(evt)))
+                    {
+                    return;
+                    }
+
                 // import com.tangosol.net.events.internal.StorageDispatcher as com.tangosol.net.events.internal.StorageDispatcher;
                 // import com.tangosol.net.events.partition.cache.CacheLifecycleEvent$Type as com.tangosol.net.events.partition.cache.CacheLifecycleEvent.Type;
                 // import com.tangosol.net.internal.ScopedCacheReferenceStore as com.tangosol.net.internal.ScopedCacheReferenceStore;
@@ -43662,6 +43803,12 @@ public class PartitionedCache
             // Declared at the super level
             public void entryInserted(com.tangosol.util.MapEvent evt)
                 {
+                PartitionedCache pendingService = (PartitionedCache) get_Module();
+                if (pendingService.deferBackupAction((PartitionSet) null, () -> entryInserted(evt)))
+                    {
+                    return;
+                    }
+
                 // import Component.Net.Member;
                 // import com.tangosol.net.events.internal.StorageDispatcher as com.tangosol.net.events.internal.StorageDispatcher;
                 // import com.tangosol.net.events.partition.cache.CacheLifecycleEvent$Type as com.tangosol.net.events.partition.cache.CacheLifecycleEvent.Type;
@@ -43686,6 +43833,12 @@ public class PartitionedCache
             // Declared at the super level
             public void entryUpdated(com.tangosol.util.MapEvent evt)
                 {
+                PartitionedCache pendingService = (PartitionedCache) get_Module();
+                if (pendingService.deferBackupAction((PartitionSet) null, () -> entryUpdated(evt)))
+                    {
+                    return;
+                    }
+
                 // import Component.Util.CacheEvent as com.tangosol.coherence.component.util.CacheEvent;
                 // import com.tangosol.net.events.internal.StorageDispatcher as com.tangosol.net.events.internal.StorageDispatcher;
                 // import com.tangosol.net.events.partition.cache.CacheLifecycleEvent$Type as com.tangosol.net.events.partition.cache.CacheLifecycleEvent.Type;
