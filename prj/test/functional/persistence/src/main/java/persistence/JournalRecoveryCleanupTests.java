@@ -52,6 +52,18 @@ public class JournalRecoveryCleanupTests
     @Test
     public void shouldRetryFromRemoteBackupAfterMixedRecovery() throws Exception
         {
+        assertRetryFromRemoteBackup(false);
+        }
+
+    @Test
+    public void shouldRetryFromRemoteBackupAfterInterruptedStoreCreation() throws Exception
+        {
+        assertRetryFromRemoteBackup(true);
+        }
+
+    private void assertRetryFromRemoteBackup(boolean fInterruptedCreation) throws Exception
+        {
+        int nFailedPartition = fInterruptedCreation ? 0 : 1;
         Path dir = Files.createTempDirectory("journal-recovery-cleanup-");
         String sCluster = "JournalRecoveryCleanupTests-" + UUID.randomUUID();
         List<Process> members = new ArrayList<>();
@@ -66,16 +78,16 @@ public class JournalRecoveryCleanupTests
             stop(members);
 
             Path failedActive = Stream.of("first", "second")
-                    .flatMap(name -> stores(dir, name, "active", sCluster, 1).stream())
+                    .flatMap(name -> stores(dir, name, "active", sCluster, nFailedPartition).stream())
                     .findFirst().orElseThrow();
             Path backup = Stream.of("first", "second")
-                    .flatMap(name -> stores(dir, name, "backup", sCluster, 1).stream())
+                    .flatMap(name -> stores(dir, name, "backup", sCluster, nFailedPartition).stream())
                     .findFirst().orElseThrow();
             String sActiveMember = failedActive.getName(dir.getNameCount()).toString();
             String sBackupMember = backup.getName(dir.getNameCount()).toString();
             assertFalse(sActiveMember.equals(sBackupMember));
-            assertEquals(1, stores(dir, sBackupMember, "active", sCluster, 0).size());
-            for (Path other : stores(dir, sActiveMember, "backup", sCluster, 0))
+            assertEquals(1, stores(dir, sBackupMember, "active", sCluster, 1 - nFailedPartition).size());
+            for (Path other : stores(dir, sActiveMember, "backup", sCluster, 1 - nFailedPartition))
                 {
                 FileHelper.deleteDir(other.toFile());
                 }
@@ -94,22 +106,32 @@ public class JournalRecoveryCleanupTests
             // model an interrupted promotion with the same GUID on both members
             Path damaged = failedActive.resolveSibling(sGood);
             FileHelper.deleteDir(failedActive.toFile());
-            FileHelper.copyDir(backup.toFile(), damaged.toFile());
-            // a truncated extent table is advertised as populated but fails in the journal open
-            Files.write(damaged.resolve("extents.coh"), new byte[] {0});
+            if (fInterruptedCreation)
+                {
+                Files.createDirectory(damaged);
+                Files.copy(backup.resolve("meta.properties"), damaged.resolve("meta.properties123.tmp"));
+                }
+            else
+                {
+                FileHelper.copyDir(backup.toFile(), damaged.toFile());
+                // a truncated extent table is advertised as populated but fails in the journal open
+                Files.write(damaged.resolve("extents.coh"), new byte[] {0});
+                }
             System.out.printf("RECOVERY_INPUT oldActive=%s selected=%s backup=%s%n",
                     failedActive.getFileName(), damaged, backup);
 
             restart(members, dir, sCluster, sActiveMember, sBackupMember);
             String activeLog = "active-" + sActiveMember;
             String backupLog = "backup-" + sBackupMember;
-            awaitLog(dir, activeLog, "Failed to recover partition 1 from the persistent storage (GUID=" + sGood);
-            awaitLog(dir, activeLog, "java.io.EOFException");
+            awaitLog(dir, activeLog, "Failed to recover partition " + nFailedPartition
+                    + " from the persistent storage (GUID=" + sGood);
+            awaitLog(dir, activeLog, fInterruptedCreation
+                    ? "missing journal store file: meta.properties" : "java.io.EOFException");
             awaitLog(dir, activeLog, "parts-recovered=1, parts-failed=1");
             String removal = "Removed old partition (" + sGood + ") from backup persistent directory store";
             boolean fRecovered = awaitEitherLog(dir, backupLog, "RETRY_RECOVERED", "RETRY_VALUE_MISSING");
             boolean fDeleted = Files.readString(dir.resolve(backupLog + ".log")).contains(removal);
-            assertTrue("partition 1 lost its seeded value on retry, backup=" + sGood
+            assertTrue("partition " + nFailedPartition + " lost its seeded value on retry, backup=" + sGood
                     + ", cleanup logged removal=" + fDeleted, fRecovered);
             }
         catch (AssertionError | Exception failure)
@@ -298,7 +320,8 @@ public class JournalRecoveryCleanupTests
                             && service.getPartitionConfig(1).getPrimaryOwner() != 0);
                     NamedMap<String, String> map = coherence.getSession().getMap("orders");
                     String key = key(service, 1);
-                    assertEquals("value-0", map.get(key(service, 0)));
+                    String keyZero = key(service, 0);
+                    assertEquals("value-0", map.get(keyZero));
                     String value = map.get(key);
                     if (!"value-1".equals(value))
                         {
@@ -307,6 +330,8 @@ public class JournalRecoveryCleanupTests
                         }
                     assertEquals("value-1", map.put(key, "after-retry"));
                     assertEquals("after-retry", map.get(key));
+                    assertEquals("value-0", map.put(keyZero, "after-retry-zero"));
+                    assertEquals("after-retry-zero", map.get(keyZero));
                     printState(service, "RETRY_RECOVERED");
                     }
                 Thread.sleep(TimeUnit.MINUTES.toMillis(2));
