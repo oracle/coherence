@@ -202,6 +202,7 @@ class MapListenerProxyTest
         LifecycleProxy proxy = new LifecycleProxy(observer);
         NamedCache<?, ?> cache = (NamedCache<?, ?>) Proxy.newProxyInstance(NamedCache.class.getClassLoader(),
                 new Class<?>[] {NamedCache.class}, (instance, method, args) ->
+                        "isDestroyed".equals(method.getName()) ? Boolean.TRUE :
                         "getCacheName".equals(method.getName()) ? "lifecycle-test" : null);
         MapListener listener = proxy.getDeactivationListener();
         MapEvent event = new MapEvent(cache, MapEvent.ENTRY_DELETED, "key", "old", null);
