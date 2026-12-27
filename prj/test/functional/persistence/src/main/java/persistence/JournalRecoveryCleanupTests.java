@@ -21,6 +21,8 @@ import com.tangosol.net.partition.SimpleAssignmentStrategy;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.BindException;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -173,10 +175,20 @@ public class JournalRecoveryCleanupTests
 
     private static int findPort() throws Exception
         {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress()))
+        InetAddress address = InetAddress.getByName("127.0.0.1");
+        for (int attempt = 0; attempt < 50; ++attempt)
             {
-            return socket.getLocalPort();
+            try (ServerSocket socket = new ServerSocket(0, 1, address);
+                 DatagramSocket datagram = new DatagramSocket(socket.getLocalPort(), address))
+                {
+                return socket.getLocalPort();
+                }
+            catch (BindException e)
+                {
+                // the WKA port must be available for both TCP and UDP
+                }
             }
+        throw new IOException("Unable to allocate a loopback TCP/UDP port");
         }
 
     private static void restart(List<Process> members, Path dir, String sCluster,
