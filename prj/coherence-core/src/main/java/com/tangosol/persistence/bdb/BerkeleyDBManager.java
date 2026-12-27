@@ -290,14 +290,10 @@ public class BerkeleyDBManager
                     File fileFrom = new File(fileEnv, sFile);
                     File fileTo   = new File(fileDir, sFile);
 
-                    InputStream  in  = null;
-                    OutputStream out = null;
-                    try
+                    try (FileInputStream fileIn = new FileInputStream(fileFrom);
+                         InputStream     in     = new LogVerificationInputStream(env, fileIn, sFile);
+                         OutputStream    out    = new FileOutputStream(fileTo))
                         {
-                        in  = new LogVerificationInputStream(env,
-                                new FileInputStream(fileFrom), sFile);
-                        out = new FileOutputStream(fileTo);
-
                         while (true)
                             {
                             int cb = in.read(BUF);
@@ -306,32 +302,6 @@ public class BerkeleyDBManager
                                 break;
                                 }
                             out.write(BUF, 0, cb);
-                            }
-                        }
-                    finally
-                        {
-                        // clean up
-                        if (in != null)
-                            {
-                            try
-                                {
-                                in.close();
-                                }
-                            catch (IOException e)
-                                {
-                                // ignore
-                                }
-                            }
-                        if (out != null)
-                            {
-                            try
-                                {
-                                out.close();
-                                }
-                            catch (IOException e)
-                                {
-                                // ignore
-                                }
                             }
                         }
                     }
