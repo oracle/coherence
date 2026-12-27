@@ -65,6 +65,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -245,6 +246,53 @@ public class MapListenerProxy
                 {
                 f_lock.unlock();
                 }
+            }
+        }
+
+    /**
+     * Dispatch a cache-destroy notification and completion away from the cache
+     * service thread. Removing listeners can wait for that thread, so performing
+     * cleanup from a deactivation callback can deadlock.
+     *
+     * @param sCacheName  the name of the destroyed cache
+     */
+    protected void onCacheDestroyed(String sCacheName)
+        {
+        try
+            {
+            ForkJoinPool.commonPool().execute(() ->
+                {
+                f_lock.lock();
+                try
+                    {
+                    if (!m_fCompleted)
+                        {
+                        CacheDestroyedResponse response = CacheDestroyedResponse
+                                .newBuilder()
+                                .setCache(sCacheName)
+                                .build();
+
+                        f_observer.onNext(MapListenerResponse.newBuilder().setDestroyed(response).build());
+                        onCompleted();
+                        }
+                    }
+                catch (Throwable t)
+                    {
+                    Logger.err("Failed to send cache destroy response for cache " + sCacheName);
+                    Logger.err(t);
+                    }
+                finally
+                    {
+                    f_lock.unlock();
+                    }
+                });
+            }
+        catch (Throwable t)
+            {
+            // Never run cleanup on the cache service thread: listener removal
+            // can wait for that same thread to finish the deactivation callback.
+            Logger.err("Failed to schedule cache destroy response for cache " + sCacheName);
+            Logger.err(t);
             }
         }
 
@@ -1048,13 +1096,7 @@ public class MapListenerProxy
                 String sCacheName = ((NamedCache) source).getCacheName();
                 try
                     {
-                    CacheDestroyedResponse response = CacheDestroyedResponse
-                            .newBuilder()
-                            .setCache(sCacheName)
-                            .build();
-
-                    f_proxy.f_observer.onNext(MapListenerResponse.newBuilder().setDestroyed(response).build());
-                    f_proxy.onCompleted();
+                    f_proxy.onCacheDestroyed(sCacheName);
                     }
                 catch (Throwable t)
                     {

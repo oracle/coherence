@@ -10,6 +10,7 @@ package com.oracle.coherence.grpc.proxy;
 import com.google.protobuf.ByteString;
 import com.oracle.coherence.grpc.BinaryHelper;
 import com.oracle.coherence.grpc.MapEventResponse;
+import com.oracle.coherence.grpc.MapListenerResponse;
 import com.oracle.coherence.grpc.CacheRequestHolder;
 import com.oracle.coherence.grpc.MapListenerRequest;
 import com.tangosol.io.DefaultSerializer;
@@ -26,16 +27,22 @@ import com.tangosol.util.Converter;
 import com.tangosol.util.ConverterCollections;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.MapEvent;
+import com.tangosol.util.MapListener;
 import com.tangosol.util.NullImplementation;
 import com.tangosol.util.ObservableMap;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Unit tests for v0 map listener event serialization. */
 class MapListenerProxyTest
@@ -186,6 +193,94 @@ class MapListenerProxyTest
         assertEquals(BinaryHelper.toByteString(key, serializer), response.getKey());
         assertEquals(BinaryHelper.toByteString(oldValue, serializer), response.getOldValue());
         assertEquals(ByteString.EMPTY, response.getNewValue());
+        }
+
+    @Test
+    void shouldReturnFromDeactivationAndCompleteOnlyOnceForDuplicateNotifications() throws Exception
+        {
+        RecordingObserver observer = new RecordingObserver();
+        LifecycleProxy proxy = new LifecycleProxy(observer);
+        NamedCache<?, ?> cache = (NamedCache<?, ?>) Proxy.newProxyInstance(NamedCache.class.getClassLoader(),
+                new Class<?>[] {NamedCache.class}, (instance, method, args) ->
+                        "getCacheName".equals(method.getName()) ? "lifecycle-test" : null);
+        MapListener listener = proxy.getDeactivationListener();
+        MapEvent event = new MapEvent(cache, MapEvent.ENTRY_DELETED, "key", "old", null);
+
+        listener.entryDeleted(event);
+        listener.entryDeleted(event);
+
+        assertTrue(proxy.cleanupEntered.await(5, TimeUnit.SECONDS), "cleanup was not dispatched");
+        assertNotSame(Thread.currentThread(), proxy.cleanupThread.get(),
+                "deactivation callback must not perform listener cleanup");
+        assertEquals(1, proxy.cleanupCalls.get());
+
+        proxy.allowCleanup.countDown();
+
+        assertTrue(observer.completed.await(5, TimeUnit.SECONDS), "stream did not complete");
+        assertEquals(1, proxy.cleanupCalls.get(), "duplicate destroy must not repeat cleanup");
+        assertEquals(1, observer.destroyed.get(), "duplicate destroy must not send another terminal event");
+        assertEquals(1, observer.completionCalls.get());
+        }
+
+    private static class LifecycleProxy extends MapListenerProxy
+        {
+        LifecycleProxy(StreamObserver<MapListenerResponse> observer)
+            {
+            super(null, observer);
+            }
+
+        @Override
+        void removeAllListeners()
+            {
+            cleanupCalls.incrementAndGet();
+            cleanupThread.set(Thread.currentThread());
+            cleanupEntered.countDown();
+            try
+                {
+                if (!allowCleanup.await(5, TimeUnit.SECONDS))
+                    {
+                    throw new AssertionError("test did not release cleanup");
+                    }
+                }
+            catch (InterruptedException e)
+                {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+                }
+            }
+
+        private final CountDownLatch cleanupEntered = new CountDownLatch(1);
+        private final CountDownLatch allowCleanup = new CountDownLatch(1);
+        private final AtomicInteger cleanupCalls = new AtomicInteger();
+        private final AtomicReference<Thread> cleanupThread = new AtomicReference<>();
+        }
+
+    private static class RecordingObserver implements StreamObserver<MapListenerResponse>
+        {
+        @Override
+        public void onNext(MapListenerResponse response)
+            {
+            if (response.getResponseTypeCase() == MapListenerResponse.ResponseTypeCase.DESTROYED)
+                {
+                destroyed.incrementAndGet();
+                }
+            }
+
+        @Override
+        public void onError(Throwable error)
+            {
+            }
+
+        @Override
+        public void onCompleted()
+            {
+            completionCalls.incrementAndGet();
+            completed.countDown();
+            }
+
+        private final CountDownLatch completed = new CountDownLatch(1);
+        private final AtomicInteger destroyed = new AtomicInteger();
+        private final AtomicInteger completionCalls = new AtomicInteger();
         }
 
     @SuppressWarnings("unchecked")
