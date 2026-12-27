@@ -211,7 +211,7 @@ final class JournalUtils
 
                 if (fRejectInvalid && (lEntryLen < JournalEntry.MIN_ENTRY_SIZE || lEntryLen > Integer.MAX_VALUE))
                     {
-                    throw new IOException("invalid journal entry length " + lEntryLen + " at file " + nFileId + " offset " + of);
+                    throw new InvalidRecordException("invalid journal entry length " + lEntryLen + " at file " + nFileId + " offset " + of);
                     }
                 if (lEntryLen <= 0L || lEntryLen > Integer.MAX_VALUE)
                     {
@@ -264,7 +264,7 @@ final class JournalUtils
 
                 if (fRejectInvalid && !entry.isValid())
                     {
-                    throw new IOException("invalid journal entry at file " + nFileId + " offset " + of);
+                    throw new InvalidRecordException("invalid journal entry at file " + nFileId + " offset " + of);
                     }
                 if (!visitor.visit(nFileId, of, entry))
                     {
@@ -273,6 +273,17 @@ final class JournalUtils
 
                 of += cbEntry;
                 }
+            }
+        }
+
+    /**
+     * A malformed record, distinguished from a transient file I/O failure.
+     */
+    static class InvalidRecordException extends IOException
+        {
+        InvalidRecordException(String message)
+            {
+            super(message);
             }
         }
 

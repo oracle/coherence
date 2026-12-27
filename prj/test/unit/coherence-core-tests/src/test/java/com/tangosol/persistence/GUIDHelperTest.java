@@ -57,10 +57,22 @@ public class GUIDHelperTest
                 new PersistentStoreInfo[] {new PersistentStoreInfo(empty.getId(), false),
                         new PersistentStoreInfo("1-2-ab-2", false), new PersistentStoreInfo("2-2-ab-2", true)});
 
-        assertEquals(2, active.length);
-        assertSame(populated, active[0]);
-        assertEquals(untouched.getId(), active[1].getId());
-        assertTrue(active[1].isEmptyPrimary());
+        assertEquals(1, active.length);
+        assertEquals(untouched.getId(), active[0].getId());
+        assertTrue(active[0].isEmptyPrimary());
+        }
+
+    @Test
+    public void testJournalRecoveryKeepsEqualOrNewerPopulatedPrimary()
+        {
+        PersistentStoreInfo equal = new PersistentStoreInfo("0-3-ff-1", false);
+        PersistentStoreInfo newer = new PersistentStoreInfo("1-4-ff-1", false);
+        PersistentStoreInfo[] active = GUIDHelper.getJournalRecoveryPrimaries(
+                new PersistentStoreInfo[] {equal, newer},
+                new PersistentStoreInfo[] {new PersistentStoreInfo("0-3-ab-2", false),
+                        new PersistentStoreInfo("1-3-ab-2", false)});
+
+        assertArrayEquals(new PersistentStoreInfo[] {equal, newer}, active);
         }
 
     @Test
@@ -182,6 +194,70 @@ public class GUIDHelperTest
         PersistentStoreInfo pofCopy = ExternalizableHelper.fromBinary(ExternalizableHelper.toBinary(info, pof), pof);
         assertEquals(id, pofCopy.getId());
         assertTrue(pofCopy.isEmptyPrimary());
+        }
+
+    @Test
+    public void testJournalGlobalPrimarySurvivesLocalVersionPruning()
+        {
+        var primary = new PersistentStoreInfo("0-1-a-1", false);
+        assertArrayEquals(new PersistentStoreInfo[]{primary}, GUIDHelper.getJournalRecoveryPrimaries(
+                new PersistentStoreInfo[]{primary}, new PersistentStoreInfo[]{
+                        new PersistentStoreInfo("0-2-b-2", false)}));
+        }
+
+    @Test
+    public void testJournalSelectsPhysicalPrimaryForGlobalMetadata()
+        {
+        for (String backupGuid : new String[]{"0-1-a-1", "0-2-b-2"})
+            {
+            Member primary = getMockMember(1);
+            Member backup = getMockMember(2);
+            var resolver = new GUIDHelper.GUIDResolver(1, true);
+            resolver.registerStoreInfo(primary, new PersistentStoreInfo[]{new PersistentStoreInfo("0-1-a-1", false)});
+            resolver.registerStoreInfo(backup, new PersistentStoreInfo[]{new PersistentStoreInfo(backupGuid, false)});
+            var data = new com.tangosol.util.Binary(new byte[32]);
+            resolver.registerJournalEvidence(1, java.util.List.of(
+                    new com.tangosol.io.journal2.JournalRecoveryGuard.Candidate("0-1-a-1", false, data, data)));
+            resolver.registerJournalEvidence(2, java.util.List.of(
+                    new com.tangosol.io.journal2.JournalRecoveryGuard.Candidate(backupGuid, true, data, data)));
+            assertEquals("0-1-a-1", resolver.getNewestGUID(0));
+            assertTrue(resolver.resolve().get(primary).contains(0));
+            assertTrue(resolver.resolve().get(backup).isEmpty());
+            }
+        }
+
+    @Test
+    public void testUnknownNewerPrimaryCannotBeBypassedByMetadataPreference()
+        {
+        Member older = getMockMember(1);
+        Member newer = getMockMember(2);
+        var resolver = new GUIDHelper.GUIDResolver(1, true);
+        resolver.registerStoreInfo(older, new PersistentStoreInfo[]{new PersistentStoreInfo("0-1-a-1", false)});
+        resolver.registerStoreInfo(newer, new PersistentStoreInfo[]{new PersistentStoreInfo("0-2-b-2", false)});
+        resolver.registerJournalEvidence(1, java.util.List.of(
+                new com.tangosol.io.journal2.JournalRecoveryGuard.Candidate("0-1-a-1",
+                        new com.tangosol.util.Binary(new byte[32]))));
+        resolver.registerJournalEvidence(2, java.util.List.of(
+                new com.tangosol.io.journal2.JournalRecoveryGuard.Candidate("0-2-b-2", null)));
+        assertEquals("0-2-b-2", resolver.getNewestGUID(0));
+        assertTrue(resolver.resolve().get(newer).contains(0));
+        assertTrue(resolver.resolve().get(older).isEmpty());
+        }
+
+    @Test
+    public void testRecoveryVersionIncludesUnprunedBackupGenerations()
+        {
+        var resolver = new GUIDHelper.GUIDResolver(2, true);
+        resolver.registerStoreInfo(getMockMember(1), new PersistentStoreInfo[]{
+                new PersistentStoreInfo("0-1-a-1", false), new PersistentStoreInfo("1-7-a-1", false)});
+        var data = new com.tangosol.util.Binary(new byte[32]);
+        resolver.registerJournalEvidence(1, java.util.List.of(
+                new com.tangosol.io.journal2.JournalRecoveryGuard.Candidate("0-1-a-1", false, data)));
+        resolver.registerJournalEvidence(2, java.util.List.of(
+                new com.tangosol.io.journal2.JournalRecoveryGuard.Candidate("0-64-b-2", true, data)));
+        assertEquals("0-1-a-1", resolver.getNewestGUID(0));
+        assertArrayEquals(new int[]{100, 7}, resolver.getRecoveryVersions(
+                new String[]{"0-1-a-1", "1-7-a-1"}));
         }
 
     @Test

@@ -51,6 +51,7 @@ import com.tangosol.io.ReadBuffer;
 import com.tangosol.io.Serializer;
 import com.tangosol.io.internal.BridgeObjectInputFilter;
 import com.tangosol.io.internal.DefaultObjectInputFilter;
+import com.tangosol.io.journal2.JournalRecoveryGuard;
 import com.tangosol.io.pof.ConfigurablePofContext;
 import com.tangosol.license.LicenseException;
 import com.tangosol.net.ActionPolicy;
@@ -4387,6 +4388,17 @@ public abstract class PartitionedService
             return false;
             }
         
+        if (isActivePersistence() && resolver.hasJournalBackups())
+            {
+            String refusal = resolver.getJournalRecoveryRefusal(partsOrphan, getOwnershipMemberSet().toIdArray());
+            if (refusal != null)
+                {
+                reportJournalRecoveryRefusal(refusal);
+                return false;
+                }
+            m_sJournalRecoveryRefusal = null;
+            }
+
         if (!isActivePersistence() || getPersistenceControl().isForceRecovery())
             {
             return true;
@@ -4395,6 +4407,38 @@ public abstract class PartitionedService
         return getActionPolicy().isAllowed(this, new com.tangosol.net.PartitionedService.PartitionRecoveryAction(partsOrphan, resolver, info));
         }
     
+    /**
+     * Report a non-destructive journal refusal without flooding distribution retries.
+     *
+     * @param reason  the refusal reason
+     */
+    protected void reportJournalRecoveryRefusal(String reason)
+        {
+        long now = Base.getSafeTimeMillis();
+        if (!reason.equals(m_sJournalRecoveryRefusal) || now - m_ldtJournalRecoveryRefusal > 60000L)
+            {
+            _trace("Journal recovery refused: " + reason
+                    + ". Preserve the original stores and supply an explicitly verified recovery image; "
+                    + "force recovery cannot bypass this check.", 2);
+            m_sJournalRecoveryRefusal = reason;
+            m_ldtJournalRecoveryRefusal = now;
+            }
+        }
+
+    /**
+     * First fixed commercial and CE versions supporting journal recovery evidence.
+     */
+    protected static boolean isJournalRecoveryGuardCompatible(int version)
+        {
+        return version >= VersionHelper.encodeVersion(27, 1, 0, 0, 0)
+                || VersionHelper.isPatchCompatible(VersionHelper.encodeVersion(26, 1, 0, 0, 1), version)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(26, 10, 1), version)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(15, 0, 0, 26, 33), version);
+        }
+
+    private String m_sJournalRecoveryRefusal;
+    private long m_ldtJournalRecoveryRefusal;
+
     // Accessor for the property "RecoveryInProgress"
     /**
      * Return true if recovery is in progress.
@@ -4715,7 +4759,18 @@ public abstract class PartitionedService
             // has not been assigned during the lifetime of this service) align the
             // version with the version being recovered from; this version will be
             // incremented during assignPrimaryPartition
-            if (getOwnershipVersion(nPartition) == 0)
+            int nVersion = getOwnershipVersion(nPartition);
+            int[] anRecoveryVersions = msgRequest.getRecoveryVersions();
+            if (anRecoveryVersions != null)
+                {
+                // metadata authority and the highest observed ownership generation can differ
+                int nFloor = Math.max((int) GUIDHelper.getVersion(sGUID), anRecoveryVersions[i]);
+                if (nFloor > nVersion)
+                    {
+                    setOwnershipVersion(nPartition, nFloor);
+                    }
+                }
+            else if (nVersion == 0)
                 {
                 setOwnershipVersion(nPartition, (int) GUIDHelper.getVersion(sGUID));
                 }
@@ -4846,7 +4901,7 @@ public abstract class PartitionedService
                     com.oracle.coherence.persistence.PersistentStore store = ctrl.ensureOpenPersistentStore();
                     com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
 
-                    if (store.isOpen() && isBackupPersistence() && !shouldRetainBackupPersistentStore(iPartition))
+                    if (store.isOpen() && isBackupPersistence())
                         {
                         // preserve the backup until the new active store is recoverable
                         ctrl.deleteBackupPersistentStore();
@@ -5716,6 +5771,14 @@ public abstract class PartitionedService
                 if (sSnapshot == null && aBackupStoreInfoAll != null &&
                         SafePersistenceWrappers.unwrap(backupMgr) instanceof JournalPersistenceManager)
                     {
+                    // collect every physical copy before local inventory pruning
+                    JournalPersistenceManager journalActive = (JournalPersistenceManager) SafePersistenceWrappers.unwrap(mgr);
+                    JournalPersistenceManager journalBackup = (JournalPersistenceManager) SafePersistenceWrappers.unwrap(backupMgr);
+                    List<JournalRecoveryGuard.Candidate> evidence = JournalRecoveryGuard.collect(
+                            journalActive.getDataDirectory(), aStoreInfo, partsRecover, false, this::heartbeat);
+                    evidence.addAll(JournalRecoveryGuard.collect(journalBackup.getDataDirectory(),
+                            aBackupStoreInfoAll, partsRecover, true, this::heartbeat));
+                    msgResponse.setJournalRecoveryEvidence(evidence);
                     aStoreInfo = GUIDHelper.getJournalRecoveryPrimaries(aStoreInfo, aBackupStoreInfoAll);
                     }
 
@@ -5813,11 +5876,25 @@ public abstract class PartitionedService
                         String             sGUID       = resolver.getNewestGUIDs(partsGlobal)[0];
                         try
                             {
-                            storeGlobal = quorumMgr.open(sGUID, /*storeFrom*/ null);
-        
-                            com.tangosol.persistence.CachePersistenceHelper.validateForActiveRecovery(storeGlobal, this);
-        
-                            binQuorum = com.tangosol.persistence.CachePersistenceHelper.readQuorumRaw(storeGlobal);
+                            if (SafePersistenceWrappers.unwrap(quorumMgr) instanceof JournalPersistenceManager journal)
+                                {
+                                // quorum discovery must not mutate a refused recovery image
+                                try
+                                    {
+                                    binQuorum = JournalRecoveryGuard.readQuorum(
+                                            journal.getDataDirectory().toPath().resolve(sGUID), getPartitionCount());
+                                    }
+                                catch (java.io.IOException e)
+                                    {
+                                    throw CachePersistenceHelper.ensurePersistenceException(e);
+                                    }
+                                }
+                            else
+                                {
+                                storeGlobal = quorumMgr.open(sGUID, /*storeFrom*/ null);
+                                CachePersistenceHelper.validateForActiveRecovery(storeGlobal, this);
+                                binQuorum = CachePersistenceHelper.readQuorumRaw(storeGlobal);
+                                }
                             }
                         catch (ConcurrentAccessException e)
                             {
@@ -5877,7 +5954,13 @@ public abstract class PartitionedService
         setRestoreInProgress(false);
         
         msgResponse.setAssignments(getPartitionAssignments());
-        msgResponse.setSuccess(true);
+        boolean guardCompatible = msgResponse.getJournalRecoveryEvidence() == null
+                || isVersionCompatible(msgRequest.getFromMember(), PartitionedService::isJournalRecoveryGuardCompatible);
+        if (!guardCompatible)
+            {
+            reportJournalRecoveryRefusal("ownership senior does not support journal recovery evidence");
+            }
+        msgResponse.setSuccess(guardCompatible);
         post(msgResponse);
         }
     
@@ -9013,7 +9096,7 @@ public abstract class PartitionedService
                     {
                     if (shouldRetainBackupPersistentStore(iPartition))
                         {
-                        // durable backup stores are retained for services whose backup maps persist directly
+                        // defer deletion until the directly persistent backup maps have released the partition
                         }
                     else
                         {
@@ -13453,6 +13536,10 @@ public abstract class PartitionedService
             
                     msgRequest.setSnapshotToRecover(sSnapshot);
                     msgRequest.setGUIDs(resolverGUID.getNewestGUIDs(msgRequest.getPartsRecover()));
+                    if (sSnapshot == null && resolverGUID.hasJournalBackups())
+                        {
+                        msgRequest.setRecoveryVersions(resolverGUID.getRecoveryVersions(msgRequest.getGUIDs()));
+                        }
                     msgRequest.setPartsRecovered(partsFailed);
                     msgRequest.setPartsRecoveryRequested(partsRecoveryRequested);
                     msgRequest.setRecoveryPartitionCount(partsRecover.cardinality());
@@ -19446,6 +19533,8 @@ public abstract class PartitionedService
                 
                         if (msgRequest.getRecoveryPartitions() != null)
                             {
+                            resolver.registerJournalEvidence(msg.getFromMember().getId(),
+                                    msgResponse.getJournalRecoveryEvidence());
                             PersistentStoreInfo[] aInfo = msgResponse.getStoreInfos();
                             if (aInfo != null)
                                 {
@@ -19528,6 +19617,20 @@ public abstract class PartitionedService
          * The PersistentStoreInfos with the corresponding store ids that are available to the responding member.
          */
         private PersistentStoreInfo[] __m_StoreInfos;
+
+        private List<JournalRecoveryGuard.Candidate> m_listJournalRecoveryEvidence;
+
+        /** Return unpruned journal evidence, or null for an unsupported peer. */
+        public List<JournalRecoveryGuard.Candidate> getJournalRecoveryEvidence()
+            {
+            return m_listJournalRecoveryEvidence;
+            }
+
+        /** Set the unpruned journal evidence. */
+        public void setJournalRecoveryEvidence(List<JournalRecoveryGuard.Candidate> evidence)
+            {
+            m_listJournalRecoveryEvidence = evidence;
+            }
         
         /**
          * Property QuorumRaw
@@ -19745,6 +19848,7 @@ public abstract class PartitionedService
                         setQuorumRaw(input.readBuffer(cb).toBinary());
                         }
                     }
+                setJournalRecoveryEvidence(JournalRecoveryGuard.read(input));
                 }
             }
         
@@ -19852,6 +19956,11 @@ public abstract class PartitionedService
                         {
                         output.writeBuffer(bin);
                         }
+                    }
+                if (getJournalRecoveryEvidence() != null && service.isVersionCompatible(
+                        getToMemberSet(), PartitionedService::isJournalRecoveryGuardCompatible))
+                    {
+                    JournalRecoveryGuard.write(output, getJournalRecoveryEvidence());
                     }
                 }
             }
@@ -24577,6 +24686,22 @@ public abstract class PartitionedService
         private String[] __m_GUIDs;
 
         /**
+         * Highest observed journal generations, aligned with the selected GUIDs.
+         * Source selection may prefer an older primary for global metadata.
+         */
+        private int[] __m_RecoveryVersions;
+
+        public int[] getRecoveryVersions()
+            {
+            return __m_RecoveryVersions;
+            }
+
+        public void setRecoveryVersions(int[] versions)
+            {
+            __m_RecoveryVersions = versions;
+            }
+
+        /**
          * Property InvalidPersistentIds
          *
          * A list of invalid persistentIds to be deleted.
@@ -25006,6 +25131,23 @@ public abstract class PartitionedService
                     }
                 setInvalidPersistentIds(asGUIDToClean);
                 }
+            if (getService().isVersionCompatible(getFromMember(), PartitionedService::isJournalRecoveryGuardCompatible))
+                {
+                int count = input.readInt();
+                if (count != 0 && count != cGUID || count < 0 || count > input.available() / Integer.BYTES)
+                    throw new java.io.IOException("invalid journal recovery version count");
+                if (count > 0)
+                    {
+                    int[] versions = new int[count];
+                    for (int i = 0; i < count; i++)
+                        {
+                        versions[i] = input.readInt();
+                        if (versions[i] < 0 || versions[i] == Integer.MAX_VALUE)
+                            throw new java.io.IOException("invalid journal recovery version");
+                        }
+                    setRecoveryVersions(versions);
+                    }
+                }
             }
         
         /**
@@ -25307,6 +25449,22 @@ public abstract class PartitionedService
                 for (int i = 0; i < cSize; i++)
                     {
                     output.writeUTF(asInvalidGUIDs[i]);
+                    }
+                }
+            if (getService().isVersionCompatible(getToMemberSet(), PartitionedService::isJournalRecoveryGuardCompatible))
+                {
+                int[] versions = getRecoveryVersions();
+                if (versions != null && versions.length != cGUID)
+                    throw new java.io.IOException("journal recovery versions do not match source GUIDs");
+                output.writeInt(versions == null ? 0 : versions.length);
+                if (versions != null)
+                    {
+                    for (int version : versions)
+                        {
+                        if (version < 0 || version == Integer.MAX_VALUE)
+                            throw new java.io.IOException("invalid journal recovery version");
+                        output.writeInt(version);
+                        }
                     }
                 }
             }
@@ -28051,6 +28209,21 @@ public abstract class PartitionedService
             if (mgr.isEmpty(sGUID))
                 {
                 return mgr.createStore(sGUID);
+                }
+
+            if (service.isBackupPersistence()
+                    && SafePersistenceWrappers.unwrap(mgr) instanceof JournalPersistenceManager journal)
+                {
+                try
+                    {
+                    // keep evidence exclusion and worker acceptance inseparable
+                    JournalRecoveryGuard.validateRecoverySource(
+                            journal.getDataDirectory().toPath().resolve(sGUID), service::heartbeat);
+                    }
+                catch (java.io.IOException e)
+                    {
+                    throw new FatalAccessException("Invalid journal recovery source " + sGUID, e);
+                    }
                 }
 
             for (int cRetry = 0; true; cRetry++)

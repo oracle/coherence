@@ -196,6 +196,23 @@ public final class JournalRecovery
     public static void iterateRecoveredEntries(File dirPartition, long lExtentId, RecoveredEntryVisitor visitor)
             throws IOException
         {
+        iterateRecoveredEntries(dirPartition, lExtentId, true, visitor);
+        }
+
+    /**
+     * Iterate recovered entries, optionally retaining replayed values. The
+     * ticket-only mode bounds retained payload memory independently of the
+     * amount of data written since the checkpoint.
+     *
+     * @param dirPartition  the extent directory
+     * @param lExtentId     the fixed extent identifier
+     * @param fRetainValues whether to retain replayed values until emission
+     * @param visitor       visitor to apply
+     * @throws IOException on I/O failure
+     */
+    static void iterateRecoveredEntries(File dirPartition, long lExtentId, boolean fRetainValues,
+            RecoveredEntryVisitor visitor) throws IOException
+        {
         long ldtStart = System.nanoTime();
 
         if (dirPartition == null)
@@ -245,7 +262,7 @@ public final class JournalRecovery
         cNanosDiscover = System.nanoTime() - ldtDiscover;
 
         long ldtReplay = System.nanoTime();
-        replayMaterializedJournal(dirPartition, listFileIds, nStartFile, ofStart, mapEntries, lExtentId);
+        replayMaterializedJournal(dirPartition, listFileIds, nStartFile, ofStart, mapEntries, lExtentId, fRetainValues);
         cNanosReplay = System.nanoTime() - ldtReplay;
 
         timingsEmit = emitMaterializedEntries(dirPartition, mapEntries, visitor);
@@ -441,11 +458,12 @@ public final class JournalRecovery
      * @param ofStart       checkpoint start offset
      * @param mapEntries    recovery materialization map
      * @param lExtentId     fixed extent identifier
+     * @param fRetainValues whether to retain replayed values instead of tickets
      *
      * @throws IOException on I/O failure
      */
     private static void replayMaterializedJournal(File dirPartition, List<Integer> listFileIds, int nStartFile,
-            long ofStart, Map<Binary, Object> mapEntries, long lExtentId)
+            long ofStart, Map<Binary, Object> mapEntries, long lExtentId, boolean fRetainValues)
             throws IOException
         {
         MaterializationState state = new MaterializationState();
@@ -468,7 +486,7 @@ public final class JournalRecovery
                     : 0L;
             long cbFile = fileJournal.length();
 
-            JournalUtils.scanFile(fileJournal, nFileId, ofReplayFrom, true, (nFid, ofEntry, entry) ->
+            JournalUtils.scanFile(fileJournal, nFileId, ofReplayFrom, fRetainValues, (nFid, ofEntry, entry) ->
                 {
                 if (state.m_fStopReplay)
                     {
@@ -496,9 +514,12 @@ public final class JournalRecovery
                         Binary binValue = entry.getValue();
                         if (binValue == null)
                             {
-                            Logger.fine(() -> "Journal recovery materialization missing eager value; "
-                                    + "falling back to ticket read. file=" + nFid
-                                    + ", offset=" + ofEntry + ", extent=" + lExtentId);
+                            if (fRetainValues)
+                                {
+                                Logger.fine(() -> "Journal recovery materialization missing eager value; "
+                                        + "falling back to ticket read. file=" + nFid
+                                        + ", offset=" + ofEntry + ", extent=" + lExtentId);
+                                }
                             long lTicket = PersistentTicket.encode(nFid, ofEntry, entry.getKey().length());
                             mapEntries.put(entry.getKey(), Long.valueOf(lTicket));
                             }

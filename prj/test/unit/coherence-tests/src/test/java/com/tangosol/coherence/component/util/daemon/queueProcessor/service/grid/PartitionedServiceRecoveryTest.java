@@ -15,6 +15,8 @@ import com.tangosol.coherence.Component;
 import com.tangosol.coherence.component.net.Member;
 
 import com.tangosol.io.ReadBuffer;
+import com.tangosol.io.journal2.JournalEntry;
+import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.net.internal.PartitionRecoverInfo;
 import com.tangosol.net.partition.PartitionSet;
 
@@ -25,6 +27,8 @@ import com.tangosol.persistence.PersistenceManagerMBean;
 import com.tangosol.persistence.bdb.BerkeleyDBEnvironment;
 
 import com.tangosol.util.Binary;
+import com.tangosol.io.journal2.JournalRecoveryGuard;
+import com.tangosol.persistence.GUIDHelper;
 
 import java.io.File;
 import java.io.IOException;
@@ -38,7 +42,9 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -99,6 +105,46 @@ public class PartitionedServiceRecoveryTest
             {
             m_backup.release();
             }
+        }
+
+    @Test
+    public void shouldRejectMalformedJournalBeforeMutableRecoveryOpen() throws Exception
+        {
+        PersistentStore<ReadBuffer> store = m_active.open(FAILED_STORE, null);
+        store.ensureExtent(1);
+        store.store(1, KEY, VALUE, null);
+        CachePersistenceHelper.seal(store, m_service, null);
+        m_active.close(FAILED_STORE);
+        var extent = new File(m_active.getDataDirectory(), FAILED_STORE + "/extents/0000000000000001");
+        var file = new File(extent, "journal-000001.coh").toPath();
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[JournalEntry.computeValueOffset(KEY.length())] ^= 1;
+        Files.write(file, bytes);
+        when(m_service.isBackupPersistence()).thenReturn(true);
+        doReturn(m_service).when(m_control).get_Parent();
+        JournalPersistenceManager manager = spy(m_active);
+
+        assertThrows(FatalAccessException.class,
+                () -> m_control.openStoreForRead(manager, FAILED_STORE));
+        verify(manager, never()).open(FAILED_STORE, null);
+        assertArrayEquals(bytes, Files.readAllBytes(file));
+        }
+
+    @Test
+    public void shouldRejectUnsealedJournalBeforeMutableRecoveryOpen() throws Exception
+        {
+        PersistentStore<ReadBuffer> store = m_active.open(FAILED_STORE, null);
+        store.ensureExtent(0);
+        store.ensureExtent(1);
+        store.store(1, KEY, VALUE, null);
+        m_active.close(FAILED_STORE);
+        when(m_service.isBackupPersistence()).thenReturn(true);
+        doReturn(m_service).when(m_control).get_Parent();
+        JournalPersistenceManager manager = spy(m_active);
+
+        assertThrows(FatalAccessException.class,
+                () -> m_control.openStoreForRead(manager, FAILED_STORE));
+        verify(manager, never()).open(FAILED_STORE, null);
         }
 
     @Test
@@ -274,6 +320,85 @@ public class PartitionedServiceRecoveryTest
         verify(manager).open(ALTERNATE_STORE, source);
         }
 
+    @Test
+    public void shouldOfferNewerPopulatedBackupDespiteOlderLocalPrimary()
+        {
+        createStore(m_active, "3-2-1-1");
+        createStore(m_backup, "3-3-1-2");
+        assertEquals("3-3-1-2", advertisedStore(2));
+        }
+
+    @Test
+    public void shouldKeepNewerPopulatedPrimaryOverBackup()
+        {
+        createStore(m_active, "3-4-1-1");
+        createStore(m_backup, "3-3-1-2");
+        assertEquals("3-4-1-1", advertisedStore(2));
+        }
+
+    @Test
+    public void shouldKeepPopulatedPrimaryAtEqualBackupVersion()
+        {
+        createStore(m_active, FAILED_STORE);
+        createStore(m_backup, ALTERNATE_STORE);
+        assertEquals(FAILED_STORE, advertisedStore(2));
+        }
+
+    @Test
+    public void shouldRefuseAmbiguityEvenWhenRecoveryIsForced()
+        {
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_control.isForceRecovery()).thenReturn(true);
+        var members = mock(com.tangosol.coherence.component.net.MemberSet.class);
+        when(members.toIdArray()).thenReturn(new int[]{1, 2});
+        when(m_service.getOwnershipMemberSet()).thenReturn(members);
+        var resolver = new GUIDHelper.GUIDResolver(PARTITION_COUNT, true);
+        resolver.registerJournalEvidence(1, List.of(new JournalRecoveryGuard.Candidate(FAILED_STORE, KEY)));
+        resolver.registerJournalEvidence(2, List.of(new JournalRecoveryGuard.Candidate(ALTERNATE_STORE, VALUE)));
+        var parts = new PartitionSet(PARTITION_COUNT);
+        parts.add(PARTITION);
+        doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, null);
+        assertFalse(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
+        verify(m_service, never()).getActionPolicy();
+        }
+
+    @Test
+    public void shouldKeepBdbForceRecoveryBehavior()
+        {
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_control.isForceRecovery()).thenReturn(true);
+        var resolver = new GUIDHelper.GUIDResolver(PARTITION_COUNT, false);
+        var parts = new PartitionSet(PARTITION_COUNT);
+        parts.add(PARTITION);
+        doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, null);
+        assertTrue(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
+        }
+
+    @Test
+    public void shouldGateReleasedGuardVersions()
+        {
+        assertTrue(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(26, 1, 0, 0, 1)));
+        assertTrue(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(26, 10, 1)));
+        assertTrue(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(15, 0, 0, 26, 33)));
+        assertTrue(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(27, 1, 0, 0, 0)));
+        assertTrue(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(27, 1, 0)));
+        assertTrue(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(15, 0, 0, 27, 0)));
+        assertFalse(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(26, 10, 0)));
+        assertFalse(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(15, 0, 0, 26, 32)));
+        assertFalse(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(26, 4, 1)));
+        assertFalse(PartitionedService.isJournalRecoveryGuardCompatible(
+                com.tangosol.internal.util.VersionHelper.encodeVersion(26, 1, 0, 0, 0)));
+        }
+
     private static void createStore(JournalPersistenceManager manager, String sGUID)
         {
         PersistentStore<ReadBuffer> store = manager.open(sGUID, null);
@@ -306,6 +431,11 @@ public class PartitionedServiceRecoveryTest
 
     private String advertisedStore()
         {
+        return advertisedStore(1);
+        }
+
+    private String advertisedStore(int expectedCopies)
+        {
         PartitionedService.OwnershipRequest request = mock(PartitionedService.OwnershipRequest.class);
         PartitionedService.OwnershipResponse response = mock(PartitionedService.OwnershipResponse.class);
         PartitionSet parts = new PartitionSet(PARTITION_COUNT);
@@ -319,6 +449,10 @@ public class PartitionedServiceRecoveryTest
         ArgumentCaptor<PersistentStoreInfo[]> stores = ArgumentCaptor.forClass(PersistentStoreInfo[].class);
         verify(response).setStoreInfos(stores.capture());
         assertEquals(1, stores.getValue().length);
+        ArgumentCaptor<List<JournalRecoveryGuard.Candidate>> evidence = ArgumentCaptor.forClass(List.class);
+        verify(response).setJournalRecoveryEvidence(evidence.capture());
+        assertEquals("every eligible physical copy must precede local pruning",
+                expectedCopies, evidence.getValue().size());
         return stores.getValue()[0].getId();
         }
 

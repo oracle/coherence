@@ -47,6 +47,52 @@ import static org.mockito.Mockito.when;
 public class PartitionedCachePersistentBackupGuardTest
     {
     @Test
+    public void shouldDeferStoreSealDuringPrimaryInitialization()
+        {
+        PartitionedCache service = mock(PartitionedCache.class);
+        PartitionedCache.PartitionControl control = mock(PartitionedCache.PartitionControl.class);
+        when(service.getPartitionControl(7)).thenReturn(control);
+        when(service.isPartitionStoreInitializing(7)).thenCallRealMethod();
+        for (int lock : new int[]{PartitionedCache.PartitionControl.LOCK_PRIMARY_XFER_IN,
+                PartitionedCache.PartitionControl.LOCK_PERSISTENCE})
+            {
+            when(control.getLockType()).thenReturn(lock);
+            assertTrue(service.isPartitionStoreInitializing(7));
+            }
+        for (int lock : new int[]{PartitionedCache.PartitionControl.LOCK_NONE,
+                PartitionedCache.PartitionControl.LOCK_PRIMARY_XFER_OUT,
+                PartitionedCache.PartitionControl.LOCK_BACKUP_XFER_OUT,
+                PartitionedCache.PartitionControl.LOCK_PERSISTENCE_SNAPSHOT})
+            {
+            when(control.getLockType()).thenReturn(lock);
+            assertFalse(service.isPartitionStoreInitializing(7));
+            }
+        }
+
+    @Test
+    public void shouldRetireDirectBackupOnlyAfterReleasingItsMaps()
+        {
+        PartitionedCache service = mock(PartitionedCache.class);
+        PartitionedCache.PartitionControl control = mock(PartitionedCache.PartitionControl.class);
+        Storage storage = mock(Storage.class);
+        com.tangosol.util.SparseArray<Storage> stores = new com.tangosol.util.SparseArray<>();
+        stores.set(1L, storage);
+        when(service.isActivePersistence()).thenReturn(true);
+        when(service.isBackupPersistence()).thenReturn(true);
+        when(service.shouldRetainBackupPersistentStore(7)).thenReturn(true);
+        when(service.getPartitionControl(7)).thenReturn(control);
+        when(service.getStorageArray()).thenReturn(stores);
+        when(storage.isValid()).thenReturn(true);
+        org.mockito.Mockito.doCallRealMethod().when(service).releasePartition(7, 1);
+
+        service.releasePartition(7, 1);
+
+        var order = org.mockito.Mockito.inOrder(storage, control);
+        order.verify(storage).releasePartition(7, false);
+        order.verify(control).deleteBackupPersistentStore();
+        }
+
+    @Test
     public void shouldUsePersistentBackingMapMarkerForBackupMaps()
         {
         TestStorage storage = new TestStorage();
@@ -456,6 +502,125 @@ public class PartitionedCachePersistentBackupGuardTest
 
         private final Storage          m_storage;
         private final PartitionControl m_control;
+        }
+
+    @Test
+    public void shouldPersistGlobalIndexAddsAndRemovesToJournalBackups()
+        {
+        GlobalFixture f = new GlobalFixture();
+        f.storage.index(true);
+        verify(f.store).store(eq(-3L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), isNull());
+        var order = org.mockito.Mockito.inOrder(f.control, f.store);
+        order.verify(f.control).ensureBackupPersistentExtent(1L);
+        order.verify(f.store).store(eq(-3L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), isNull());
+        f.storage.index(false);
+        verify(f.store).erase(eq(-3L), org.mockito.ArgumentMatchers.any(), isNull());
+        verify(f.control, org.mockito.Mockito.never()).ensurePersistentExtent(1L);
+        }
+
+    @Test
+    public void shouldPersistGlobalTriggerAndContinuousDefinitionChangesToJournalBackups()
+        {
+        GlobalFixture f = new GlobalFixture();
+        var trigger = new com.tangosol.util.filter.FilterTrigger(com.tangosol.util.filter.AlwaysFilter.INSTANCE());
+        f.storage.persistTriggerRegistration(f.storage.parts, trigger, true);
+        f.storage.persistTriggerRegistration(f.storage.parts, trigger, false);
+        verify(f.store).store(eq(-4L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), isNull());
+        verify(f.store).erase(eq(-4L), org.mockito.ArgumentMatchers.any(), isNull());
+        f.storage.definition(true);
+        f.storage.definition(false);
+        verify(f.store).store(eq(-5L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), isNull());
+        verify(f.store).erase(eq(-5L), org.mockito.ArgumentMatchers.any(), isNull());
+        }
+
+    @Test
+    public void shouldNotPersistGlobalRegistrationOnUnrelatedOrNonJournalBackup()
+        {
+        GlobalFixture unrelated = new GlobalFixture();
+        when(unrelated.service.isBackupOwner(0)).thenReturn(false);
+        unrelated.storage.index(true);
+        verifyNoInteractions(unrelated.control, unrelated.store);
+
+        GlobalFixture otherBackend = new GlobalFixture();
+        when(otherBackend.persistence.getBackupManager()).thenReturn(mock(com.oracle.coherence.persistence.PersistenceManager.class));
+        otherBackend.storage.index(true);
+        verifyNoInteractions(otherBackend.control, otherBackend.store);
+        }
+
+    @Test
+    public void shouldNotRegisterMetadataForDestroyedBackupCache()
+        {
+        GlobalFixture f = new GlobalFixture();
+        when(f.control.ensureBackupPersistentExtent(1L)).thenReturn(false);
+        f.storage.index(true);
+        verifyNoInteractions(f.store);
+        }
+
+    @Test
+    public void shouldKeepPrimaryMetadataPersistenceAndEnsureEmptyTriggerCache()
+        {
+        GlobalFixture f = new GlobalFixture();
+        f.storage.parts.add(0);
+        f.storage.index(true);
+        var trigger = new com.tangosol.util.filter.FilterTrigger(com.tangosol.util.filter.AlwaysFilter.INSTANCE());
+        f.storage.persistTriggerRegistration(f.storage.parts, trigger, true);
+        verify(f.control, org.mockito.Mockito.times(2)).ensurePersistentExtent(1L);
+        verify(f.control, org.mockito.Mockito.never()).ensureBackupPersistentExtent(1L);
+        verify(f.store).store(eq(-3L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), isNull());
+        verify(f.store).store(eq(-4L), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), isNull());
+        }
+
+    private static class GlobalFixture
+        {
+        final PartitionedCache service = mock(PartitionedCache.class);
+        final PartitionedCache.PartitionControl control = mock(PartitionedCache.PartitionControl.class);
+        final com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.PersistenceControl
+                persistence = mock(com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.PersistenceControl.class);
+        final PersistentStore store = mock(PersistentStore.class);
+        final GlobalStorage storage = new GlobalStorage(service);
+
+        GlobalFixture()
+            {
+            when(store.isOpen()).thenReturn(true);
+            when(service.getPartitionCount()).thenReturn(17);
+            when(service.getSerializer()).thenReturn(new com.tangosol.io.DefaultSerializer());
+            when(service.isBackupPersistence()).thenReturn(true);
+            when(service.isBackupOwner(0)).thenReturn(true);
+            when(service.getPersistenceControl()).thenReturn(persistence);
+            when(persistence.getBackupManager()).thenReturn(mock(com.tangosol.persistence.journal.JournalPersistenceManager.class));
+            when(service.getPartitionControl(0)).thenReturn(control);
+            when(control.ensureOpenPersistentStore(null, true, true)).thenReturn(store);
+            when(control.ensureOpenPersistentStore(null, true, false)).thenReturn(store);
+            when(control.ensureBackupPersistentExtent(1L)).thenReturn(true);
+            }
+        }
+
+    private static class GlobalStorage extends Storage
+        {
+        final PartitionedCache service;
+        final com.tangosol.net.partition.PartitionSet parts = new com.tangosol.net.partition.PartitionSet(17);
+
+        GlobalStorage(PartitionedCache service)
+            {
+            super(null, null, false);
+            this.service = service;
+            setPersistent(true);
+            }
+
+        @Override public PartitionedCache getService() { return service; }
+        @Override public long getCacheId() { return 1L; }
+
+        void index(boolean add)
+            {
+            persistIndexRegistration(parts, com.tangosol.util.extractor.IdentityExtractor.INSTANCE, null, add);
+            }
+
+        void definition(boolean add)
+            {
+            persistContinuousAggregationRegistration(parts,
+                    new com.tangosol.internal.net.ContinuousAggregationDefinition(
+                            null, new com.tangosol.util.aggregator.Count()), add);
+            }
         }
 
     private static class TestStorage

@@ -181,7 +181,7 @@ public class PartitionedServicePromotionTest
         }
 
     @Test
-    public void shouldHonorDirectBackupRetentionAfterActiveSeal()
+    public void shouldRetireDirectBackupAfterActiveSeal()
             throws Exception
         {
         try (PromotionContext context = new PromotionContext(f_sEngine))
@@ -190,7 +190,8 @@ public class PartitionedServicePromotionTest
             context.f_service.promote();
 
             CachePersistenceHelper.validateForActiveRecovery(context.m_storeActive, context.f_service);
-            context.assertBackupRecoverable();
+            assertEquals(VALUE, context.m_storeActive.load(1L, KEY));
+            assertFalse(context.backupMetadata().exists());
             }
         }
 
