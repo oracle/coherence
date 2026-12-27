@@ -49,14 +49,18 @@ import com.oracle.coherence.io.json.JsonSerializer;
 import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
 import com.oracle.coherence.grpc.proxy.common.ProxyServiceChannel;
+import com.oracle.coherence.grpc.proxy.common.cache.NamedCacheProxyProtocol;
 
 import com.tangosol.internal.util.CoherenceMode;
 import com.tangosol.io.Serializer;
 
+import com.tangosol.coherence.component.net.extend.proxy.NamedCacheProxy;
+import com.tangosol.net.Coherence;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.RequestIncompleteException;
 
 import com.tangosol.net.cache.CacheEvent;
+import com.tangosol.net.cache.CacheMap;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Extractors;
@@ -127,6 +131,33 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class NamedCacheProxyProtocolIT
         extends BaseVersionOneGrpcServiceIT
     {
+    @Test
+    public void shouldCheckWriteableBeforePutAllDispatch()
+        {
+        NamedCache       cache = ensureEmptyCache(Coherence.DEFAULT_SCOPE, ensureUniqueName("read-only-put-all"));
+        NamedCacheProxy proxy = new NamedCacheProxy();
+        proxy.setNamedCache(cache);
+        proxy.setReadOnly(true);
+
+        PutAllRequest putAll = PutAllRequest.newBuilder()
+                .addEntries(BinaryKeyAndValue.newBuilder()
+                        .setKey(ByteString.copyFromUtf8("key"))
+                        .setValue(ByteString.copyFromUtf8("value")))
+                .build();
+        NamedCacheRequest request = NamedCacheRequest.newBuilder().setMessage(Any.pack(putAll)).build();
+
+        assertThrows(SecurityException.class, () -> new PutAllWriteGuardProtocol().putAll(proxy, request));
+        assertThat(cache.isEmpty(), is(true));
+        }
+
+    private static final class PutAllWriteGuardProtocol extends NamedCacheProxyProtocol
+        {
+        private void putAll(NamedCacheProxy proxy, NamedCacheRequest request)
+            {
+            onPutAll(proxy, request, null);
+            }
+        }
+
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
     public void shouldFailIfCacheNotEnsured(String ignored, Serializer serializer, String sScope) throws Exception
@@ -2759,6 +2790,7 @@ public class NamedCacheProxyProtocolIT
         int cacheId = ensureCache(channel, observer, sCacheName);
 
         PutAllRequest request = PutAllRequest.newBuilder()
+                .setTtl(CacheMap.EXPIRY_DEFAULT)
                 .addEntries(BinaryKeyAndValue.newBuilder().setKey(key1).setValue(value1).build())
                 .addEntries(BinaryKeyAndValue.newBuilder().setKey(key2).setValue(value2).build())
                 .build();
@@ -2781,6 +2813,8 @@ public class NamedCacheProxyProtocolIT
         ByteString value1  = toByteString("value-1", serializer);
         ByteString key2    = toByteString("key-2", serializer);
         ByteString value2  = toByteString("value-2", serializer);
+        ByteString key3    = toByteString("key-3", serializer);
+        ByteString value3  = toByteString(null, serializer);
         long       cMillis = 50000L;
 
         TestProxyResponseStreamObserver   observer = new TestProxyResponseStreamObserver();
@@ -2789,18 +2823,68 @@ public class NamedCacheProxyProtocolIT
         init(channel, observer, serializer, sScope);
         int cacheId = ensureCache(channel, observer, sCacheName);
 
+        assertThat(cache.put("key-1", "old-value"), is(nullValue()));
+
         PutAllRequest request = PutAllRequest.newBuilder()
                 .setTtl(cMillis)
                 .addEntries(BinaryKeyAndValue.newBuilder().setKey(key1).setValue(value1).build())
                 .addEntries(BinaryKeyAndValue.newBuilder().setKey(key2).setValue(value2).build())
+                .addEntries(BinaryKeyAndValue.newBuilder().setKey(key3).setValue(value3).build())
                 .build();
 
         long nExpire = System.currentTimeMillis() + cMillis -1;
         sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutAll, request);
 
-        assertThat(cache.size(), is(2));
+        assertThat(cache.get("key-1"), is("value-1"));
+        assertThat(cache.get("key-2"), is("value-2"));
+        assertThat(cache.containsKey("key-3"), is(true));
+        assertThat(cache.get("key-3"), is(nullValue()));
+        assertThat(cache.size(), is(3));
         assertThat((long) cache.invoke("key-1", GetEntryExpiry.INSTANCE), is(greaterThan(nExpire)));
         assertThat((long) cache.invoke("key-2", GetEntryExpiry.INSTANCE), is(greaterThan(nExpire)));
+        assertThat((long) cache.invoke("key-3", GetEntryExpiry.INSTANCE), is(greaterThan(nExpire)));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPutAllWithNeverExpiry(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        String                     sCacheName = ensureUniqueName("test-cache");
+        NamedCache<String, String> cache      = ensureEmptyCache(sScope, sCacheName);
+        cache.clear();
+
+        ByteString key1   = toByteString("key-1", serializer);
+        ByteString value1 = toByteString("value-1", serializer);
+        ByteString key2   = toByteString("key-2", serializer);
+        ByteString value2 = toByteString("value-2", serializer);
+        ByteString key3   = toByteString("key-3", serializer);
+        ByteString value3 = toByteString(null, serializer);
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest>    channel  = openChannel(observer);
+
+        init(channel, observer, serializer, sScope);
+        int cacheId = ensureCache(channel, observer, sCacheName);
+
+        assertThat(cache.put("key-1", "old-value"), is(nullValue()));
+
+        PutAllRequest request = PutAllRequest.newBuilder()
+                .setTtl(CacheMap.EXPIRY_NEVER)
+                .addEntries(BinaryKeyAndValue.newBuilder().setKey(key1).setValue(value1).build())
+                .addEntries(BinaryKeyAndValue.newBuilder().setKey(key2).setValue(value2).build())
+                .addEntries(BinaryKeyAndValue.newBuilder().setKey(key3).setValue(value3).build())
+                .build();
+
+        sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutAll, request);
+
+        assertThat(cache.size(), is(3));
+        assertThat(cache.get("key-1"), is("value-1"));
+        assertThat(cache.get("key-2"), is("value-2"));
+        assertThat(cache.containsKey("key-3"), is(true));
+        assertThat(cache.get("key-3"), is(nullValue()));
+        assertThat((long) cache.invoke("key-1", GetEntryExpiry.INSTANCE), is(0L));
+        assertThat((long) cache.invoke("key-2", GetEntryExpiry.INSTANCE), is(0L));
+        assertThat((long) cache.invoke("key-3", GetEntryExpiry.INSTANCE), is(0L));
         }
 
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
