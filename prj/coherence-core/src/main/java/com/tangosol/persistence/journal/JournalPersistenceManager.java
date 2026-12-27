@@ -298,6 +298,18 @@ public class JournalPersistenceManager
         }
 
     /**
+     * Synchronize the dirty files of a journal.
+     *
+     * @param journal  the journal to synchronize
+     *
+     * @throws IOException if synchronization fails
+     */
+    protected void syncJournal(PartitionJournal journal) throws IOException
+        {
+        journal.sync();
+        }
+
+    /**
      * Enable bounded background close for backup journal rotation. The handler
      * must enqueue persistence failure handling without waiting for the service.
      *
@@ -2950,7 +2962,7 @@ public class JournalPersistenceManager
                     {
                     if (m_journal != null)
                         {
-                        m_journal.sync();
+                        syncJournal(m_journal);
                         }
                     }
                 finally

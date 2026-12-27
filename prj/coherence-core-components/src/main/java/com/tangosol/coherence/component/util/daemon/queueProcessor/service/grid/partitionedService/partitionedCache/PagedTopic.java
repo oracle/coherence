@@ -2005,6 +2005,11 @@ public class PagedTopic
     @Override
     public void onNotifyServiceLeft(Member member)
         {
+        if (deferBackupAction((PartitionSet) null, () -> onNotifyServiceLeft(member)))
+            {
+            return;
+            }
+
         super.onNotifyServiceLeft(member);
         cleanupSubscribers();
         m_nCurrentMinAPIVersion = getMinimumTopicApiVersion();
