@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -136,6 +136,11 @@ public class CacheHandler
      */
     private transient com.tangosol.util.Converter __m_ConverterToInternal;
     
+    /**
+     * Whether this handler was invalidated by an explicit cache destroy.
+     */
+    private volatile boolean __m_Destroyed;
+
     /**
      * Property DeactivationListeners
      *
@@ -1168,6 +1173,17 @@ public class CacheHandler
     
     public void invalidate()
         {
+        invalidate(false);
+        }
+
+    /**
+     * Invalidate this handler, preserving whether the invalidation was caused
+     * by an explicit cache destroy.
+     *
+     * @param fDestroyed  true if the cache is being destroyed
+     */
+    public void invalidate(boolean fDestroyed)
+        {
         // import Component.Util.CacheEvent as CacheEvent;
         // import com.tangosol.net.BackingMapManager;
         // import com.tangosol.net.cache.CacheEvent as com.tangosol.net.cache.CacheEvent;
@@ -1221,6 +1237,10 @@ public class CacheHandler
         getLeaseMap().clear();
         setResourceMap(new SafeHashMap());
         
+            if (fDestroyed)
+                {
+                __m_Destroyed = true;
+                }
             setValid(false);
             }
         
@@ -1265,6 +1285,13 @@ public class CacheHandler
     public boolean isActive()
         {
         return getClassLoader() != null;
+        }
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean isDestroyed()
+        {
+        return __m_Destroyed;
         }
     
     // From interface: com.tangosol.net.NamedCache
