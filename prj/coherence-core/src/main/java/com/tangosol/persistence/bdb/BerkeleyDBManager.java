@@ -294,8 +294,24 @@ public class BerkeleyDBManager
                     OutputStream out = null;
                     try
                         {
-                        in  = new LogVerificationInputStream(env,
-                                new FileInputStream(fileFrom), sFile);
+                        FileInputStream fileIn = new FileInputStream(fileFrom);
+                        try
+                            {
+                            in = new LogVerificationInputStream(env, fileIn, sFile);
+                            }
+                        catch (RuntimeException e)
+                            {
+                            // The constructor adopts fileIn only when it returns.
+                            try
+                                {
+                                fileIn.close();
+                                }
+                            catch (IOException eClose)
+                                {
+                                // ignore
+                                }
+                            throw e;
+                            }
                         out = new FileOutputStream(fileTo);
 
                         while (true)

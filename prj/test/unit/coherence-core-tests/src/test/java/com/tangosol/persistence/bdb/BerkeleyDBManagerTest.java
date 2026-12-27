@@ -9,13 +9,19 @@ package com.tangosol.persistence.bdb;
 import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 
+import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.persistence.AbstractPersistenceManagerTest;
 import com.tangosol.persistence.AbstractPersistenceManager;
 
+import com.sleepycat.je.Environment;
+
 import java.io.File;
 import java.io.IOException;
+
+import java.nio.file.DirectoryStream;
+import java.nio.file.Path;
 
 import java.nio.file.Files;
 import java.nio.file.attribute.PosixFilePermission;
@@ -124,5 +130,120 @@ public class BerkeleyDBManagerTest
             {
             Files.setPosixFilePermissions(m_fileStore.toPath(), original);
             }
+        }
+
+    @Test
+    public void testCopyLogFilesClosesStreamWhenVerificationCannotStart()
+            throws Exception
+        {
+        Environment env   = openEnvironment();
+        File        stray = new File(env.getHome(), "not-a-log");
+        assertTrue(stray.createNewFile());
+
+        File dest = Files.createTempDirectory("copyLogFiles").toFile();
+        try
+            {
+            try
+                {
+                BerkeleyDBManager.copyLogFiles(env, new String[] {"not-a-log"}, dest);
+                fail("expected a name that is not a log number to be rejected");
+                }
+            catch (StringIndexOutOfBoundsException e)
+                {
+                assertStreamClosed(stray);
+                }
+            }
+        finally
+            {
+            stray.delete();
+            FileHelper.deleteDir(dest);
+            }
+        }
+
+    @Test
+    public void testCopyLogFilesCopiesRealLog()
+            throws Exception
+        {
+        Environment env  = openEnvironment();
+        String      sLog = null;
+        File[]      aFile = env.getHome().listFiles();
+        assertNotNull(aFile);
+        for (File file : aFile)
+            {
+            if (file.getName().endsWith(".jdb"))
+                {
+                sLog = file.getName();
+                break;
+                }
+            }
+        assertNotNull(sLog);
+
+        File dest = Files.createTempDirectory("copyLogFiles-ok").toFile();
+        try
+            {
+            BerkeleyDBManager.copyLogFiles(env, new String[] {sLog}, dest);
+            File fileCopied = new File(dest, sLog);
+            assertTrue(fileCopied.isFile());
+            assertTrue(fileCopied.length() > 0L);
+            }
+        finally
+            {
+            FileHelper.deleteDir(dest);
+            }
+        }
+
+    private Environment openEnvironment()
+        {
+        BerkeleyDBManager manager = (BerkeleyDBManager) m_manager;
+        synchronized (manager)
+            {
+            manager.open(TEST_STORE_ID, null);
+            BerkeleyDBManager.BerkeleyDBStore store =
+                    manager.getPersistentStoreMap().get(TEST_STORE_ID);
+            assertNotNull(store);
+            assertNotNull(store.m_env);
+            return store.m_env;
+            }
+        }
+
+    private static void assertStreamClosed(File file)
+            throws IOException
+        {
+        Path proc = Path.of("/proc/self/fd");
+        if (Files.isDirectory(proc))
+            {
+            assertFalse(referencedByProc(proc, file));
+            }
+        else
+            {
+            // Windows keeps an open FileInputStream from being deleted.
+            assertTrue(file.delete());
+            }
+        }
+
+    private static boolean referencedByProc(Path proc, File file)
+            throws IOException
+        {
+        String sPath = file.getAbsolutePath();
+        try (DirectoryStream<Path> fds = Files.newDirectoryStream(proc))
+            {
+            for (Path fd : fds)
+                {
+                String sTarget;
+                try
+                    {
+                    sTarget = Files.readSymbolicLink(fd).toString();
+                    }
+                catch (IOException e)
+                    {
+                    continue;
+                    }
+                if (sTarget.equals(sPath) || sTarget.startsWith(sPath + " (deleted)"))
+                    {
+                    return true;
+                    }
+                }
+            }
+        return false;
         }
     }

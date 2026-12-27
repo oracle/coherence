@@ -935,6 +935,19 @@ public class DatabaseFactory
                     {
                     lockDir = fstreamLocked.getChannel().tryLock();
                     }
+                catch (RuntimeException e)
+                    {
+                    // OverlappingFileLockException is not an IOException.
+                    try
+                        {
+                        fstreamLocked.close();
+                        }
+                    catch (IOException eClose)
+                        {
+                        // ignore
+                        }
+                    throw e;
+                    }
                 catch (IOException e)
                     {
                     fstreamLocked.close();
