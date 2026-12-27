@@ -10,6 +10,20 @@ import com.oracle.coherence.io.json.genson.Genson;
 import com.oracle.coherence.io.json.genson.GensonBuilder;
 import com.oracle.coherence.io.json.genson.JsonBindingException;
 import com.oracle.coherence.io.json.internal.JsonClassMetadataPolicy;
+import com.oracle.coherence.io.json.genson.Context;
+import com.oracle.coherence.io.json.genson.Converter;
+import com.oracle.coherence.io.json.genson.stream.ObjectReader;
+import com.oracle.coherence.io.json.genson.stream.ObjectWriter;
+
+import com.tangosol.io.ByteArrayWriteBuffer;
+import com.tangosol.util.ImmutableArrayList;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
@@ -37,6 +51,43 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class JsonClassMetadataPolicyTest
     {
+    @Test
+    void shouldSerializeOrdinaryCollectionsAsJsonArrays()
+            throws IOException
+        {
+        JsonSerializer serializer = new JsonSerializer();
+        Object listView = new ImmutableArrayList(new Object[] {1, 2}).getList();
+
+        assertThat(serialize(serializer, listView), is("[1,2]"));
+        assertThat(serialize(serializer, Arrays.asList(listView, Arrays.asList("x", true))),
+                is("[[1,2],[\"x\",true]]"));
+
+        assertThrows(JsonBindingException.class, () ->
+                serialize(serializer, List.of(new UnaliasedValue())));
+        }
+
+    @Test
+    void shouldPreserveMetadataForCustomObjectShapedCollectionConverters()
+            throws IOException
+        {
+        JsonSerializer serializer = new JsonSerializer(JsonClassMetadataPolicyTest.class.getClassLoader(),
+                builder -> builder.withConverter(OBJECT_SHAPED_COLLECTION_CONVERTER, ArrayList.class)
+                                  .addAlias("objectCollection", ArrayList.class), false);
+        ArrayList<Object> collection = new ArrayList<>();
+        collection.add("value");
+
+        assertThat(serialize(serializer, collection),
+                is("{\"@class\":\"objectCollection\",\"size\":1}"));
+        }
+
+    private static String serialize(JsonSerializer serializer, Object value)
+            throws IOException
+        {
+        ByteArrayWriteBuffer buffer = new ByteArrayWriteBuffer(512);
+        serializer.serialize(buffer.getBufferOutput(), value);
+        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        }
+
     @Test
     void shouldAllowConfiguredAliasInDevMode()
             throws Exception
@@ -238,6 +289,28 @@ class JsonClassMetadataPolicyTest
         }
 
     // ----- inner class: Sentinel ------------------------------------------
+
+    private static final Converter<ArrayList> OBJECT_SHAPED_COLLECTION_CONVERTER =
+            new Converter<ArrayList>()
+                {
+                @Override
+                public void serialize(ArrayList value, ObjectWriter writer, Context context)
+                        throws IOException
+                    {
+                    writer.beginObject().writeName("size").writeValue(value.size()).endObject();
+                    }
+
+                @Override
+                public ArrayList deserialize(ObjectReader reader, Context context)
+                        throws IOException
+                    {
+                    throw new UnsupportedOperationException("Serialization-only test converter");
+                    }
+                };
+
+    static class UnaliasedValue
+        {
+        }
 
     static class Sentinel
         {
