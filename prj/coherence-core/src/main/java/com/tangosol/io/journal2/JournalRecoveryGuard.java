@@ -407,6 +407,7 @@ public final class JournalRecoveryGuard
 
     private static Set<Long> readExtents(Path store) throws IOException
         {
+        validateStoreMetadata(store);
         Properties properties = new Properties();
         try (var in = Files.newInputStream(store.resolve("meta.properties")))
             {
@@ -443,12 +444,13 @@ public final class JournalRecoveryGuard
 
     /**
      * Detect only extent tables that JournalPersistentStore cannot open: a
-     * negative count or a truncated count/identifier list. Missing files, I/O
-     * failures and unsupported metadata remain unknown. Malformed records and
-     * unsealed stores are rejected separately by the worker-side preflight.
+     * negative count or a truncated count/identifier list. Missing store
+     * metadata is rejected by the worker-side preflight. Missing extent tables,
+     * general I/O failures and unsupported metadata remain unknown.
      */
     private static boolean hasUnreadableExtentTable(Path store) throws IOException
         {
+        validateStoreMetadata(store);
         Path table = store.resolve("extents.coh");
         long size = Files.size(table);
         if (size < Integer.BYTES)
@@ -458,6 +460,17 @@ public final class JournalRecoveryGuard
             int count = in.readInt();
             return count < 0 || count > (size - Integer.BYTES) / Long.BYTES;
             }
+        }
+
+    /**
+     * Reject an incomplete store before either evidence collection or mutable
+     * recovery. A temporary metadata file is not a published store. Require
+     * positive evidence of absence: inability to check a file is not absence.
+     */
+    private static void validateStoreMetadata(Path store) throws IOException
+        {
+        if (Files.notExists(store.resolve("meta.properties")))
+            throw new InvalidRecoverySourceException("missing journal store file: meta.properties");
         }
 
     private static Map<Binary, Binary> readDigests(Path store, long id, Runnable heartbeat) throws IOException
