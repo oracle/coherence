@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -27,6 +27,17 @@ public class VectorsTest
         assertThat(bits.cardinality(), is(4));
         assertThat(bits.toByteArray().length, is(1));
         assertThat(bits.toByteArray()[0], is((byte) 0xB4));
+        }
+
+    @Test
+    public void testByteVectorSquaredDistance()
+        {
+        byte[] v = {1, 0};
+
+        assertThat(Vectors.l2squared(v, v), is(0.0));
+        assertThat(Vectors.l2squared(v, new byte[] {0, 1}), is(2.0));
+        assertThat(Vectors.l2squared(new byte[] {Byte.MIN_VALUE, Byte.MAX_VALUE},
+                new byte[] {Byte.MAX_VALUE, Byte.MIN_VALUE}), is(130050.0));
         }
 
     @Test
