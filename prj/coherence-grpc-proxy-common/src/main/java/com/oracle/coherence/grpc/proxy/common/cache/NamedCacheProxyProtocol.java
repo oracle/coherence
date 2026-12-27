@@ -52,6 +52,7 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.peer.
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.peer.acceptor.grpcAcceptor.GrpcConnection;
 import com.tangosol.internal.net.NamedCacheDeactivationListener;
 
+import com.tangosol.internal.util.DistributedAsyncNamedCache;
 import com.tangosol.internal.util.collection.ConvertingNamedCache;
 import com.tangosol.internal.util.processor.BinaryProcessors;
 import com.tangosol.internal.util.processor.CacheProcessors;
@@ -60,7 +61,9 @@ import com.tangosol.internal.util.security.RemoteInstallGate;
 import com.tangosol.io.Serializer;
 import com.tangosol.io.SerializationRole;
 
+import com.tangosol.net.CacheService;
 import com.tangosol.net.Member;
+import com.tangosol.net.PartitionedService;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.cache.TypeAssertion;
 
@@ -68,6 +71,7 @@ import com.tangosol.net.cache.CacheMap;
 
 import com.tangosol.net.messaging.ConnectionManager;
 import com.tangosol.util.Base;
+import com.tangosol.util.Converter;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
@@ -743,6 +747,7 @@ public class NamedCacheProxyProtocol
         List<BinaryKeyAndValue> entries    = putRequest.getEntriesList();
         if (!entries.isEmpty())
             {
+            proxy.assertWriteable();
             Map<Binary, Binary> map = new HashMap<>();
             for (BinaryKeyAndValue keyAndValue : entries)
                 {
@@ -753,9 +758,48 @@ public class NamedCacheProxyProtocol
                 {
                 proxy.putAll(map);
                 }
+            else if (((ChannelStub) proxy.getChannel()).isSerializerCompatible())
+                {
+                // The request keys and values are already serialized in the cache's format.
+                // Convert keys to the same internal form used by the pass-through cache view,
+                // but leave values as their existing serialized Binary form.
+                NamedCache cache = proxy.getNamedCache();
+                if (cache.getCacheService() instanceof PartitionedService)
+                    {
+                    CacheService service = cache.getCacheService();
+                    if (!service.isVersionCompatible(DistributedAsyncNamedCache.IS_BINARY_PROCESSOR_COMPATIBLE))
+                        {
+                        int nVersion = service.getMinimumServiceVersion();
+                        throw new UnsupportedOperationException("the whole cluster is not running a compatible version to execute "
+                                + "this method (version=\"" + com.tangosol.internal.util.VersionHelper.toVersionString(nVersion, true)
+                                + "\" encoded=" + nVersion + ")");
+                        }
+                    Converter<Binary, Binary> converter =
+                            ((PartitionedService) cache.getCacheService()).instantiateKeyToBinaryConverter(null, true);
+                    Map<Binary, Binary> mapInternal = new HashMap<>(map.size());
+                    for (Map.Entry<Binary, Binary> entry : map.entrySet())
+                        {
+                        mapInternal.put(converter.convert(entry.getKey()), entry.getValue());
+                        }
+                    proxy.async().invokeAll(mapInternal.keySet(), BinaryProcessors.putAll(mapInternal, ttl)).join();
+                    }
+                else
+                    {
+                    proxy.async().putAll(map, ttl).join();
+                    }
+                }
             else
                 {
-                proxy.async().putAll(map, ttl).join();
+                // The serializers differ, so convert each request Binary to the cache's
+                // logical key/value types before invoking the normal typed cache operation.
+                ConvertingNamedCache cache = (ConvertingNamedCache) proxy.getNamedCache();
+                Map<Object, Object> mapConverted = new HashMap<>(map.size());
+                for (Map.Entry<Binary, Binary> entry : map.entrySet())
+                    {
+                    mapConverted.put(cache.getConverterKeyDown().convert(entry.getKey()),
+                            cache.getConverterValueDown().convert(entry.getValue()));
+                    }
+                cache.getNamedCache().async().putAll(mapConverted, ttl).join();
                 }
             }
         observer.onCompleted();
