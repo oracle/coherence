@@ -9,6 +9,7 @@ package com.tangosol.persistence.bdb;
 import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 
+import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.persistence.AbstractPersistenceManagerTest;
@@ -28,6 +29,7 @@ import org.junit.Test;
 
 import static org.junit.Assume.assumeTrue;
 
+import static com.tangosol.io.bdb.DirectoryLockTest.assertStreamClosed;
 import static org.junit.Assert.*;
 
 /**
@@ -123,6 +125,80 @@ public class BerkeleyDBManagerTest
         finally
             {
             Files.setPosixFilePermissions(m_fileStore.toPath(), original);
+            }
+        }
+
+    @Test
+    public void testCopyLogFilesClosesStreamWhenVerificationCannotStart()
+            throws Exception
+        {
+        BerkeleyDBManager.BerkeleyDBStore store = openLogStore();
+        File stray = new File(store.m_env.getHome(), "not-a-log");
+        assertTrue(stray.createNewFile());
+
+        File dest = Files.createTempDirectory("copyLogFiles").toFile();
+        try
+            {
+            try
+                {
+                BerkeleyDBManager.copyLogFiles(store.m_env, new String[] {"not-a-log"}, dest);
+                fail("expected a name that is not a log number to be rejected");
+                }
+            catch (StringIndexOutOfBoundsException e)
+                {
+                assertStreamClosed(stray);
+                }
+            }
+        finally
+            {
+            stray.delete();
+            FileHelper.deleteDir(dest);
+            }
+        }
+
+    @Test
+    public void testCopyLogFilesCopiesRealLog()
+            throws Exception
+        {
+        BerkeleyDBManager.BerkeleyDBStore store = openLogStore();
+        String sLog  = null;
+        File[] aFile = store.m_env.getHome().listFiles();
+        assertNotNull(aFile);
+        for (File file : aFile)
+            {
+            if (file.getName().endsWith(".jdb"))
+                {
+                sLog = file.getName();
+                break;
+                }
+            }
+        assertNotNull(sLog);
+
+        File dest = Files.createTempDirectory("copyLogFiles-ok").toFile();
+        try
+            {
+            BerkeleyDBManager.copyLogFiles(store.m_env, new String[] {sLog}, dest);
+            File fileCopied = new File(dest, sLog);
+            assertTrue(fileCopied.isFile());
+            assertTrue(fileCopied.length() > 0L);
+            }
+        finally
+            {
+            FileHelper.deleteDir(dest);
+            }
+        }
+
+    private BerkeleyDBManager.BerkeleyDBStore openLogStore()
+        {
+        BerkeleyDBManager manager = (BerkeleyDBManager) m_manager;
+        synchronized (manager)
+            {
+            manager.open(TEST_STORE_ID, null);
+            BerkeleyDBManager.BerkeleyDBStore store =
+                    manager.getPersistentStoreMap().get(TEST_STORE_ID);
+            assertNotNull(store);
+            assertNotNull(store.m_env);
+            return store;
             }
         }
     }
