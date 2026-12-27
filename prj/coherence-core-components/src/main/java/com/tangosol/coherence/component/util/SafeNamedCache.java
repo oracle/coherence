@@ -107,6 +107,14 @@ public class SafeNamedCache
      *
      */
     private transient com.tangosol.util.MapListenerSupport __m_ListenerSupport;
+
+    /**
+     * Per-filter transition locks used to serialize listener registration and
+     * removal without holding listener support during a potentially blocking
+     * cache operation.
+     */
+    private transient java.util.Map __m_FilterListenerTransitions;
+    private static final Object FILTER_LISTENER_NULL_FILTER = new Object();
     
     /**
      * Property Lock
@@ -215,6 +223,7 @@ public class SafeNamedCache
         try
             {
             setListenerSupport(new com.tangosol.util.MapListenerSupport());
+            __m_FilterListenerTransitions = new java.util.HashMap();
             setLock(new java.util.concurrent.locks.ReentrantLock());
             setTloListenerVersions(new java.lang.ThreadLocal());
             }
@@ -1360,37 +1369,45 @@ public class SafeNamedCache
                 }
             else if (listener != null)
                 {
-                MapListenerSupport support = getListenerSupport();
-
-                boolean fRegister = false;
-                synchronized (support)
+                FilterListenerTransition transition = beginFilterListenerTransition(filter);
+                try
                     {
-                    listener = VersionAwareListeners.createListener(listener);
+                    MapListenerSupport support = getListenerSupport();
 
-                    fRegister = support.addListenerWithCheck(listener, filter, fLite);
-                    }
-
-                if (fRegister)
-                    {
-                    try
+                    boolean fRegister = false;
+                    synchronized (support)
                         {
-                        if (listener.isVersionAware())
+                        listener = VersionAwareListeners.createListener(listener);
+
+                        fRegister = support.addListenerWithCheck(listener, filter, fLite);
+                        }
+
+                    if (fRegister)
+                        {
+                        try
                             {
-                            getTloListenerVersions().set(
-                                    ((VersionAwareMapListener) listener).getVersions());
-                            }
+                            if (listener.isVersionAware())
+                                {
+                                getTloListenerVersions().set(
+                                        ((VersionAwareMapListener) listener).getVersions());
+                                }
 
-                        addMapListener(this, filter, fLite);
+                            addMapListener(this, filter, fLite);
+                            }
+                        catch (RuntimeException e)
+                            {
+                            getListenerSupport().removeListener(listener, filter);
+                            throw e;
+                            }
+                        finally
+                            {
+                            getTloListenerVersions().remove();
+                            }
                         }
-                    catch (RuntimeException e)
-                        {
-                        getListenerSupport().removeListener(listener, filter);
-                        throw e;
-                        }
-                    finally
-                        {
-                        getTloListenerVersions().remove();
-                        }
+                    }
+                finally
+                    {
+                    endFilterListenerTransition(filter, transition);
                     }
                 }
             }
@@ -1775,6 +1792,99 @@ public class SafeNamedCache
     public com.tangosol.util.MapListenerSupport getListenerSupport()
         {
         return __m_ListenerSupport;
+        }
+
+    /**
+     * Begin a filter listener transition, waiting for an earlier transition
+     * for the same filter to finish.
+     *
+     * @param filter  the filter being changed
+     *
+     * @return the transition state to pass to {@link #endFilterListenerTransition}
+     */
+    private FilterListenerTransition beginFilterListenerTransition(Filter filter)
+        {
+        java.util.Map mapTransitions = __m_FilterListenerTransitions;
+        Object        oFilter       = filter == null ? FILTER_LISTENER_NULL_FILTER : filter;
+
+        FilterListenerTransition transition;
+        synchronized (mapTransitions)
+            {
+            transition = (FilterListenerTransition) mapTransitions.get(oFilter);
+            if (transition == null)
+                {
+                transition = new FilterListenerTransition();
+                mapTransitions.put(oFilter, transition);
+                }
+            transition.m_cReferences++;
+            }
+
+        try
+            {
+            ServiceDependencies deps = getSafeCacheService().getDependencies();
+            long cRequestTimeout = deps == null ? 0L : deps.getRequestTimeoutMillis();
+            long cTimeout = Timeout.isSet() ? Timeout.remainingTimeoutMillis() : cRequestTimeout;
+
+            if (!transition.m_lock.tryLock(cTimeout <= 0 ? Long.MAX_VALUE : cTimeout, TimeUnit.MILLISECONDS))
+                {
+                throw new RequestTimeoutException("Failed to acquire filter listener lock in " + cTimeout + "ms");
+                }
+            }
+        catch (InterruptedException e)
+            {
+            Thread.currentThread().interrupt();
+            releaseFilterListenerTransition(oFilter, transition);
+            throw Base.ensureRuntimeException(e, "Interrupted while attempting to acquire filter listener lock");
+            }
+        catch (RuntimeException | Error e)
+            {
+            releaseFilterListenerTransition(oFilter, transition);
+            throw e;
+            }
+
+        return transition;
+        }
+
+    /**
+     * Finish a filter listener transition and release its state when unused.
+     *
+     * @param filter      the filter being changed
+     * @param transition  the transition state returned from
+     *                    {@link #beginFilterListenerTransition}
+     */
+    private void endFilterListenerTransition(Filter filter, FilterListenerTransition transition)
+        {
+        transition.m_lock.unlock();
+
+        Object oFilter = filter == null ? FILTER_LISTENER_NULL_FILTER : filter;
+        releaseFilterListenerTransition(oFilter, transition);
+        }
+
+    /**
+     * Release a reference to a filter transition state.
+     *
+     * @param oFilter     the filter key
+     * @param transition  the transition state
+     */
+    private void releaseFilterListenerTransition(Object oFilter, FilterListenerTransition transition)
+        {
+        java.util.Map mapTransitions = __m_FilterListenerTransitions;
+        synchronized (mapTransitions)
+            {
+            if (--transition.m_cReferences == 0 && mapTransitions.get(oFilter) == transition)
+                {
+                mapTransitions.remove(oFilter);
+                }
+            }
+        }
+
+    /**
+     * State for one filter listener transition.
+     */
+    private static class FilterListenerTransition
+        {
+        private final java.util.concurrent.locks.ReentrantLock m_lock = new java.util.concurrent.locks.ReentrantLock();
+        private int m_cReferences;
         }
     
     // Accessor for the property "Lock"
@@ -2269,13 +2379,24 @@ public class SafeNamedCache
                 }
             else if (listener != null)
                 {
-                MapListenerSupport support = getListenerSupport();
-
-                boolean fUnregister = support.removeListenerWithCheck(listener, filter);
-
-                if (fUnregister)
+                FilterListenerTransition transition = beginFilterListenerTransition(filter);
+                try
                     {
-                    removeMapListener(this, filter);
+                    MapListenerSupport support = getListenerSupport();
+
+                    boolean fUnregister = support.removeListenerWithCheck(listener, filter);
+
+                    if (fUnregister)
+                        {
+                        removeMapListener(this, filter);
+                        }
+                    }
+                finally
+                    {
+                    if (transition != null)
+                        {
+                        endFilterListenerTransition(filter, transition);
+                        }
                     }
                 }
             }
