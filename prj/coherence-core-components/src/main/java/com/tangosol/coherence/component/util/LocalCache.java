@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -309,7 +309,7 @@ public class LocalCache
         
         getCacheHandlerMap().remove(handler.getCacheName());
         
-        handler.invalidate();
+        handler.invalidate(true);
         }
     
     // From interface: com.tangosol.net.CacheService
@@ -586,7 +586,10 @@ public class LocalCache
     // From interface: com.tangosol.net.CacheService
     public void releaseCache(com.tangosol.net.NamedCache map)
         {
-        destroyCache(map);
+        LocalCache.CacheHandler handler = (LocalCache.CacheHandler) map;
+
+        getCacheHandlerMap().remove(handler.getCacheName());
+        handler.invalidate(false);
         }
     
     // From interface: com.tangosol.net.CacheService
@@ -995,6 +998,11 @@ public class LocalCache
         private String __m_CacheName;
         
         /**
+         * Whether this handler was invalidated by an explicit cache destroy.
+         */
+        private volatile boolean __m_Destroyed;
+
+        /**
          * Property DeactivationListeners
          *
          * Registered NamedCacheDeactivationListeners.
@@ -1385,6 +1393,17 @@ public class LocalCache
         
         public void invalidate()
             {
+            invalidate(false);
+            }
+
+        /**
+         * Invalidate this handler, preserving whether the invalidation was
+         * caused by an explicit cache destroy.
+         *
+         * @param fDestroyed  true if the cache is being destroyed
+         */
+        public void invalidate(boolean fDestroyed)
+            {
             // import Component.Util.CacheEvent as CacheEvent;
             // import com.tangosol.net.BackingMapManager;
             // import com.tangosol.net.cache.CacheEvent as com.tangosol.net.cache.CacheEvent;
@@ -1427,6 +1446,11 @@ public class LocalCache
                 manager.releaseBackingMap(getCacheName(), getActualMap());
                 }
             
+            if (fDestroyed)
+                {
+                __m_Destroyed = true;
+                }
+
             Listeners listeners = getDeactivationListeners();
             if (!listeners.isEmpty())
                 {
@@ -1472,7 +1496,7 @@ public class LocalCache
         // From interface: com.tangosol.net.NamedCache
         public boolean isDestroyed()
             {
-            return !isActive();
+            return __m_Destroyed;
             }
         
         // From interface: com.tangosol.net.NamedCache
