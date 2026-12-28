@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1319,13 +1319,14 @@ public class Coherence
                                     session.close();
                                     if (isNotGarSession(cfg)) // we do not close the default GAR session
                                         {
-                                        cfg.sessionProvider().ifPresent(p -> p.releaseSession(session));
+                                        cfg.sessionProvider().orElseGet(SessionProvider::get).releaseSession(session);
                                         if (session instanceof ConfigurableCacheFactorySession)
                                             {
                                             ConfigurableCacheFactory ccf = ((ConfigurableCacheFactorySession) session)
                                                     .getConfigurableCacheFactory();
-                                            if (ccf.isActive())
+                                            if (!ccf.isDisposed())
                                                 {
+                                                // client factories can own services without being activated
                                                 ccf.dispose();
                                                 }
                                             }
