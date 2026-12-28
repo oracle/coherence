@@ -297,12 +297,174 @@ public class PartitionedServiceBackupOperationTest
         }
 
     @Test
+    public void shouldWaitForDeferredTransferBeforeRejectingSingleBackup() throws Exception
+        {
+        Service service = new Service();
+        service.controls.remove(1);
+        service.single(0, 1).onReceived();
+        assertTrue(service.deferBackupAction((PartitionSet) null,
+                () -> service.controls.put(1, new Control(service, 1))));
+        BackupSingleRequest request = service.single(1, 1);
+        when(request.getService()).thenReturn(service);
+        when(request.isConfirmed()).thenReturn(true);
+        doCallRealMethod().when(request).onReceived();
+        request.onReceived();
+        verify(request, never()).forwardOrReply(any());
+        service.drain();
+        assertEquals(1, service.version(1));
+        verify(request).forwardOrReply(request);
+        }
+
+    @Test
+    public void shouldWaitForDeferredTransferBeforeRejectingMultiBackup() throws Exception
+        {
+        Service service = new Service();
+        service.controls.remove(1);
+        service.controls.remove(2);
+        service.single(0, 1).onReceived();
+        assertTrue(service.deferBackupAction((PartitionSet) null, () ->
+            {
+            service.controls.put(1, new Control(service, 1));
+            service.controls.put(2, new Control(service, 2));
+            }));
+        BackupMultiRequest request = service.multi(1, 1, 2, 1);
+        request.setConfirmed(true);
+        doCallRealMethod().when(request).onReceived();
+        request.onReceived();
+        verify(request, never()).forwardOrReply(any());
+        service.drain();
+        assertEquals(1, service.version(1));
+        assertEquals(1, service.version(2));
+        verify(request).forwardOrReply(request);
+        }
+
+    @Test
+    public void shouldCompleteBackupWhileGracefullyRetiring() throws Exception
+        {
+        Service service = new Service();
+        service.stopping = true;
+        service.single(0, 1).onReceived();
+        service.single(0, 2).onReceived();
+        service.drain();
+        assertEquals(2, service.version(0));
+        assertEquals(List.of("0:1", "0:2"), service.published);
+        }
+
+    @Test
+    public void shouldDrainLifecycleActionsWhileGracefullyRetiring() throws Exception
+        {
+        Service service = new Service();
+        service.single(0, 1).onReceived();
+        List<Long> observed = new ArrayList<>();
+        assertTrue(service.deferBackupAction((PartitionSet) null, () -> observed.add(service.version(0))));
+        service.stopping = true;
+        service.drain();
+        assertEquals(List.of(1L), observed);
+        }
+
+    @Test
+    public void shouldReleaseExpectedAndGapRequestsExactlyOnce()
+        {
+        Service service = new Service();
+        Control old = service.control(0);
+        BackupSingleRequest expected = service.single(0, 1);
+        BackupSingleRequest gap = service.single(0, 3);
+        for (BackupSingleRequest request : List.of(expected, gap))
+            {
+            when(request.getService()).thenReturn(service);
+            when(request.isConfirmed()).thenReturn(true);
+            doCallRealMethod().when(request).onReceived();
+            }
+        old.setDeferredBackup(expected);
+        old.getDeferredBackups().add(null);
+        old.getDeferredBackups().add(gap);
+        service.releasePartitionControl(0);
+        service.releasePartitionControl(0);
+        assertNull(old.getDeferredBackup());
+        assertTrue(old.getDeferredBackups().isEmpty());
+        verify(expected, never()).forwardOrReply(any());
+        verify(gap, never()).forwardOrReply(any());
+        assertEquals(1, service.completions.size());
+        service.complete();
+        verify(expected).forwardOrReply(expected);
+        verify(gap).forwardOrReply(gap);
+        assertTrue(service.workers.isEmpty());
+        assertTrue(service.writes.isEmpty());
+        }
+
+    @Test
+    public void shouldRetainOtherPartitionGapWhenOneBackupIsReleased() throws Exception
+        {
+        Service service = new Service();
+        BackupMultiRequest request = service.multi(0, 2, 1, 2);
+        request.setConfirmed(true);
+        doCallRealMethod().when(request).onReceived();
+        request.onReceived();
+        Control old = service.control(0);
+        assertTrue(old.getDeferredBackups().contains(request));
+
+        service.releasePartitionControl(0);
+        service.complete();
+        assertTrue(old.getDeferredBackups().isEmpty());
+        assertTrue(service.control(1).getDeferredBackups().contains(request));
+        verify(request, never()).forwardOrReply(any());
+        service.single(1, 1).onReceived();
+        service.drain();
+        assertEquals(List.of("1:1", "1:2"), service.writes);
+        assertEquals(2, service.version(1));
+        verify(request).forwardOrReply(request);
+        }
+
+    @Test
+    public void shouldIgnoreRepeatedCompletionWhileRetiring() throws Exception
+        {
+        Service service = new Service();
+        service.single(0, 1).onReceived();
+        service.runWorker();
+        Runnable completion = service.completions.remove();
+        service.stopping = true;
+        completion.run();
+        completion.run();
+        assertEquals(1, service.version(0));
+        assertEquals(List.of("0:1"), service.published);
+        }
+
+    @Test
+    public void shouldRecheckGapRequestAfterBackupRelease() throws Exception
+        {
+        Service service = new Service();
+        BackupMultiRequest request = service.multi(0, 2, 1, 1);
+        request.onReceived();
+        service.drain();
+        assertEquals(0, service.version(0));
+        assertEquals(1, service.version(1));
+        verify(request, never()).forwardOrReply(any());
+
+        // use the real ownership check when the deferred request is released
+        doCallRealMethod().when(request).onReceived();
+        request.setConfirmed(true);
+        var release = mock(PartitionedService.BackupAssignment.class);
+        when(release.getPartition()).thenReturn(0);
+        when(release.getStore()).thenReturn(1);
+        when(release.isRelease()).thenReturn(true);
+        when(release.getFromMember()).thenReturn(service.member);
+        when(release.getNewBackupOwner()).thenReturn(3);
+        service.onBackupAssignment(release);
+
+        assertNull(service.getPartitionControl(0));
+        verify(request, never()).forwardOrReply(any());
+        service.complete();
+        verify(request).forwardOrReply(request);
+        assertEquals(List.of("1:1"), service.writes);
+        }
+
+    @Test
     public void shouldNotPublishAfterServiceStops() throws Exception
         {
         Service service = new Service();
         service.single(0, 1).onReceived();
         service.runWorker();
-        service.stopping = true;
+        service.stopped = true;
         service.complete();
         assertEquals(0, service.version(0));
         assertTrue(service.published.isEmpty());
@@ -377,7 +539,7 @@ public class PartitionedServiceBackupOperationTest
         @Override public Control getPartitionControl(int part) {return controls.get(part);}
         @Override protected void setPartitionControl(int part, PartitionedService.PartitionControl control)
             {if (control == null) controls.remove(part); else controls.put(part, (Control) control);}
-        @Override public int getServiceState() {return stopping ? SERVICE_STOPPING : SERVICE_STARTED;}
+        @Override public int getServiceState() {return stopped ? SERVICE_STOPPED : stopping ? SERVICE_STOPPING : SERVICE_STARTED;}
         @Override public Member getThisMember() {return member;}
         @Override public ServiceMemberSet getServiceMemberSet() {return members;}
         @Override public int[][] getPartitionAssignments() {return new int[][] {{2, 1}, {2, 1}, {2, 1}};}
@@ -416,6 +578,7 @@ public class PartitionedServiceBackupOperationTest
         PersistenceException failure;
         Throwable handled;
         boolean stopping;
+        boolean stopped;
         int released;
         int ownershipVersion;
         }
