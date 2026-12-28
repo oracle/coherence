@@ -9,14 +9,19 @@ package com.tangosol.run.xml;
 
 import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -31,6 +36,7 @@ import java.util.jar.JarOutputStream;
 
 import javax.xml.transform.Source;
 import javax.xml.transform.Result;
+import javax.xml.transform.stream.StreamSource;
 
 import javax.xml.validation.Schema;
 import javax.xml.validation.SchemaFactory;
@@ -173,6 +179,104 @@ public class SaxParserTest
             String sUri = aSources[i].getSystemId();
             assertTrue(sUri.endsWith("coherence-cache-config.xsd"));
             assertFalse(sUri.startsWith("http"));
+            }
+        }
+
+    @Test
+    public void testResolveSchemaSourcesClosesOpenedStreamWhenLaterUriIsMissing()
+            throws Exception
+        {
+        checkSchemaStreamCleanup("coherence-missing-schema.xsd", false);
+        }
+
+    @Test
+    public void testResolveSchemaSourcesPreservesOpenFailure()
+            throws Exception
+        {
+        // a valid file URL whose stream cannot be opened
+        checkSchemaStreamCleanup(new File(m_tempFolder.getRoot(), "missing.xsd").toURI().toString(), true);
+        }
+
+    /**
+     * Track close calls directly, independently of file locking and garbage collection.
+     */
+    @SuppressWarnings("deprecation")
+    private void checkSchemaStreamCleanup(String sMissing, boolean fFailClose)
+            throws Exception
+        {
+        AtomicInteger cOpened = new AtomicInteger();
+        AtomicInteger cClosed = new AtomicInteger();
+        IOException   eClose  = new IOException("first close failed");
+        URL           url     = new URL(null, "file:/tracked-schema.xsd", new URLStreamHandler()
+            {
+            @Override
+            protected URLConnection openConnection(URL url)
+                {
+                return new URLConnection(url)
+                    {
+                    @Override
+                    public void connect()
+                        {
+                        }
+
+                    @Override
+                    public InputStream getInputStream()
+                        {
+                        cOpened.incrementAndGet();
+                        return new ByteArrayInputStream(new byte[] {'<'})
+                            {
+                            @Override
+                            public void close() throws IOException
+                                {
+                                if (cClosed.incrementAndGet() == 1 && fFailClose)
+                                    {
+                                    throw eClose;
+                                    }
+                                }
+                            };
+                        }
+                    };
+                }
+            });
+
+        Thread      thread = Thread.currentThread();
+        ClassLoader loader = thread.getContextClassLoader();
+        String      sLocal = "coherence-tracked-schema.xsd";
+        try
+            {
+            thread.setContextClassLoader(new ClassLoader(loader)
+                {
+                @Override
+                protected URL findResource(String sName)
+                    {
+                    return sLocal.equals(sName) ? url : null;
+                    }
+                });
+
+            SaxParser   parser = new SaxParser();
+            IOException e      = expectIOException(() -> parser.resolveSchemaSources(
+                    Arrays.asList(sLocal, sLocal, sMissing)));
+            assertThat(e.getMessage(), containsString(sMissing));
+            assertEquals(2, cOpened.get());
+            assertEquals(2, cClosed.get());
+            if (fFailClose)
+                {
+                assertTrue(e.getCause() instanceof IOException);
+                assertArrayEquals(new Throwable[] {eClose}, e.getSuppressed());
+                }
+
+            Source[] aSources = parser.resolveSchemaSources(Arrays.asList(sLocal));
+            try (InputStream in = ((StreamSource) aSources[0]).getInputStream())
+                {
+                assertEquals(3, cOpened.get());
+                assertEquals(2, cClosed.get());
+                assertEquals('<', in.read());
+                }
+            assertEquals(3, cClosed.get());
+            }
+        finally
+            {
+            thread.setContextClassLoader(loader);
             }
         }
 
