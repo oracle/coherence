@@ -373,39 +373,74 @@ public class SaxParser
             throws IOException
         {
         List<Source> listSources = new ArrayList<Source>();
-        for (String sUri : listUri)
+        try
             {
-            URL url = Resources.findFileOrResource(
-                    sUri, getClass().getClassLoader());
-
-            if (url != null && isExternalSchemaSourceUrl(url))
+            for (String sUri : listUri)
                 {
-                url = Resources.findFileOrResource(
-                        sUri.substring(sUri.lastIndexOf('/') + 1),
-                        getClass().getClassLoader());
+                URL url = Resources.findFileOrResource(
+                        sUri, getClass().getClassLoader());
+
+                if (url != null && isExternalSchemaSourceUrl(url))
+                    {
+                    url = Resources.findFileOrResource(
+                            sUri.substring(sUri.lastIndexOf('/') + 1),
+                            getClass().getClassLoader());
+                    }
+
+                if (url == null)
+                    {
+                    throw new IOException("The specified schema "
+                            + sUri + " cannot be found.");
+                    }
+
+                try
+                    {
+                    URLConnection con = url.openConnection();
+                    con.setConnectTimeout(30000);
+
+                    StreamSource source = new StreamSource(con.getInputStream());
+                    source.setSystemId(url.toString());
+                    listSources.add(source);
+                    }
+                catch (Throwable t)
+                    {
+                    throw new IOException("Unexpected exception resolving schema uri: " + sUri, t);
+                    }
                 }
+            return listSources.toArray(new Source[listUri.size()]);
+            }
+        catch (IOException e)
+            {
+            closeSchemaSources(listSources);
+            throw e;
+            }
+        }
 
-            if (url == null)
+    /**
+     * Close schema streams opened before resolution failed.
+     * The caller does not receive these sources.
+     *
+     * @param listSources  sources opened so far
+     */
+    private static void closeSchemaSources(List<Source> listSources)
+        {
+        for (Source source : listSources)
+            {
+            if (source instanceof StreamSource)
                 {
-                throw new IOException("The specified schema "
-                        + sUri + " cannot be found.");
-                }
-
-            try
-                {
-                URLConnection con = url.openConnection();
-                con.setConnectTimeout(30000);
-
-                StreamSource source = new StreamSource(con.getInputStream());
-                source.setSystemId(url.toString());
-                listSources.add(source);
-                }
-            catch (Throwable t)
-                {
-                throw new IOException("Unexpected exception resolving schema uri: " + sUri, t);
+                InputStream in = ((StreamSource) source).getInputStream();
+                if (in != null)
+                    {
+                    try
+                        {
+                        in.close();
+                        }
+                    catch (IOException e)
+                        {
+                        }
+                    }
                 }
             }
-        return listSources.toArray(new Source[listUri.size()]);
         }
 
     private static boolean isExternalSchemaSourceUrl(URL url)

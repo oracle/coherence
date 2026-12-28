@@ -181,6 +181,33 @@ public class SaxParserTest
             }
         }
 
+    /**
+     * A later missing URI must not leave the earlier schema stream open.
+     * A successful resolution still returns an open stream for the validator.
+     */
+    @Test
+    public void testResolveSchemaSourcesClosesOpenedStreamWhenLaterUriIsMissing()
+            throws Exception
+        {
+        File      fileOpen = m_tempFolder.newFile("open-schema.xsd");
+        Files.writeString(fileOpen.toPath(), "<schema/>");
+        SaxParser parser   = new SaxParser();
+
+        Source[] aOpen = parser.resolveSchemaSources(Arrays.asList(fileOpen.getAbsolutePath()));
+        assertEquals(1, aOpen.length);
+        assertTrue(schemaFileIsHeldOpen(fileOpen));
+        ((StreamSource) aOpen[0]).getInputStream().close();
+        assertFalse(schemaFileIsHeldOpen(fileOpen));
+
+        File fileLeak = m_tempFolder.newFile("held-schema.xsd");
+        Files.writeString(fileLeak.toPath(), "<schema/>");
+        IOException e = expectIOException(() -> parser.resolveSchemaSources(Arrays.asList(
+                fileLeak.getAbsolutePath(),
+                "coherence-schema-missing-for-stream-close.xsd")));
+        assertThat(e.getMessage(), containsString("coherence-schema-missing-for-stream-close.xsd"));
+        assertFalse(schemaFileIsHeldOpen(fileLeak));
+        }
+
     @Test
     public void testProdValidateXsdDoesNotDereferenceJarHttpSchemaLocation()
             throws Exception
@@ -737,6 +764,43 @@ public class SaxParserTest
             {
             return e;
             }
+        }
+
+    /**
+     * Whether a file URL stream from schema resolution still holds this file.
+     * Windows file streams omit delete sharing, so delete fails while the
+     * stream is open. Linux reports the path from /proc/self/fd.
+     */
+    private static boolean schemaFileIsHeldOpen(File file)
+            throws Exception
+        {
+        if (System.getProperty("os.name").startsWith("Windows"))
+            {
+            return !file.delete();
+            }
+
+        File[] aFd = new File("/proc/self/fd").listFiles();
+        if (aFd == null)
+            {
+            throw new AssertionError("cannot inspect open files for " + file);
+            }
+
+        String sPath = file.getCanonicalPath();
+        for (File fd : aFd)
+            {
+            try
+                {
+                String sTarget = Files.readSymbolicLink(fd.toPath()).toString();
+                if (sTarget.equals(sPath) || sTarget.equals(sPath + " (deleted)"))
+                    {
+                    return true;
+                    }
+                }
+            catch (IOException e)
+                {
+                }
+            }
+        return false;
         }
 
     private interface CheckedRunnable
