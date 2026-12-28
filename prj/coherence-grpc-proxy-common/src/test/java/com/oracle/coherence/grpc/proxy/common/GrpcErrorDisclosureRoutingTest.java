@@ -8,6 +8,8 @@
 package com.oracle.coherence.grpc.proxy.common;
 
 import com.google.protobuf.Message;
+import com.google.protobuf.Any;
+import com.google.protobuf.Int32Value;
 import com.oracle.coherence.grpc.ErrorsHelper;
 import com.oracle.coherence.grpc.GrpcService;
 import com.oracle.coherence.grpc.GrpcServiceProtocol;
@@ -16,6 +18,7 @@ import com.oracle.coherence.grpc.messages.cache.v0.MapListenerErrorResponse;
 import com.oracle.coherence.grpc.messages.cache.v0.MapListenerResponse;
 import com.oracle.coherence.grpc.messages.proxy.v1.InitRequest;
 import com.oracle.coherence.grpc.messages.proxy.v1.ProxyResponse;
+import com.oracle.coherence.grpc.messages.proxy.v1.ProxyRequest;
 import com.oracle.coherence.grpc.proxy.common.v0.MapListenerProxy;
 import com.oracle.coherence.grpc.proxy.common.v0.NamedCacheService;
 import com.oracle.coherence.grpc.proxy.common.v0.ResponseHandlers;
@@ -44,6 +47,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiConsumer;
 
 import org.junit.jupiter.api.Test;
 
@@ -186,6 +191,235 @@ class GrpcErrorDisclosureRoutingTest
         assertEquals("grpc.health.v1.Health", list.get(1).bindService().getServiceDescriptor().getName());
         }
 
+    @Test
+    void shouldCompleteLegacyHalfCloseExactlyOnce() throws Exception
+        {
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> observer.onCompleted());
+        f.channel.onCompleted();
+        f.channel.onCompleted();
+        f.channel.close();
+        f.channel.onNext(request(3));
+        assertEquals(1, f.output.completions);
+        assertEquals(0, f.output.failures);
+        assertEquals(1, f.closes);
+        assertEquals(1, f.service.removals);
+        assertEquals(0, f.calls);
+        assertEquals(1, f.connection.closes);
+        assertFalse(f.connection.wait);
+        }
+
+    @Test
+    void shouldDrainLegacyRepliesBeforeHalfClose() throws Exception
+        {
+        List<StreamObserver<Message>> replies = new ArrayList<>();
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> replies.add(observer));
+        f.channel.onNext(request(1));
+        f.channel.onNext(request(2));
+        f.channel.onCompleted();
+        assertEquals(0, f.closes);
+        replies.get(0).onNext(Int32Value.of(7));
+        replies.get(0).onCompleted();
+        assertEquals(0, f.output.completions);
+        replies.get(1).onError(Status.INVALID_ARGUMENT.asRuntimeException());
+        assertEquals(1, f.output.completions);
+        assertEquals(0, f.output.failures);
+        assertEquals(3, f.output.getValues().size());
+        assertTrue(f.output.getValues().get(1).hasComplete());
+        assertTrue(f.output.getValues().get(2).hasError());
+        assertEquals(1, f.closes);
+        }
+
+    @Test
+    void shouldRetainLegacyHandlerAfterInlineReply() throws Exception
+        {
+        LifecycleFixture[] box = new LifecycleFixture[1];
+        int[] duringHandler = {-1, -1};
+        box[0] = new LifecycleFixture((request, observer) ->
+            {
+            observer.onCompleted();
+            box[0].channel.onCompleted();
+            duringHandler[0] = box[0].closes;
+            duringHandler[1] = box[0].output.completions;
+            });
+        box[0].channel.onNext(request(1));
+        assertEquals(0, duringHandler[0]);
+        assertEquals(0, duringHandler[1]);
+        assertEquals(1, box[0].closes);
+        assertEquals(1, box[0].output.completions);
+        }
+
+    @Test
+    void shouldDrainExecutorQueuedLegacyRequests() throws Exception
+        {
+        List<Runnable> tasks = new ArrayList<>();
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> observer.onCompleted());
+        StreamObserver<ProxyRequest> input = f.channel.async(tasks::add);
+        input.onNext(request(1));
+        input.onNext(request(2));
+        input.onCompleted();
+        assertEquals(0, f.closes);
+        tasks.get(0).run();
+        assertEquals(0, f.closes);
+        tasks.get(1).run();
+        assertEquals(2, f.calls);
+        assertEquals(1, f.output.completions);
+        assertEquals(1, f.service.removals);
+        }
+
+    @Test
+    void shouldRetireQueuedLegacyRequestsAfterCancellation() throws Exception
+        {
+        List<Runnable> tasks = new ArrayList<>();
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> observer.onCompleted());
+        StreamObserver<ProxyRequest> input = f.channel.async(tasks::add);
+        input.onNext(request(1));
+        input.onNext(request(2));
+        input.onError(Status.CANCELLED.asRuntimeException());
+        input.onCompleted();
+        tasks.forEach(Runnable::run);
+        assertEquals(0, f.calls);
+        assertEquals(1, f.output.failures);
+        assertEquals(0, f.output.completions);
+        assertEquals(1, f.closes);
+        assertEquals(1, f.service.removals);
+        }
+
+    @Test
+    void shouldAbortLegacyServiceWithoutWaitingForAsyncResponse() throws Exception
+        {
+        List<StreamObserver<Message>> replies = new ArrayList<>();
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> replies.add(observer));
+        f.channel.onNext(request(1));
+        f.channel.close();
+        replies.get(0).onNext(Int32Value.of(9));
+        replies.get(0).onCompleted();
+        f.channel.close();
+        assertEquals(1, f.output.failures);
+        assertEquals(0, f.output.completions);
+        assertTrue(f.output.getValues().isEmpty());
+        assertEquals(1, f.closes);
+        assertEquals(1, f.service.removals);
+        assertEquals(1, f.connection.closes);
+        assertTrue(f.connection.wait);
+        }
+
+    @Test
+    void shouldRetainLegacyHandlerDuringServiceClose() throws Exception
+        {
+        LifecycleFixture[] box = new LifecycleFixture[1];
+        int[] duringHandler = {-1, -1};
+        box[0] = new LifecycleFixture((request, observer) ->
+            {
+            box[0].channel.onError(Status.UNAVAILABLE.asRuntimeException());
+            duringHandler[0] = box[0].closes;
+            duringHandler[1] = box[0].service.removals;
+            });
+        box[0].channel.onNext(request(1));
+        assertEquals(0, duringHandler[0]);
+        assertEquals(0, duringHandler[1]);
+        assertEquals(1, box[0].closes);
+        assertEquals(1, box[0].output.failures);
+        }
+
+    @Test
+    void shouldRetireLegacyRequestAfterExecutorRejection() throws Exception
+        {
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> observer.onCompleted());
+        f.channel.async(task -> { throw new RejectedExecutionException(); }).onNext(request(1));
+        assertEquals(0, f.calls);
+        assertEquals(1, f.output.failures);
+        assertEquals(1, f.closes);
+        assertEquals(1, f.service.removals);
+        }
+
+    @Test
+    void shouldRemoveLegacyChannelWhenProtocolCloseFails() throws Exception
+        {
+        LifecycleFixture f = new LifecycleFixture((request, observer) -> observer.onCompleted());
+        f.failClose = true;
+        f.channel.onCompleted();
+        f.channel.onCompleted();
+        assertEquals(0, f.output.completions);
+        assertEquals(1, f.output.failures);
+        assertEquals(1, f.closes);
+        assertEquals(1, f.service.removals);
+        assertEquals(1, f.connection.closes);
+        assertFalse(f.connection.wait);
+        }
+
+    @Test
+    void shouldFinishLegacyRequestWhenHandlerThrows() throws Exception
+        {
+        LifecycleFixture f = new LifecycleFixture((request, observer) ->
+            { throw Status.INVALID_ARGUMENT.asRuntimeException(); });
+        f.channel.onNext(request(1));
+        f.channel.onCompleted();
+        assertTrue(f.output.getValues().get(0).hasError());
+        assertEquals(1, f.output.completions);
+        assertEquals(1, f.closes);
+        }
+
+    private static ProxyRequest request(long id)
+        {
+        return ProxyRequest.newBuilder().setId(id).setMessage(Any.pack(Int32Value.of(7))).build();
+        }
+
+    private static class LifecycleFixture
+        {
+        LifecycleFixture(BiConsumer<Message, StreamObserver<Message>> handler) throws Exception
+            {
+            setProtocol(channel, new TestProtocol()
+                {
+                @Override
+                public void onRequest(Message request, StreamObserver<Message> observer)
+                    {
+                    calls++;
+                    handler.accept(request, observer);
+                    }
+
+                @Override
+                public void close()
+                    {
+                    closes++;
+                    if (failClose)
+                        {
+                        throw new IllegalStateException("close failed");
+                        }
+                    }
+                });
+            Field connectionField = ProxyServiceChannel.class.getDeclaredField("m_connection");
+            connectionField.setAccessible(true);
+            connectionField.set(channel, connection);
+            for (String name : List.of("m_clientUUID", "m_clzRequest"))
+                {
+                Field field = ProxyServiceChannel.class.getDeclaredField(name);
+                field.setAccessible(true);
+                field.set(channel, name.equals("m_clientUUID") ? new UUID() : Int32Value.class);
+                }
+            }
+
+        final RecordingConnection connection = new RecordingConnection();
+        final TestGrpcService service = new TestGrpcService(GrpcDiagnosticsPolicy.ERROR_DISCLOSURE_SAFE);
+        final CapturingObserver<ProxyResponse> output = new CapturingObserver<>();
+        final TestProxyServiceChannel channel = new TestProxyServiceChannel(service, output);
+        int calls;
+        int closes;
+        boolean failClose;
+        }
+
+    private static class RecordingConnection extends GrpcConnection<Message>
+        {
+        @Override
+        public void close(boolean notify, Throwable error, boolean waitForClose)
+            {
+            closes++;
+            wait = waitForClose;
+            }
+
+        int closes;
+        boolean wait;
+        }
+
     private static void setProtocol(ProxyServiceChannel channel, GrpcServiceProtocol<?, ?> protocol)
             throws Exception
         {
@@ -255,7 +489,10 @@ class GrpcErrorDisclosureRoutingTest
         @Override
         public void removeCloseable(Closeable closeable)
             {
+            removals++;
             }
+
+        int removals;
 
         @Override
         public GrpcAcceptor getGrpcAcceptor()
@@ -406,13 +643,18 @@ class GrpcErrorDisclosureRoutingTest
         public void onError(Throwable t)
             {
             f_error = t;
+            failures++;
             }
 
         @Override
         public void onCompleted()
             {
             f_fCompleted = true;
+            completions++;
             }
+
+        int completions;
+        int failures;
 
         List<T> getValues()
             {
