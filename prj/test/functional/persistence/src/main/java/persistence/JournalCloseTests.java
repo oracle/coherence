@@ -101,13 +101,22 @@ public class JournalCloseTests extends AbstractFunctionalTest
             AbstractRollingRestartTest.waitForBalanced(service);
             int backupId = members.get(1).getLocalMemberId();
             Map<Integer, List<String>> buckets = new TreeMap<>();
-            for (int i = 0; i < 1000; i++)
+            // the client may see primary balance before receiving all backup assignments
+            waitUntil(() ->
                 {
-                String key = "key" + i;
-                int part = service.getKeyPartitioningStrategy().getKeyPartition(key);
-                if (service.getBackupOwner(part, 1).getId() == backupId)
-                    buckets.computeIfAbsent(part, p -> new ArrayList<>()).add(key);
-                }
+                buckets.clear();
+                for (int i = 0; i < 1000; i++)
+                    {
+                    String key = "key" + i;
+                    int part = service.getKeyPartitioningStrategy().getKeyPartition(key);
+                    Member owner = service.getBackupOwner(part, 1);
+                    if (owner == null)
+                        return false;
+                    if (owner.getId() == backupId)
+                        buckets.computeIfAbsent(part, p -> new ArrayList<>()).add(key);
+                    }
+                return true;
+                });
             Iterator<Integer> partitions = buckets.keySet().iterator();
             int a = partitions.next();
             int b = buckets.keySet().stream().filter(p -> p != a

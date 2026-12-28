@@ -561,6 +561,21 @@ final class JournalUtils
         raf.seek(ofEntry);
         raf.readFully(abHeader);
 
+        return parsePackedStoreMetadata(abHeader, lTicket, cbExpectedKey);
+        }
+
+    /**
+     * Decode a complete STORE header read by either platform's file handle.
+     *
+     * @param abHeader       complete STORE header
+     * @param lTicket        STORE ticket
+     * @param cbExpectedKey  expected key length from the ticket
+     * @return packed entry and value lengths
+     * @throws IOException if the header does not match the ticket
+     */
+    static long parsePackedStoreMetadata(byte[] abHeader, long lTicket, int cbExpectedKey)
+            throws IOException
+        {
         int cbEntry = readIntBE(abHeader, 0);
         if (cbEntry <= 0)
             {
