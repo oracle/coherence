@@ -44669,10 +44669,8 @@ public class PartitionedCache
                 for (Iterator it = service.getStorageArray().iterator(); it.hasNext(); )
                     {
                     Storage storage = (Storage) it.next();
-                    if (storage.isIndexed())
-                        {
-                        storage.getPartitionedIndexMap().remove(iPartition);
-                        }
+                    // empty maps can remain after the last index is removed or an unindexed query
+                    storage.getPartitionedIndexMap().remove(iPartition);
                     }
             
                 // drop the pending index rebuild for this partition
