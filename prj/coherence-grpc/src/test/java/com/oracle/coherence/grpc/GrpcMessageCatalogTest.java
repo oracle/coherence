@@ -270,7 +270,7 @@ class GrpcMessageCatalogTest
             return;
             }
 
-        if (!Files.isRegularFile(path) || !expected.equals(Files.readString(path)))
+        if (!Files.isRegularFile(path) || !expected.equals(Files.readString(path).replace("\r\n", "\n")))
             {
             fail(name + " is missing or stale. Review the descriptor changes, then run GrpcMessageCatalogTest "
                     + "with -Dcoherence.catalog.update=true to regenerate both files.");
