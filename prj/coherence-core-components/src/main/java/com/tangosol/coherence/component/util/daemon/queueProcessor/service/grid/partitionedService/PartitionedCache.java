@@ -1907,6 +1907,12 @@ public class PartitionedCache
         
         do
             {
+            // the service can stop while the creation or confirmation poll waits
+            if (!isRunning())
+                {
+                throw new IllegalStateException("Service is not running: " + this);
+                }
+
             mapBinary = (BinaryMap) mapRefsBinary.get(sName);
             if (mapBinary == null)
                 {
@@ -1931,7 +1937,7 @@ public class PartitionedCache
             //       (allowing the 2nd client/thread to see the BinaryMap instance
             //       before all members have heard)
             }
-        while (!mapBinary.confirmCache());
+        while (mapBinary == null || !mapBinary.confirmCache());
         
         return mapBinary;
         }
