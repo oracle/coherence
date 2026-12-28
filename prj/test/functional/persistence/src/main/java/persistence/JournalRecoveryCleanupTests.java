@@ -72,18 +72,27 @@ public class JournalRecoveryCleanupTests
     private void assertRetryFromRemoteBackup(boolean fInterruptedCreation) throws Exception
         {
         int nFailedPartition = fInterruptedCreation ? 0 : 1;
-        Path dir = Files.createTempDirectory("journal-recovery-cleanup-");
+        Path output = Files.createDirectories(Path.of("target", "test-output", "journal-cleanup"));
+        Path seed = Files.createTempDirectory(output, "seed-").toAbsolutePath();
         String sCluster = "JournalRecoveryCleanupTests-" + UUID.randomUUID();
         List<Process> members = new ArrayList<>();
-        try
+        try (AutoCloseable shutdown = () -> stop(members))
             {
             int nPort = findPort();
-            start(members, dir, "first", sCluster, nPort, "seed");
-            awaitLog(dir, "seed-first", "MEMBER_READY");
-            start(members, dir, "second", sCluster, nPort, "peer");
-            awaitLog(dir, "seed-first", "SEED_READY");
-            awaitLog(dir, "peer-second", "PEER_READY");
+            start(members, seed, "first", sCluster, nPort, "seed");
+            awaitLog(seed, "seed-first", "MEMBER_READY");
+            start(members, seed, "second", sCluster, nPort, "peer");
+            awaitLog(seed, "seed-first", "SEED_READY");
+            awaitLog(seed, "peer-second", "PEER_READY");
             stop(members);
+
+            // Windows can retain file handles after process exit. Prepare the damaged stores
+            // on private copies and keep the original images and logs for diagnosis.
+            Path dir = Files.createDirectory(seed.resolve("retry"));
+            for (String member : List.of("first", "second"))
+                {
+                FileHelper.copyDir(seed.resolve(member).toFile(), dir.resolve(member).toFile());
+                }
 
             Path failedActive = Stream.of("first", "second")
                     .flatMap(name -> stores(dir, name, "active", sCluster, nFailedPartition).stream())
@@ -141,22 +150,22 @@ public class JournalRecoveryCleanupTests
             boolean fDeleted = Files.readString(dir.resolve(backupLog + ".log")).contains(removal);
             assertTrue("partition " + nFailedPartition + " lost its seeded value on retry, backup=" + sGood
                     + ", cleanup logged removal=" + fDeleted, fRecovered);
+            System.out.printf("BODY_VERIFIED partition=%d backup=%s%n", nFailedPartition, sGood);
             }
         catch (AssertionError | Exception failure)
             {
-            try (Stream<Path> paths = Files.walk(dir, 2))
+            try (Stream<Path> paths = Files.walk(seed, 3))
                 {
                 for (Path log : paths.filter(path -> path.toString().endsWith(".log")).sorted().toList())
                     {
                     System.out.println(log.getFileName() + "\n" + Files.readString(log));
                     }
                 }
+            catch (IOException | RuntimeException diagnostic)
+                {
+                failure.addSuppressed(diagnostic);
+                }
             throw failure;
-            }
-        finally
-            {
-            stop(members);
-            FileHelper.deleteDir(dir.toFile());
             }
         }
 
