@@ -324,6 +324,17 @@ public abstract class PartitionedService
      * @volatile
      */
     private volatile transient long __m_DistributionNextMillis;
+
+    /**
+     * The first owned partition whose confirmation blocked a scheduled check.
+     * Only the service thread records and examines this hint.
+     */
+    private transient PartitionControl m_ctrlDistributionBlocker;
+
+    /**
+     * A scheduled check is waiting for partition configuration acknowledgments.
+     */
+    private transient boolean m_fDistributionAwaitingConfig;
     
     /**
      * Property DistributionRepeatMillis
@@ -1661,10 +1672,15 @@ public abstract class PartitionedService
      */
     public boolean checkDeferredDistribution()
         {
+        return checkDeferredDistribution(false);
+        }
+
+    private boolean checkDeferredDistribution(boolean fScheduled)
+        {
         // import Component.Util.DistributionStrategy;
         
         DistributionStrategy strategy = getDistributionStrategy();
-        if (isDistributionInProgress() || isOwnershipChangeInProgress() ||
+        if (isDistributionInProgress() || isOwnershipChangeInProgress(fScheduled) ||
                 isRecoveryInProgress() || isRestoreInProgress())
             {
             strategy.reportLateDistributions();
@@ -1678,6 +1694,10 @@ public abstract class PartitionedService
         int cPending = getPartitionConfigMap().getPendingConfigRequestCount();
         if (isDistributionSynchronized() && cPending > 0)
             {
+            if (fScheduled)
+                {
+                m_fDistributionAwaitingConfig = true;
+                }
             _trace("Deferring the distribution due to " + cPending +
                    " pending configuration updates", 3);
             return true;
@@ -1707,7 +1727,7 @@ public abstract class PartitionedService
         setDistributionNextMillis(
             Base.getSafeTimeMillis() + getDistributionRepeatMillis());
         
-        if (checkDeferredDistribution())
+        if (checkDeferredDistribution(true))
             {
             // allow current distribution or transfers to complete
             setDistributionStable(false);
@@ -4175,6 +4195,11 @@ public abstract class PartitionedService
     
     public boolean isOwnershipChangeInProgress()
         {
+        return isOwnershipChangeInProgress(false);
+        }
+
+    private boolean isOwnershipChangeInProgress(boolean fScheduled)
+        {
         // import com.tangosol.net.partition.PartitionSet;
         
         if (getTransferControl().isInProgress())
@@ -4187,8 +4212,15 @@ public abstract class PartitionedService
         PartitionSet parts = collectOwnedPartitions(/*fPrimary*/ true);
         for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
             {
-            if (getPartitionControl(iPart).isTransferDisallowed())
+            PartitionControl ctrl = getPartitionControl(iPart);
+            if (ctrl.isTransferDisallowed())
                 {
+                if (fScheduled)
+                    {
+                    // A reply can arrive just after the short distribution timer fires.
+                    // Remember the blocker only for our own check, never a peer's request.
+                    m_ctrlDistributionBlocker = ctrl;
+                    }
                 return true;
                 }
             }
@@ -6016,7 +6048,7 @@ public abstract class PartitionedService
                 // no need to do it twice
                 long ldtNow = Base.getLastSafeTimeMillis();
         
-                if (ldtNow >= getDistributionNextMillis())
+                if (isDistributionDue(ldtNow))
                     {
                     checkDistribution();
                     }
@@ -9489,7 +9521,26 @@ public abstract class PartitionedService
      */
     public void setDistributionNextMillis(long ldtNext)
         {
+        m_ctrlDistributionBlocker = null;
+        m_fDistributionAwaitingConfig = false;
         __m_DistributionNextMillis = ldtNext;
+        }
+
+    /**
+     * After processing replies, retry a missed check when the blocking
+     * partition becomes transferable or the pending configuration clears.
+     * The normal check revalidates all ownership, configuration and recovery
+     * constraints. A new schedule supersedes these hints.
+     *
+     * @param ldtNow  current safe time
+     * @return true if the service thread should check distribution
+     */
+    boolean isDistributionDue(long ldtNow)
+        {
+        PartitionControl ctrl = m_ctrlDistributionBlocker;
+        return ldtNow >= getDistributionNextMillis()
+                || ctrl != null && !ctrl.isTransferDisallowed()
+                || m_fDistributionAwaitingConfig && getPartitionConfigMap().getPendingConfigRequestCount() == 0;
         }
     
     // Accessor for the property "DistributionRepeatMillis"
