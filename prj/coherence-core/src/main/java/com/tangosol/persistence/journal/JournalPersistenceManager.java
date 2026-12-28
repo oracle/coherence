@@ -7,6 +7,7 @@
 package com.tangosol.persistence.journal;
 
 import com.oracle.coherence.common.base.Logger;
+import com.oracle.coherence.common.base.Collector;
 import com.oracle.coherence.persistence.OfflinePersistenceInfo;
 import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistenceTools;
@@ -353,9 +354,108 @@ public class JournalPersistenceManager
         }
 
     /**
+     * Whether open journal files must be detached before moving their parent.
+     * POSIX retains its single atomic directory move without metadata rewriting.
+     *
+     * @return true on Windows
+     */
+    protected boolean isFileLevelRetirement()
+        {
+        return System.getProperty("os.name").startsWith("Windows");
+        }
+
+    /**
+     * Move a retired file or its now-unheld directory without copying it.
+     *
+     * @param fileFrom  source file or directory
+     * @param fileTo    destination in this retirement's private work directory
+     * @throws IOException if an atomic move is unavailable
+     */
+    protected void moveRetiredPath(File fileFrom, File fileTo) throws IOException
+        {
+        Files.move(fileFrom.toPath(), fileTo.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        }
+
+    /**
+     * Exclude the entire obsolete store before moving any of its payload files.
+     * Older journal managers reject this complete but incompatible metadata too.
+     * A process crash sees either the original store or the retirement marker.
+     *
+     * @param dirStore  obsolete store directory
+     * @return true if a marker was published, or false for an empty unopened store
+     * @throws IOException if the marker cannot be published atomically
+     */
+    private boolean markRetiredStore(File dirStore) throws IOException
+        {
+        // createStore reserves an empty directory before open writes metadata
+        try (var contents = Files.newDirectoryStream(dirStore.toPath()))
+            {
+            if (!contents.iterator().hasNext())
+                {
+                // no payload or open file prevents the normal atomic directory move
+                return false;
+                }
+            }
+        Properties prop = readMetadata(dirStore);
+        if (!isMetadataComplete(prop) || !isMetadataCompatible(prop))
+            {
+            throw new IOException("cannot retire incompatible journal store " + dirStore);
+            }
+        prop.setProperty(CachePersistenceHelper.META_STORAGE_FORMAT, RETIRED_STORAGE_FORMAT);
+        Path pending = Files.createTempFile(dirStore.toPath(), "retirement-", ".tmp");
+        boolean fPublished = false;
+        try
+            {
+            try (FileOutputStream out = new FileOutputStream(pending.toFile()))
+                {
+                prop.store(out, null);
+                out.getFD().sync();
+                }
+            Files.move(pending, new File(dirStore, CachePersistenceHelper.META_FILENAME).toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            fPublished = true;
+            }
+        finally
+            {
+            if (!fPublished)
+                {
+                Files.deleteIfExists(pending);
+                }
+            }
+        return true;
+        }
+
+    /**
+     * Move held files individually, leaving the incompatible marker at the
+     * original path until the whole directory can be detached. Background work
+     * and store operations must already be quiescent. The Windows channels share
+     * deletion; moving their files does not wait for flush or close completion.
+     *
+     * @param dirStore  marked store directory
+     * @param dirWork   leased retirement directory
+     * @throws IOException if a file cannot be detached
+     */
+    private void detachRetiredFiles(File dirStore, File dirWork) throws IOException
+        {
+        Path root = dirStore.toPath();
+        Path meta = root.resolve(CachePersistenceHelper.META_FILENAME);
+        List<Path> files;
+        try (var paths = Files.walk(root))
+            {
+            files = paths.filter(path -> !Files.isDirectory(path)).filter(path -> !path.equals(meta)).toList();
+            }
+        for (Path file : files)
+            {
+            Path target = dirWork.toPath().resolve("files").resolve(root.relativize(file));
+            Files.createDirectories(target.getParent());
+            moveRetiredPath(file.toFile(), target.toFile());
+            }
+        }
+
+    /**
      * Retire an obsolete backup before waiting for its sealed files to close.
-     * The atomic move removes it from recovery inventories, including those
-     * read by older members. Cleanup owns the detached store and its private
+     * An atomic move or incompatible retirement marker excludes it from recovery
+     * inventories, including those read by older members. Cleanup owns its private
      * directory, never a subsequently reused store identifier.
      *
      * Safe deletion and managers without asynchronous close retain the normal
@@ -1238,55 +1338,170 @@ public class JournalPersistenceManager
         private void retire(JournalFileCloser closer)
             {
             lockWrite();
-            File    dirWork = null;
-            boolean fMoved  = false;
+            File      dirWork  = null;
+            boolean   fRetired = false;
+            Throwable failure  = null;
             try
                 {
+                if (m_fRetired)
+                    {
+                    throw new IOException("journal store is already retired: " + f_sId);
+                    }
                 for (ExtentState state : m_mapExtentState.values())
                     {
                     state.quiesceBackgroundWork();
                     }
 
                 dirWork = createPromotionDirectory(f_sId);
-                Files.move(f_dirStore.toPath(), new File(dirWork, f_sId).toPath(),
-                        StandardCopyOption.ATOMIC_MOVE);
-                fMoved = true;
-
-                // no further writes, checkpoints or operations may use the old path
-                m_fDeleteInProgress = true;
-                setState(STORE_STATE_CLOSED);
-                File dirRetired = dirWork;
-                closer.close(() ->
+                if (isFileLevelRetirement() && markRetiredStore(f_dirStore))
                     {
-                    try
-                        {
-                        release(true);
-                        }
-                    finally
-                        {
-                        cleanupPromotionDirectory(dirRetired);
-                        }
-                    }, this::reportCloseFailure);
+                    fRetired = true;
+                    m_fRetired = true;
+                    m_fDeleteInProgress = true;
+                    setState(STORE_STATE_CLOSED);
+                    detachRetiredFiles(f_dirStore, dirWork);
+                    }
+                moveRetiredPath(f_dirStore, new File(dirWork, f_sId));
+                fRetired = true;
                 }
-            catch (IOException e)
+            catch (Throwable e)
                 {
-                throw ensurePersistenceException(e, "Unable to retire journal store " + f_sId);
+                failure = e;
                 }
             finally
                 {
-                if (!fMoved)
+                try
                     {
-                    for (ExtentState state : m_mapExtentState.values())
+                    if (fRetired)
                         {
-                        state.m_fBackgroundWorkSuspended = false;
+                        // a partially detached Windows store must never become live again
+                        m_fRetired = true;
+                        m_fDeleteInProgress = true;
+                        setState(STORE_STATE_CLOSED);
+                        File dirRetired = dirWork;
+                        closer.close(() ->
+                            {
+                            try
+                                {
+                                release(true);
+                                }
+                            finally
+                                {
+                                // never clean the original store-ID path asynchronously
+                                cleanupPromotionDirectory(dirRetired);
+                                }
+                            }, this::reportCloseFailure);
                         }
-                    if (dirWork != null)
+                    else if (!m_fRetired)
                         {
-                        cleanupPromotionDirectory(dirWork);
+                        for (ExtentState state : m_mapExtentState.values())
+                            {
+                            state.m_fBackgroundWorkSuspended = false;
+                            }
+                        if (dirWork != null)
+                            {
+                            cleanupPromotionDirectory(dirWork);
+                            }
                         }
                     }
+                catch (Throwable e)
+                    {
+                    if (failure == null)
+                        {
+                        failure = e;
+                        }
+                    else
+                        {
+                        failure.addSuppressed(e);
+                        }
+                    }
+                finally
+                    {
+                    unlockWrite();
+                    }
+                }
+            if (failure != null)
+                {
+                throw ensurePersistenceException(failure, "Unable to retire journal store " + f_sId);
+                }
+            }
+
+        @Override
+        protected void submitOpen(PersistentStore<ReadBuffer> storeFrom, Collector<Object> collector)
+            {
+            lockWrite();
+            try
+                {
+                if (m_fRetired)
+                    {
+                    // reject before OpenTask can turn refusal into a synchronous close
+                    throw ensurePersistenceException(null, "Retired journal store cannot be reopened: " + f_sId);
+                    }
+                super.submitOpen(storeFrom, collector);
+                }
+            finally
+                {
                 unlockWrite();
                 }
+            }
+
+        @Override
+        protected boolean open(PersistentStore<ReadBuffer> storeFrom)
+            {
+            lockWrite();
+            try
+                {
+                if (m_fRetired)
+                    {
+                    throw ensurePersistenceException(null, "Retired journal store cannot be reopened: " + f_sId);
+                    }
+                return super.open(storeFrom);
+                }
+            finally
+                {
+                unlockWrite();
+                }
+            }
+
+        @Override
+        protected void validateMetadata()
+            {
+            try
+                {
+                Properties prop = readMetadata(f_dirStore);
+                if (isMetadataComplete(prop)
+                        && RETIRED_STORAGE_FORMAT.equals(prop.getProperty(CachePersistenceHelper.META_STORAGE_FORMAT)))
+                    {
+                    // open holds the storage lock; preserve the marker until all old data is gone
+                    File meta = new File(f_dirStore, CachePersistenceHelper.META_FILENAME);
+                    File[] files = f_dirStore.listFiles();
+                    if (files == null)
+                        {
+                        throw new IOException("cannot list retired journal store " + f_dirStore);
+                        }
+                    for (File file : files)
+                        {
+                        if (!file.equals(meta))
+                            {
+                            if (file.isDirectory())
+                                {
+                                FileHelper.deleteDir(file);
+                                }
+                            else
+                                {
+                                Files.delete(file.toPath());
+                                }
+                            }
+                        }
+                    Files.delete(meta.toPath());
+                    return;
+                    }
+                }
+            catch (IOException e)
+                {
+                throw ensurePersistenceException(e, "Unable to clean retired journal store " + f_sId);
+                }
+            super.validateMetadata();
             }
 
         /**
@@ -2566,6 +2781,11 @@ public class JournalPersistenceManager
          * {@code true} while this store is being deleted.
          */
         private boolean m_fDeleteInProgress;
+
+        /**
+         * Permanently fences this instance, including a failed partial retirement.
+         */
+        private boolean m_fRetired;
 
         /**
          * Extent identifiers discovered during open and consumed during
@@ -3998,7 +4218,7 @@ public class JournalPersistenceManager
                 FileHelper.ensureDir(m_dirExtent);
 
                 JournalFileCloser closer = m_closer;
-                m_journal = new PartitionJournal(m_dirExtent, m_journalConfig,
+                m_journal = PartitionJournal.withHandleCloser(m_dirExtent, m_journalConfig,
                         closer == null ? null : file -> closer.close(() -> closeJournalFile(file),
                                 JournalPersistentStore.this::reportCloseFailure));
                 m_journal.open();
@@ -4551,6 +4771,11 @@ public class JournalPersistenceManager
     private final boolean f_fStagingManager;
 
     private static final String PROMOTION_WORK_PREFIX = "promotion-";
+
+    /**
+     * Complete incompatible metadata excludes interrupted retirements from old readers.
+     */
+    private static final String RETIRED_STORAGE_FORMAT = "JOURNAL-RETIRED";
 
     private static final String PROMOTION_LOCK_FILENAME = "owner.lock";
 
