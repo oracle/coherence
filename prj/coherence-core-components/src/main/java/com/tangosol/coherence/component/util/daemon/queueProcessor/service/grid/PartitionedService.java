@@ -8803,6 +8803,39 @@ public abstract class PartitionedService
             }
         
         setPartitionControl(nPartition, null);
+
+        if (ctrlPartition != null)
+            {
+            // recheck ownership after detaching the control; a multi-partition
+            // request may still need to apply updates to partitions we retain
+            List<Message> listDeferred = new ArrayList<>();
+            Message msgExpected = ctrlPartition.getDeferredBackup();
+            if (msgExpected != null)
+                {
+                listDeferred.add(msgExpected);
+                ctrlPartition.setDeferredBackup(null);
+                }
+            List<Message> listBackups = ctrlPartition.getDeferredBackups();
+            if (listBackups != null && !listBackups.isEmpty())
+                {
+                listDeferred.addAll(listBackups);
+                listBackups.clear();
+                }
+            if (!listDeferred.isEmpty())
+                {
+                // finish the caller's ownership notifications before replaying
+                getContinuations().wrapAsMessage(ignored ->
+                    {
+                    for (Message msg : listDeferred)
+                        {
+                        if (msg != null)
+                            {
+                            msg.onReceived();
+                            }
+                        }
+                    }).proceed(null);
+                }
+            }
         }
     
     /**
