@@ -881,7 +881,13 @@ public class Connector
         Member           memberOldest = null;
         long             ldtOldest    = Long.MAX_VALUE;
         SafeService      service      = (SafeService) getService();
-        Grid            _service      = (Grid) service.getService();
+        Grid            _service      = service == null ? null : (Grid) service.getService();
+        if (_service == null)
+            {
+            // a queued management task can outlive either service reference
+            return null;
+            }
+
         Member           memberThis   = _service.getThisMember();
         ServiceMemberSet setMember    = _service.getServiceMemberSet();
         
