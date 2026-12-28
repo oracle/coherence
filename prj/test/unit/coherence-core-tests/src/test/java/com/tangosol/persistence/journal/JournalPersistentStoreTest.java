@@ -22,12 +22,15 @@ import com.tangosol.util.Binary;
 
 import com.tangosol.io.FileHelper;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+
+import java.nio.channels.FileChannel;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1512,7 +1515,7 @@ public class JournalPersistentStoreTest
         {
         JournalPersistenceManager.JournalPersistentStore store =
                 (JournalPersistenceManager.JournalPersistentStore) m_store;
-        List<RandomAccessFile> handles = new ArrayList<>();
+        List<Closeable> handles = new ArrayList<>();
         File obstacle = null;
         try
             {
@@ -1525,12 +1528,12 @@ public class JournalPersistentStoreTest
                 Map<?, ?> files = (Map<?, ?>) getFieldValue(journal, "m_mapFiles");
                 for (Object info : files.values())
                     {
-                    for (String sField : new String[] {"m_rafAppend", "m_rafRead"})
+                    for (String sField : new String[] {"m_rafAppend", "m_rafRead", "m_channelAppend", "m_channelRead"})
                         {
-                        RandomAccessFile handle = (RandomAccessFile) getFieldValue(info, sField);
+                        Closeable handle = (Closeable) getFieldValue(info, sField);
                         if (handle != null)
                             {
-                            assertTrue("test must retain a live descriptor", handle.getFD().valid());
+                            assertTrue("test must retain a live descriptor", isHandleOpen(handle));
                             handles.add(handle);
                             }
                         }
@@ -1545,9 +1548,9 @@ public class JournalPersistentStoreTest
 
             PersistenceException failure = assertThrows(PersistenceException.class, () -> m_manager.close(TEST_STORE_ID));
             assertTrue("close must report the I/O failure", failure.getCause() instanceof IOException);
-            for (RandomAccessFile handle : handles)
+            for (Closeable handle : handles)
                 {
-                assertFalse("close failure must not leak a journal descriptor", handle.getFD().valid());
+                assertFalse("close failure must not leak a journal descriptor", isHandleOpen(handle));
                 }
             assertEquals("all extent states should be released", 0, getExtentStateCount(store));
 
@@ -1565,7 +1568,7 @@ public class JournalPersistentStoreTest
         finally
             {
             // close retained handles even when testing the unfixed implementation
-            for (RandomAccessFile handle : handles)
+            for (Closeable handle : handles)
                 {
                 handle.close();
                 }
@@ -1574,6 +1577,13 @@ public class JournalPersistentStoreTest
                 FileHelper.deleteDir(obstacle);
                 }
             }
+        }
+
+    private static boolean isHandleOpen(Closeable handle) throws IOException
+        {
+        return handle instanceof RandomAccessFile file
+                ? file.getFD().valid()
+                : ((FileChannel) handle).isOpen();
         }
 
     /**
