@@ -15,11 +15,18 @@ import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 
 import java.io.EOFException;
+import java.io.Closeable;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.DataOutput;
 import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
+
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -128,6 +135,29 @@ public class PartitionJournal
      */
     public PartitionJournal(File dirPartition, PartitionJournalConfig config, FileCloser closer)
         {
+        this(dirPartition, config, closer == null ? null : file -> closer.close((RandomAccessFile) file), false);
+        }
+
+    /**
+     * Construct a journal whose manager accepts either kind of file handle.
+     * Windows channels permit file-level retirement while close remains pending.
+     * Existing constructors retain their RandomAccessFile callback contract.
+     *
+     * @param dirPartition  partition directory
+     * @param config        journal configuration
+     * @param closer        closer for sealed handles, or null for inline close
+     * @return the journal
+     * @since 27.01
+     */
+    public static PartitionJournal withHandleCloser(File dirPartition, PartitionJournalConfig config,
+            HandleCloser closer)
+        {
+        return new PartitionJournal(dirPartition, config, closer, true);
+        }
+
+    private PartitionJournal(File dirPartition, PartitionJournalConfig config, HandleCloser closer,
+            boolean fShareDelete)
+        {
         if (dirPartition == null)
             {
             throw new IllegalArgumentException("partition directory cannot be null");
@@ -140,6 +170,7 @@ public class PartitionJournal
         m_dirPartition = dirPartition;
         f_config       = config.validate();
         f_closer       = config.isWriteSynchronous() ? null : closer;
+        f_fSharedFiles = fShareDelete && WINDOWS;
         m_mapStoreEntryMetadata.defaultReturnValue(NO_PACKED_METADATA);
         }
 
@@ -182,7 +213,7 @@ public class PartitionJournal
             // still replay it safely.
             FileState state  = FileState.FULL;
 
-            m_mapFiles.put(nFileId, new JournalFileInfoInternal(nFileId, file, state, cbFile, cbFile));
+            m_mapFiles.put(nFileId, new JournalFileInfoInternal(nFileId, file, state, cbFile, cbFile, f_fSharedFiles));
             }
 
         if (listIds.isEmpty())
@@ -302,9 +333,9 @@ public class PartitionJournal
         AppendPlan              plan = planAppend(bType, bufKey, bufValue);
         JournalFileInfoInternal info = ensureAppendingFile(plan.getEntrySize());
         long                    ofEntry = info.getSize();
-        RandomAccessFile        raf = info.ensureAppendFile();
+        DataOutput              raf = info.ensureAppendFile();
 
-        raf.seek(ofEntry);
+        info.seekAppend(ofEntry);
         return appendPrepared(info, raf, plan, ofEntry);
         }
 
@@ -339,10 +370,10 @@ public class PartitionJournal
 
             if (!shouldBufferAppend(plan.getEntrySize()))
                 {
-                RandomAccessFile raf = info.ensureAppendFile();
+                DataOutput       raf = info.ensureAppendFile();
                 long             ofEntry = info.getSize();
 
-                raf.seek(ofEntry);
+                info.seekAppend(ofEntry);
                 alTicket[iRequest++] = appendPrepared(info, raf, plan, ofEntry);
                 continue;
                 }
@@ -353,7 +384,7 @@ public class PartitionJournal
             int                  cbChunkLimit = getBufferedBatchChunkSize();
             byte[]               abChunk      = ensureBufferedEntryCapacity(cbChunkLimit);
             List<AppendPlan>     listPlan     = new ArrayList<>();
-            RandomAccessFile     raf          = info.ensureAppendFile();
+            DataOutput           raf          = info.ensureAppendFile();
 
             while (iRequest < listRequest.size())
                 {
@@ -376,7 +407,7 @@ public class PartitionJournal
                 iRequest++;
                 }
 
-            raf.seek(ofChunkStart);
+            info.seekAppend(ofChunkStart);
             raf.write(abChunk, 0, cbChunk);
 
             long ofEntry = ofChunkStart;
@@ -491,7 +522,7 @@ public class PartitionJournal
      *
      * @throws IOException on I/O failure
      */
-    private long appendPrepared(JournalFileInfoInternal info, RandomAccessFile raf, AppendPlan plan, long ofEntry)
+    private long appendPrepared(JournalFileInfoInternal info, DataOutput raf, AppendPlan plan, long ofEntry)
             throws IOException
         {
         if (shouldBufferAppend(plan.getEntrySize()))
@@ -559,7 +590,7 @@ public class PartitionJournal
      *
      * @throws IOException on I/O failure
      */
-    private void appendBuffered(RandomAccessFile raf, byte bType, ReadBuffer bufKey, int cbKey,
+    private void appendBuffered(DataOutput raf, byte bType, ReadBuffer bufKey, int cbKey,
             ReadBuffer bufValue, int cbValue, int cbPayload, long lEntryRaw, int cbEntry)
             throws IOException
         {
@@ -577,7 +608,7 @@ public class PartitionJournal
      *
      * @throws IOException on I/O failure
      */
-    private void appendBuffered(RandomAccessFile raf, AppendPlan plan)
+    private void appendBuffered(DataOutput raf, AppendPlan plan)
             throws IOException
         {
         appendBuffered(raf, plan.getType(), plan.getKey(), plan.getKeyLength(), plan.getValue(),
@@ -696,7 +727,7 @@ public class PartitionJournal
      *
      * @throws IOException on I/O failure
      */
-    private void appendStreaming(RandomAccessFile raf, byte bType, ReadBuffer bufKey, int cbKey,
+    private void appendStreaming(DataOutput raf, byte bType, ReadBuffer bufKey, int cbKey,
             ReadBuffer bufValue, int cbValue, long lEntryRaw)
             throws IOException
         {
@@ -816,17 +847,24 @@ public class PartitionJournal
             {
             synchronized (info)
                 {
-                RandomAccessFile raf = info.ensureReadFile();
                 int cbValue = JournalUtils.extractValueSize(
                         ensurePackedStoreEntryMetadata(info, lTicket, ofEntry, cbKey));
-                raf.seek(ofValue);
                 if (cbValue < 0)
                     {
                     throw new IOException("invalid value length at ticket " + lTicket + ": " + cbValue);
                     }
 
                 byte[] abValue = new byte[cbValue];
-                raf.readFully(abValue);
+                if (f_fSharedFiles)
+                    {
+                    readFully(info.ensureReadChannel(), abValue, ofValue);
+                    }
+                else
+                    {
+                    RandomAccessFile raf = info.ensureReadFile();
+                    raf.seek(ofValue);
+                    raf.readFully(abValue);
+                    }
 
                 return new Binary(abValue);
                 }
@@ -870,16 +908,25 @@ public class PartitionJournal
             {
             synchronized (info)
                 {
-                RandomAccessFile raf      = info.ensureReadFile();
                 long             lPacked  = ensurePackedStoreEntryMetadata(info, lTicket, ofEntry, cbKey);
                 int              cbEntry  = JournalUtils.extractEntrySize(lPacked);
                 int              cbValue  = JournalUtils.extractValueSize(lPacked);
                 byte[]           abKey    = new byte[cbKey];
                 byte[]           abValue  = new byte[cbValue];
 
-                raf.seek(ofEntry + JournalEntry.STORE_HEADER_SIZE);
-                raf.readFully(abKey);
-                raf.readFully(abValue);
+                if (f_fSharedFiles)
+                    {
+                    FileChannel channel = info.ensureReadChannel();
+                    readFully(channel, abKey, ofEntry + JournalEntry.STORE_HEADER_SIZE);
+                    readFully(channel, abValue, ofEntry + JournalEntry.STORE_HEADER_SIZE + cbKey);
+                    }
+                else
+                    {
+                    RandomAccessFile raf = info.ensureReadFile();
+                    raf.seek(ofEntry + JournalEntry.STORE_HEADER_SIZE);
+                    raf.readFully(abKey);
+                    raf.readFully(abValue);
+                    }
 
                 return new JournalEntry(JournalEntry.TYPE_STORE,
                         new Binary(abKey),
@@ -977,10 +1024,13 @@ public class PartitionJournal
             throws IOException
         {
         info.setState(FileState.FULL);
-        RandomAccessFile file = info.m_rafAppend;
+        Closeable file = f_fSharedFiles ? info.m_channelAppend : info.m_rafAppend;
         if (file != null)
             {
+            DataOutput out = info.m_outAppend;
             info.m_rafAppend = null;
+            info.m_channelAppend = null;
+            info.m_outAppend = null;
             try
                 {
                 if (f_closer == null)
@@ -995,7 +1045,15 @@ public class PartitionJournal
             catch (IOException | RuntimeException | Error e)
                 {
                 // preserve failed ownership for lifecycle cleanup and exclude reclamation
-                info.m_rafAppend = file;
+                if (f_fSharedFiles)
+                    {
+                    info.m_channelAppend = (FileChannel) file;
+                    info.m_outAppend = out;
+                    }
+                else
+                    {
+                    info.m_rafAppend = (RandomAccessFile) file;
+                    }
                 info.m_close = CompletableFuture.failedFuture(e);
                 throw e;
                 }
@@ -1248,7 +1306,8 @@ public class PartitionJournal
             }
 
         m_mapFiles.put(nFileId,
-                new JournalFileInfoInternal(nFileId, file, FileState.APPENDING, file.length(), file.length()));
+                new JournalFileInfoInternal(nFileId, file, FileState.APPENDING, file.length(), file.length(),
+                        f_fSharedFiles));
         }
 
     /**
@@ -1493,6 +1552,12 @@ public class PartitionJournal
                 {
                 try
                     {
+                    if (f_fSharedFiles)
+                        {
+                        byte[] abHeader = new byte[JournalEntry.STORE_HEADER_SIZE];
+                        readFully(info.ensureReadChannel(), abHeader, ofEntry);
+                        return JournalUtils.parsePackedStoreMetadata(abHeader, key, cbKey);
+                        }
                     return JournalUtils.readPackedStoreMetadata(info.ensureReadFile(), key, ofEntry, cbKey);
                     }
                 catch (IOException e)
@@ -1642,9 +1707,12 @@ public class PartitionJournal
          * @param state    state
          * @param cbSize   file size
          * @param cbLive   live bytes
+         * @param fSharedFiles  whether Windows delete-sharing handles are used
          */
-        private JournalFileInfoInternal(int nFileId, File file, FileState state, long cbSize, long cbLive)
+        private JournalFileInfoInternal(int nFileId, File file, FileState state, long cbSize, long cbLive,
+                boolean fSharedFiles)
             {
+            f_fSharedFiles = fSharedFiles;
             m_nFileId = nFileId;
             m_file    = file;
             m_state   = state;
@@ -1725,15 +1793,46 @@ public class PartitionJournal
             m_cbLive = Math.max(0L, cbLive);
             }
 
-        private RandomAccessFile ensureAppendFile()
+        private DataOutput ensureAppendFile()
                 throws IOException
             {
+            if (f_fSharedFiles)
+                {
+                if (m_channelAppend == null)
+                    {
+                    m_channelAppend = FileChannel.open(m_file.toPath(), StandardOpenOption.CREATE,
+                            StandardOpenOption.READ, StandardOpenOption.WRITE);
+                    m_outAppend = new DataOutputStream(Channels.newOutputStream(m_channelAppend));
+                    }
+                return m_outAppend;
+                }
             if (m_rafAppend == null)
                 {
                 m_rafAppend = new RandomAccessFile(m_file, "rw");
                 }
 
             return m_rafAppend;
+            }
+
+        private void seekAppend(long of) throws IOException
+            {
+            if (f_fSharedFiles)
+                {
+                m_channelAppend.position(of);
+                }
+            else
+                {
+                m_rafAppend.seek(of);
+                }
+            }
+
+        private FileChannel ensureReadChannel() throws IOException
+            {
+            if (m_channelRead == null)
+                {
+                m_channelRead = FileChannel.open(m_file.toPath(), StandardOpenOption.READ);
+                }
+            return m_channelRead;
             }
 
         private RandomAccessFile ensureReadFile()
@@ -1761,17 +1860,34 @@ public class PartitionJournal
                 return;
                 }
 
-            RandomAccessFile raf = m_rafAppend;
-            if (raf == null)
+            if (f_fSharedFiles)
                 {
-                try (RandomAccessFile rafSync = new RandomAccessFile(m_file, "rw"))
+                if (m_channelAppend == null)
                     {
-                    rafSync.getFD().sync();
+                    try (FileChannel channel = FileChannel.open(m_file.toPath(), StandardOpenOption.WRITE))
+                        {
+                        channel.force(true);
+                        }
+                    }
+                else
+                    {
+                    m_channelAppend.force(true);
                     }
                 }
             else
                 {
-                raf.getFD().sync();
+                RandomAccessFile raf = m_rafAppend;
+                if (raf == null)
+                    {
+                    try (RandomAccessFile rafSync = new RandomAccessFile(m_file, "rw"))
+                        {
+                        rafSync.getFD().sync();
+                        }
+                    }
+                else
+                    {
+                    raf.getFD().sync();
+                    }
                 }
 
             m_fDirty = false;
@@ -1828,6 +1944,20 @@ public class PartitionJournal
                     }
                 m_rafRead = null;
                 }
+
+            if (m_channelAppend != null)
+                {
+                try {m_channelAppend.close();}
+                catch (IOException ignored) {}
+                m_channelAppend = null;
+                m_outAppend = null;
+                }
+            if (m_channelRead != null)
+                {
+                try {m_channelRead.close();}
+                catch (IOException ignored) {}
+                m_channelRead = null;
+                }
             }
 
         private double getLoadFactor()
@@ -1836,18 +1966,22 @@ public class PartitionJournal
             }
 
         private final int m_nFileId;
+        private final boolean f_fSharedFiles;
         private File m_file;
         private FileState m_state;
         private long m_cbSize;
         private long m_cbLive;
         private RandomAccessFile m_rafAppend;
         private RandomAccessFile m_rafRead;
+        private FileChannel m_channelAppend;
+        private FileChannel m_channelRead;
+        private DataOutput m_outAppend;
         private CompletableFuture<Void> m_close;
         private boolean m_fDirty;
         }
 
     /**
-     * {@link DataOutput} that forwards writes to a {@link RandomAccessFile}
+     * {@link DataOutput} that forwards writes to the platform's journal handle
      * while updating a running CRC.
      */
     private static class CrcDataOutput
@@ -1861,7 +1995,7 @@ public class PartitionJournal
          *
          * @return this output
          */
-        CrcDataOutput reset(RandomAccessFile out, CRC32 crc32)
+        CrcDataOutput reset(DataOutput out, CRC32 crc32)
             {
             m_out   = out;
             m_crc32 = crc32;
@@ -1984,7 +2118,7 @@ public class PartitionJournal
         /**
          * Delegate output.
          */
-        private RandomAccessFile m_out;
+        private DataOutput m_out;
 
         /**
          * CRC accumulator.
@@ -2012,6 +2146,41 @@ public class PartitionJournal
          */
         CompletableFuture<Void> close(RandomAccessFile file) throws IOException;
         }
+
+    /**
+     * Manager callback accepting the native handle type selected for the platform.
+     *
+     * @since 27.01
+     */
+    @FunctionalInterface
+    public interface HandleCloser
+        {
+        /**
+         * @param file  sealed handle, owned by the callback after it returns
+         * @return close completion
+         * @throws IOException if closing inline fails
+         */
+        CompletableFuture<Void> close(Closeable file) throws IOException;
+        }
+
+    /**
+     * Read a complete range from a delete-sharing Windows handle.
+     */
+    private static void readFully(FileChannel channel, byte[] ab, long of) throws IOException
+        {
+        ByteBuffer buffer = ByteBuffer.wrap(ab);
+        while (buffer.hasRemaining())
+            {
+            int cb = channel.read(buffer, of + buffer.position());
+            if (cb < 0)
+                {
+                throw new EOFException();
+                }
+            }
+        }
+
+    // RandomAccessFile omits Windows delete sharing; retain its POSIX fast path.
+    private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
 
     // ----- enum: FileState ------------------------------------------------
 
@@ -2067,7 +2236,12 @@ public class PartitionJournal
     /**
      * Optional manager-owned closer for sealed files.
      */
-    private final FileCloser f_closer;
+    private final HandleCloser f_closer;
+
+    /**
+     * True only for the modern Windows path; POSIX retains RandomAccessFile.
+     */
+    private final boolean f_fSharedFiles;
 
     /**
      * Open flag.
