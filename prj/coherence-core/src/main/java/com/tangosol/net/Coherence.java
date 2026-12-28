@@ -1438,13 +1438,14 @@ public class Coherence
                                     session.close();
                                     if (isNotGarSession(cfg)) // we do not close the default GAR session
                                         {
-                                        cfg.sessionProvider().ifPresent(p -> p.releaseSession(session));
+                                        cfg.sessionProvider().orElseGet(SessionProvider::get).releaseSession(session);
                                         if (session instanceof ConfigurableCacheFactorySession)
                                             {
                                             ConfigurableCacheFactory ccf = ((ConfigurableCacheFactorySession) session)
                                                     .getConfigurableCacheFactory();
-                                            if (ccf.isActive())
+                                            if (!ccf.isDisposed())
                                                 {
+                                                // client factories can own services without being activated
                                                 ccf.dispose();
                                                 }
                                             }
