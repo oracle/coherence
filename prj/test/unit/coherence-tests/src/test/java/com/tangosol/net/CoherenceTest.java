@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -12,6 +12,7 @@ import com.tangosol.net.events.EventInterceptor;
 import com.tangosol.net.events.InterceptorRegistry;
 
 import com.tangosol.internal.net.DefaultSessionProvider;
+import com.tangosol.util.SimpleResourceRegistry;
 
 import org.junit.After;
 import org.junit.Test;
@@ -39,6 +40,9 @@ import static org.junit.Assert.fail;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -293,6 +297,69 @@ public class CoherenceTest
         InOrder inOrder = inOrder(ccfOne, ccfTwo);
         inOrder.verify(ccfOne).dispose();
         inOrder.verify(ccfTwo).dispose();
+        }
+
+    @Test
+    public void shouldDisposeInactiveClientFactory() throws Exception
+        {
+        assertClientFactoryDisposal(false);
+        }
+
+    @Test
+    public void shouldNotDisposeClientFactoryTwice() throws Exception
+        {
+        assertClientFactoryDisposal(true);
+        }
+
+    private void assertClientFactoryDisposal(boolean disposed) throws Exception
+        {
+        ConfigurableCacheFactorySession session = mock(ConfigurableCacheFactorySession.class);
+        ConfigurableCacheFactory factory = mock(ConfigurableCacheFactory.class);
+        SessionProvider provider = mock(SessionProvider.class);
+        SessionConfiguration cfg = SessionConfiguration.builder().named("client")
+                .withSessionProvider(provider).build();
+        when(provider.createSession(any(SessionConfiguration.class), any(Coherence.Mode.class), anyString(), any()))
+                .thenReturn(Optional.of(session));
+        when(session.getConfigurableCacheFactory()).thenReturn(factory);
+        when(session.getInterceptorRegistry()).thenReturn(mock(InterceptorRegistry.class));
+        when(factory.isDisposed()).thenReturn(disposed);
+        try (Coherence coherence = Coherence.client(CoherenceConfiguration.builder().withSession(cfg).build()))
+            {
+            coherence.start().get(1, TimeUnit.MINUTES);
+            assertThat(coherence.getSession("client"), is(sameInstance(session)));
+            coherence.close();
+            }
+        verify(factory, never()).activate();
+        verify(factory, times(disposed ? 0 : 1)).dispose();
+        verify(provider).releaseSession(session);
+        verify(session).close();
+        }
+
+    @Test
+    public void shouldReleaseDefaultProviderClientFactory() throws Exception
+        {
+        CacheFactoryBuilder original = CacheFactory.getCacheFactoryBuilder();
+        CacheFactoryBuilder builder = mock(CacheFactoryBuilder.class);
+        ConfigurableCacheFactory factory = mock(ConfigurableCacheFactory.class);
+        when(builder.getConfigurableCacheFactory(anyString(), any(), any())).thenReturn(factory);
+        when(factory.getResourceRegistry()).thenReturn(new SimpleResourceRegistry());
+        when(factory.getInterceptorRegistry()).thenReturn(mock(InterceptorRegistry.class));
+        doCallRealMethod().when(builder).releaseSession(any());
+        CacheFactory.setCacheFactoryBuilder(builder);
+        try
+            {
+            try (Coherence coherence = Coherence.client())
+                {
+                coherence.start().get(1, TimeUnit.MINUTES);
+                }
+            verify(factory, never()).activate();
+            verify(factory).dispose();
+            verify(builder).release(factory);
+            }
+        finally
+            {
+            CacheFactory.setCacheFactoryBuilder(original);
+            }
         }
 
     @Test
