@@ -660,6 +660,10 @@ public final class SerializationAllowlist
             "java.net.InetAddress",
             "java.net.Inet4Address",
             "java.net.Inet6Address",
+            // legacy POF temporal materialization defaults to these exact value types
+            "java.sql.Date",
+            "java.sql.Time",
+            "java.sql.Timestamp",
             "com.tangosol.internal.net.security.PeerProofReadiness$ReadinessInvocable",
             "com.tangosol.internal.net.security.PeerProofReadiness$Response",
             // legitimate management and JNDI value types used by Coherence
