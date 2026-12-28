@@ -55,12 +55,15 @@ import java.net.SocketAddress;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
+import java.util.Set;
 
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -117,6 +120,37 @@ public class ProxyServiceChannel
     @Override
     public void onNext(ProxyRequest request)
         {
+        RequestState state = registerRequest();
+        if (state != null)
+            {
+            dispatch(request, state);
+            }
+        }
+
+    private void dispatch(ProxyRequest request, RequestState state)
+        {
+        synchronized (f_requests)
+            {
+            if (m_error != null || !f_requests.contains(state))
+                {
+                return;
+                }
+            state.m_fStarted = true;
+            }
+        Context previous = f_context.attach();
+        try
+            {
+            GrpcSecurityContext.runAs(f_subject, () -> onNext(request, state));
+            }
+        finally
+            {
+            f_context.detach(previous);
+            finishRequest(state, false);
+            }
+        }
+
+    private void onNext(ProxyRequest request, RequestState state)
+        {
         if (GrpcService.LOG_MESSAGES)
             {
             Logger.info( "ProxyServiceChannel: onNext() called request=" + request);
@@ -157,8 +191,20 @@ public class ProxyServiceChannel
                                     request.getClass().getSimpleName(), m_clzRequest, any.getTypeUrl());
                             throw new IllegalArgumentException(sMsg, e);
                             }
-                        StreamObserver<Message> observer = new ForwardingStreamObserver<>(nId);
-                        m_protocol.onRequest(message, SafeStreamObserver.ensureSafeObserver(observer, f_sErrorDisclosure));
+                        synchronized (f_requests)
+                            {
+                            state.m_fResponseComplete = false;
+                            }
+                        StreamObserver<Message> observer = SafeStreamObserver.ensureSafeObserver(
+                                new RequestObserver(nId, state), f_sErrorDisclosure);
+                        try
+                            {
+                            m_protocol.onRequest(message, observer);
+                            }
+                        catch (Throwable error)
+                            {
+                            observer.onError(error);
+                            }
                         }
                     catch (Throwable e)
                         {
@@ -172,17 +218,7 @@ public class ProxyServiceChannel
             }
         catch (Throwable t)
             {
-            f_observer.onError(Status.INTERNAL
-                    .withCause(t)
-                    .asRuntimeException());
-            if (m_protocol != null)
-                {
-                m_protocol.onError(t);
-                }
-            if (m_connection != null)
-                {
-                m_connection.close();
-                }
+            onError(Status.INTERNAL.withCause(t).asRuntimeException());
             }
         }
 
@@ -194,38 +230,150 @@ public class ProxyServiceChannel
             Logger.info( "ProxyServiceChannel: onError() called error=" + t);
             }
 
-        f_observer.onError(t);
-        if (m_protocol != null)
+        synchronized (f_requests)
             {
-            m_protocol.onError(t);
+            if (m_fFinished || m_error != null)
+                {
+                return;
+                }
+            m_fInputComplete = true;
+            m_error          = t;
+            // queued work is retired; entered handlers retain cleanup until they return
+            f_requests.removeIf(state -> !state.m_fStarted || state.m_fReturned);
             }
-        else
+        try
             {
-            ErrorsHelper.logIfNotCancelled(t);
+            f_observer.onError(t);
             }
-        f_service.removeCloseable(this);
-        if (m_connection != null)
+        finally
             {
-            m_connection.close();
+            finishRequests();
             }
         }
 
     @Override
     public void onCompleted()
         {
-        if (GrpcService.LOG_MESSAGES)
+        synchronized (f_requests)
             {
-            Logger.info( "ProxyServiceChannel: onCompleted() called");
+            m_fInputComplete = true;
+            }
+        finishRequests();
+        }
+
+    private RequestState registerRequest()
+        {
+        synchronized (f_requests)
+            {
+            if (m_fInputComplete)
+                {
+                return null;
+                }
+            RequestState state = new RequestState();
+            f_requests.add(state);
+            return state;
+            }
+        }
+
+    /**
+     * Retire one request after both its handler and response have finished.
+     * On abort, only an entered handler retains channel ownership.
+     *
+     * @param state      the accepted request
+     * @param fResponse  true for response completion, false for handler return
+     */
+    private void finishRequest(RequestState state, boolean fResponse)
+        {
+        synchronized (f_requests)
+            {
+            if (fResponse)
+                {
+                state.m_fResponseComplete = true;
+                }
+            else
+                {
+                state.m_fReturned = true;
+                }
+            if (state.m_fReturned && (state.m_fResponseComplete || m_error != null))
+                {
+                f_requests.remove(state);
+                }
+            }
+        finishRequests();
+        }
+
+    private void finishRequests()
+        {
+        Throwable error;
+        synchronized (f_requests)
+            {
+            if (!m_fInputComplete || m_fFinished || !f_requests.isEmpty())
+                {
+                return;
+                }
+            m_fFinished = true;
+            error       = m_error;
             }
 
-        if (m_protocol != null)
+        Context previous = f_context.attach();
+        try
             {
-            GrpcSecurityContext.runAs(f_subject, m_protocol::close);
+            GrpcSecurityContext.runAs(f_subject, () -> closeChannel(error));
+            if (error == null)
+                {
+                f_observer.onCompleted();
+                }
             }
-        f_service.removeCloseable(this);
-        if (m_connection != null)
+        catch (Throwable failure)
             {
-            m_connection.close(true, null, false);
+            f_observer.onError(failure);
+            }
+        finally
+            {
+            f_context.detach(previous);
+            }
+        }
+
+    private void closeChannel(Throwable error)
+        {
+        try
+            {
+            try
+                {
+                if (m_protocol != null)
+                    {
+                    if (error == null)
+                        {
+                        m_protocol.close();
+                        }
+                    else
+                        {
+                        m_protocol.onError(error);
+                        }
+                    }
+                else if (error != null)
+                    {
+                    ErrorsHelper.logIfNotCancelled(error);
+                    }
+                }
+            finally
+                {
+                if (m_connection != null)
+                    {
+                    if (error == null)
+                        {
+                        m_connection.close(true, null, false);
+                        }
+                    else
+                        {
+                        m_connection.close();
+                        }
+                    }
+                }
+            }
+        finally
+            {
+            f_service.removeCloseable(this);
             }
         }
 
@@ -242,7 +390,7 @@ public class ProxyServiceChannel
     @Override
     public void close() throws IOException
         {
-        onCompleted();
+        onError(Status.UNAVAILABLE.withDescription("Proxy service closed").asRuntimeException());
         }
 
     public GrpcConnection getConnection()
@@ -492,18 +640,19 @@ public class ProxyServiceChannel
         @Override
         public void onNext(ProxyRequest request)
             {
-            f_executor.execute(() ->
+            RequestState state = f_wrapped.registerRequest();
+            if (state == null)
                 {
-                Context previous = f_wrapped.f_context.attach();
-                try
-                    {
-                    GrpcSecurityContext.runAs(f_wrapped.f_subject, () -> f_wrapped.onNext(request));
-                    }
-                finally
-                    {
-                    f_wrapped.f_context.detach(previous);
-                    }
-                });
+                return;
+                }
+            try
+                {
+                f_executor.execute(() -> f_wrapped.dispatch(request, state));
+                }
+            catch (RuntimeException error)
+                {
+                f_wrapped.onError(error);
+                }
             }
 
         @Override
@@ -585,7 +734,71 @@ public class ProxyServiceChannel
         private final long m_nId;
         }
 
+    /**
+     * Tracks a request until its handler and response have both finished.
+     * All fields are guarded by the enclosing channel's request monitor.
+     */
+    private static class RequestState
+        {
+        private boolean m_fStarted;
+        private boolean m_fReturned;
+        private boolean m_fResponseComplete = true;
+        }
+
+    private class RequestObserver
+            extends ForwardingStreamObserver<Message>
+        {
+        RequestObserver(long nId, RequestState state)
+            {
+            super(nId);
+            f_state = state;
+            }
+
+        @Override
+        public void onError(Throwable error)
+            {
+            finish(error);
+            }
+
+        @Override
+        public void onCompleted()
+            {
+            finish(null);
+            }
+
+        private void finish(Throwable error)
+            {
+            if (f_done.compareAndSet(false, true))
+                {
+                try
+                    {
+                    if (error == null)
+                        {
+                        super.onCompleted();
+                        }
+                    else
+                        {
+                        super.onError(error);
+                        }
+                    }
+                finally
+                    {
+                    finishRequest(f_state, true);
+                    }
+                }
+            }
+
+        private final RequestState f_state;
+        private final AtomicBoolean f_done = new AtomicBoolean();
+        }
+
     // ----- data members ---------------------------------------------------
+
+    // guarded by f_requests; no protocol or observer callback runs under this monitor
+    private final Set<RequestState> f_requests = new HashSet<>();
+    private boolean m_fInputComplete;
+    private boolean m_fFinished;
+    private Throwable m_error;
 
     /**
      * The lock to control thread safe access.
