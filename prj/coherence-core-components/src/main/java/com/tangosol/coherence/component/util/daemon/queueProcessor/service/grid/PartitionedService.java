@@ -19,6 +19,8 @@ import com.tangosol.coherence.component.net.memberSet.DependentMemberSet;
 import com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMemberSet;
 import com.tangosol.coherence.component.net.message.RequestMessage;
 import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.BackupRequest;
+import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.backupRequest.BackupMultiRequest;
+import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.backupRequest.BackupSingleRequest;
 import com.tangosol.coherence.component.util.DistributionStrategy;
 import com.tangosol.coherence.component.util.PartialJob;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid;
@@ -8909,7 +8911,8 @@ public abstract class PartitionedService
 
     protected void completeBackupOperation(PendingBackup pending)
         {
-        boolean valid = !isExiting() && getServiceState() < SERVICE_STOPPING;
+        // graceful retirement still owns partitions and must finish their backups
+        boolean valid = !isExiting() && getServiceState() < SERVICE_STOPPED;
         for (Map.Entry<Integer, PartitionControl> entry : pending.controls.entrySet())
             {
             int part = entry.getKey();
@@ -8959,7 +8962,7 @@ public abstract class PartitionedService
         finally
             {
             // direct storage has no heap copy to fall back to if persistence is disabled
-            if (getServiceState() < SERVICE_STOPPING)
+            if (!isExiting() && getServiceState() < SERVICE_STOPPED)
                 {
                 _trace("Stopping service after a direct backup failed: " + getStackTrace(failure), 1);
                 stop();
@@ -8989,6 +8992,25 @@ public abstract class PartitionedService
     protected boolean isBackupApplicationPending(int partition)
         {
         return m_mapPendingBackup.containsKey(partition);
+        }
+
+    /**
+     * Defer a backup before checking ownership when earlier worker I/O or a
+     * lifecycle action is still pending. A confirmed ping orders network
+     * delivery, but does not complete a transfer deferred on this member.
+     *
+     * @param request  the received backup request
+     *
+     * @return true if the request will be replayed after the earlier action
+     */
+    public boolean deferBackupRequest(BackupRequest request)
+        {
+        if (request instanceof BackupSingleRequest single)
+            {
+            return deferBackupAction(single.getPartition(), request::onReceived);
+            }
+        return deferBackupAction(((BackupMultiRequest) request).getPartitionSet(),
+                request::onReceived);
         }
 
     protected boolean deferBackupAction(int partition, Runnable action)
@@ -9045,7 +9067,7 @@ public abstract class PartitionedService
         try
             {
             while (!m_queueDeferredBackupActions.isEmpty() && m_mapPendingBackup.isEmpty()
-                    && !isExiting() && getServiceState() < SERVICE_STOPPING)
+                    && !isExiting() && getServiceState() < SERVICE_STOPPED)
                 {
                 m_queueDeferredBackupActions.remove().run();
                 }
@@ -9502,6 +9524,39 @@ public abstract class PartitionedService
             }
         
         setPartitionControl(nPartition, null);
+
+        if (ctrlPartition != null)
+            {
+            // recheck ownership after detaching the control; a multi-partition
+            // request may still need to apply updates to partitions we retain
+            List<Message> listDeferred = new ArrayList<>();
+            Message msgExpected = ctrlPartition.getDeferredBackup();
+            if (msgExpected != null)
+                {
+                listDeferred.add(msgExpected);
+                ctrlPartition.setDeferredBackup(null);
+                }
+            List<Message> listBackups = ctrlPartition.getDeferredBackups();
+            if (listBackups != null && !listBackups.isEmpty())
+                {
+                listDeferred.addAll(listBackups);
+                listBackups.clear();
+                }
+            if (!listDeferred.isEmpty())
+                {
+                // finish the caller's ownership notifications before replaying
+                getContinuations().wrapAsMessage(ignored ->
+                    {
+                    for (Message msg : listDeferred)
+                        {
+                        if (msg != null)
+                            {
+                            msg.onReceived();
+                            }
+                        }
+                    }).proceed(null);
+                }
+            }
         }
     
     /**

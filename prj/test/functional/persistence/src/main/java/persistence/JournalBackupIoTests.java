@@ -53,6 +53,10 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
         {exercise("put", "no-workers");}
     @Test public void shouldCompletePendingBackupBeforePromotion() throws Exception
         {exercise("putAll", "promotion");}
+    @Test public void shouldCompleteSingleBackupBeforeGracefulRetirement() throws Exception
+        {exercise("put", "retirement");}
+    @Test public void shouldCompleteBulkBackupBeforeGracefulRetirement() throws Exception
+        {exercise("putAll", "retirement");}
     @Test public void shouldStopServiceWithoutAdvancingVersionOnSyncFailure() throws Exception
         {exercise("put", "failure");}
     @Test public void shouldStopDirectStorageWhenFailureModeDisablesPersistence() throws Exception
@@ -162,6 +166,32 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
                 assertEquals("last", cache.get(first));
                 assertEquals(operation.equals("putAll") ? "witness-fresh" : "witness", cache.get(witness));
                 assertEquals("other-fresh", cache.get(other));
+                }
+            else if (mode.equals("retirement"))
+                {
+                backup.invoke(() ->
+                    {
+                    CompletableFuture<Void> notified = new CompletableFuture<>();
+                    s_grid.getContinuations().wrapAsMessage(ignored ->
+                        {
+                        s_grid.shutdown();
+                        // fence the shutdown notification on the service queue
+                        s_grid.getContinuations().wrapAsMessage(result ->
+                                notified.complete(null)).proceed(null);
+                        }).proceed(null);
+                    notified.get(10, TimeUnit.SECONDS);
+                    return true;
+                    });
+                assertEquals("shutdown notification must wait for pending backup I/O",
+                        PartitionedCache.SERVICE_STARTED,
+                        (int) backup.invoke(() -> s_grid.getServiceState()));
+                assertEquals(initialA, (long) backup.invoke(() -> serviceVersion(a)));
+                backup.invoke(() -> {s_release.countDown(); return true;});
+                waitUntil(() -> backup.invoke(() -> s_grid.getServiceState() == PartitionedCache.SERVICE_STOPPED));
+                assertEquals(initialA + 1, (long) backup.invoke(() -> s_control.getVersionCounter().get()));
+                assertEquals(0L, (long) backup.invoke(() -> s_synced.getCount()));
+                assertEquals("fresh", cache.get(first));
+                assertEquals(operation.equals("putAll") ? "witness-fresh" : "witness", cache.get(witness));
                 }
             else if (mode.equals("promotion"))
                 {
