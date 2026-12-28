@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -246,6 +246,10 @@ public abstract class BackupMultiRequest
         
         // Note: do not call super, as this message may be deferred.  See #doBackupRequest
         PartitionedService   service     = (PartitionedService) getService();
+        if (service.deferBackupRequest(this))
+            {
+            return;
+            }
         PartitionSet         partsReject = null;
         PrimitiveSparseArray paVersions  = getPartitionVersions();
         
