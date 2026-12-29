@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -150,6 +150,14 @@ public class WrapperBufferInput
         BufferInput bufIn = m_bufIn;
 
         return bufIn == null ? null : bufIn.getObjectInputFilter();
+        }
+
+    @Override
+    public boolean isObjectInputFilterSet()
+        {
+        BufferInput bufIn = m_bufIn;
+
+        return bufIn != null && bufIn.isObjectInputFilterSet();
         }
 
     @Override
