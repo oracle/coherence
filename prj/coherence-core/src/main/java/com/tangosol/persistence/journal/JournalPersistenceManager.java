@@ -161,6 +161,32 @@ public class JournalPersistenceManager
         }
 
     /**
+     * Synchronize commits made by the current worker during a direct backup.
+     * The active and backup managers may share a journal configuration. Leave
+     * it and commits on other threads unchanged.
+     *
+     * @param write  the direct backup mutations
+     */
+    public void runWithSynchronousWrites(Runnable write)
+        {
+        if (m_journalConfig.isWriteSynchronous() || f_synchronousWrite.get() != null)
+            {
+            write.run();
+            return;
+            }
+
+        f_synchronousWrite.set(Boolean.TRUE);
+        try
+            {
+            write.run();
+            }
+        finally
+            {
+            f_synchronousWrite.remove();
+            }
+        }
+
+    /**
      * Set the optional MBean context used for journal persistence management.
      * <p>
      * This method must be called before the manager is opened. A {@code null}
@@ -2011,7 +2037,7 @@ public class JournalPersistenceManager
                     {
                     throw failure;
                     }
-                token.execute(m_journalConfig.isWriteSynchronous());
+                token.execute(m_journalConfig.isWriteSynchronous() || f_synchronousWrite.get() != null);
                 }
             catch (IOException e)
                 {
@@ -4726,6 +4752,11 @@ public class JournalPersistenceManager
 
 
     // ----- data members ---------------------------------------------------
+
+    /**
+     * A direct backup worker requires a stable-storage commit for this manager.
+     */
+    private final ThreadLocal<Boolean> f_synchronousWrite = new ThreadLocal<>();
 
     /**
      * Journal configuration used for newly instantiated stores.

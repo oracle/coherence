@@ -10,6 +10,7 @@ import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
 import com.tangosol.io.FileHelper;
+import com.tangosol.io.journal2.PartitionJournal;
 import com.tangosol.io.journal2.PartitionJournalConfig;
 
 import com.tangosol.persistence.AbstractPersistenceManager;
@@ -33,6 +34,7 @@ import java.nio.file.StandardOpenOption;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -99,6 +101,60 @@ public class JournalPersistenceManagerTest
 
 
     // ----- test methods ---------------------------------------------------
+
+    @Test
+    public void shouldLimitSynchronousWritesToBackupWorkerAndRestoreAfterFailure()
+            throws Exception
+        {
+        File data = FileHelper.createTempDir();
+        AtomicInteger syncs = new AtomicInteger();
+        JournalPersistenceManager manager = new JournalPersistenceManager(data, m_fileTrash, null)
+            {
+            @Override
+            protected void syncJournal(PartitionJournal journal) throws IOException
+                {
+                super.syncJournal(journal);
+                syncs.incrementAndGet();
+                }
+            };
+        try
+            {
+            PartitionJournalConfig config = new PartitionJournalConfig().setWriteSynchronous(false);
+            manager.setJournalConfig(config);
+            var store = manager.open(TEST_STORE_ID, null);
+            store.ensureExtent(1L);
+            Binary key = new Binary(new byte[] {1});
+            Runnable write = () -> store.store(1L, key, new Binary(new byte[] {2}), null);
+
+            write.run();
+            assertEquals(0, syncs.get());
+            try
+                {
+                manager.runWithSynchronousWrites(() ->
+                    {
+                    manager.runWithSynchronousWrites(write);
+                    CompletableFuture.runAsync(write).join();
+                    assertEquals(1, syncs.get());
+                    write.run();
+                    throw new IllegalStateException("test failure");
+                    });
+                fail("expected test failure");
+                }
+            catch (IllegalStateException expected)
+                {
+                assertEquals("test failure", expected.getMessage());
+                }
+            assertEquals(2, syncs.get());
+            assertFalse(config.isWriteSynchronous());
+            write.run();
+            assertEquals(2, syncs.get());
+            }
+        finally
+            {
+            manager.release();
+            FileHelper.deleteDirSilent(data);
+            }
+        }
 
     @Test
     public void testCloseFailsWhenExtentIdFileCannotBeReplaced()
