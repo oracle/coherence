@@ -69,6 +69,7 @@ import com.tangosol.util.Filter;
 import com.tangosol.util.Filters;
 import com.tangosol.util.InvocableMap.EntryProcessor;
 import com.tangosol.util.extractor.IdentityExtractor;
+import com.tangosol.util.filter.LimitFilter;
 
 import io.grpc.Status;
 
@@ -326,8 +327,17 @@ public class NettyNamedCacheService
             RemoteInstallGate.enforceCacheComparatorInstall(comparator, SerializationRole.GRPC, null);
             if (comparator == null)
                 {
-                holder.runAsync(holder.getAsyncCache().entrySet(filter, holder.entryConsumer(observer)))
-                        .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+                if (filter instanceof LimitFilter)
+                    {
+                    // async queries use invokeAll, which does not support LimitFilter
+                    holder.getCache().entrySet(filter).forEach(holder.entryConsumer(observer));
+                    observer.onCompleted();
+                    }
+                else
+                    {
+                    holder.runAsync(holder.getAsyncCache().entrySet(filter, holder.entryConsumer(observer)))
+                            .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+                    }
                 }
             else
                 {
@@ -649,8 +659,16 @@ public class NettyNamedCacheService
             Consumer<Binary> callback = holder.binaryConsumer(observer);
 
             RemoteInstallGate.enforceCacheFilterInstall(filter, SerializationRole.GRPC, null);
-            holder.runAsync(holder.getAsyncCache().keySet(filter, callback))
-                    .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+            if (filter instanceof LimitFilter)
+                {
+                holder.getCache().keySet(filter).forEach(callback);
+                observer.onCompleted();
+                }
+            else
+                {
+                holder.runAsync(holder.getAsyncCache().keySet(filter, callback))
+                        .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+                }
             }
         catch (Throwable t)
             {
@@ -969,8 +987,16 @@ public class NettyNamedCacheService
             if (comparator == null)
                 {
                 Consumer<Binary> callback = holder.binaryConsumer(observer);
-                cache.values(filter, callback)
-                        .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+                if (filter instanceof LimitFilter)
+                    {
+                    holder.getCache().values(filter).forEach(callback);
+                    observer.onCompleted();
+                    }
+                else
+                    {
+                    cache.values(filter, callback)
+                            .handleAsync((v, err) -> handleErrorOrComplete(err, observer), f_executor);
+                    }
                 }
             else
                 {
