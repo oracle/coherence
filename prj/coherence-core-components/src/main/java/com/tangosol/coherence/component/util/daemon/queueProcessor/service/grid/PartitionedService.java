@@ -4432,6 +4432,14 @@ public abstract class PartitionedService
                 reportJournalRecoveryRefusal(refusal);
                 return false;
                 }
+            if (partsOrphan.isFull() && info == null && !resolver.getUnresolvedPartitions().isFull())
+                {
+                // a journal backup can cover every partition without the primary-only
+                // quorum record. The legacy no-quorum fallback could then recover before
+                // the old primary joins, omitting its generation from the recovery floor.
+                reportJournalRecoveryRefusal("missing last known ownership information for a populated journal recovery");
+                return false;
+                }
             m_sJournalRecoveryRefusal = null;
             }
 
@@ -4570,6 +4578,13 @@ public abstract class PartitionedService
         {
         // import com.tangosol.net.partition.PartitionSet;
         
+        // metadata writes have no originating data poll; suspension must still
+        // wait for their worker completion and any deferred lifecycle action
+        if (!m_mapPendingBackup.isEmpty() || !m_queueDeferredBackupActions.isEmpty())
+            {
+            return false;
+            }
+
         if (super.isSuspendedFully())
             {
             PartitionSet parts = getOwnedPartitions(getThisMember());
@@ -4903,19 +4918,32 @@ public abstract class PartitionedService
             PartitionedService.PartitionControl ctrl = getPartitionControl(iPartition);
             if (iBackupTo > 0)
                 {
-                // primary to backup: delete the persistent store
-                ctrl.deletePersistentStore();
+                boolean journalBackup = isBackupPersistence()
+                        && SafePersistenceWrappers.unwrap(getPersistenceControl().getBackupManager())
+                                instanceof JournalPersistenceManager;
+                if (!journalBackup)
+                    {
+                    ctrl.deletePersistentStore();
+                    }
                 
                 if (isBackupPersistence())
                     {
                     // create the backup store
                     com.oracle.coherence.persistence.PersistentStore store = ctrl.ensurePersistentStore(null, /*fEventsStore*/ false, /*fBackupStore*/ true);
         
-                    // do not save quorum into backup store at this point
+                    if (journalBackup)
+                        {
+                        // preserve ownership evidence before retiring the old global primary
+                        saveQuorum(iPartition, true);
+                        }
         
                     if (!isExiting() && getServiceState() != SERVICE_STOPPING)
                         {
                         com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                        if (journalBackup && store.isOpen())
+                            {
+                            ctrl.deletePersistentStore();
+                            }
                         }
                     }
                 }
@@ -5960,6 +5988,10 @@ public abstract class PartitionedService
                             }
                         }
         
+                    if (binQuorum == null)
+                        {
+                        binQuorum = readBackupQuorum(backupMgr, aBackupStoreInfoAll);
+                        }
                     msgResponse.setQuorumRaw(binQuorum);
                     }
                 else
@@ -6010,6 +6042,60 @@ public abstract class PartitionedService
         post(msgResponse);
         }
     
+    /**
+     * Read the ownership record retained by the newest journal backup generation.
+     * This supplies recovery membership evidence, not primary metadata authority.
+     * Conflicting or missing records cannot establish a last known ownership view.
+     *
+     * @param manager  the backup manager
+     * @param stores   its unpruned inventory
+     *
+     * @return the agreed ownership record, or null
+     */
+    protected Binary readBackupQuorum(PersistenceManager manager, PersistentStoreInfo[] stores)
+        {
+        if (manager == null || stores == null
+                || !(SafePersistenceWrappers.unwrap(manager) instanceof JournalPersistenceManager journal))
+            {
+            return null;
+            }
+
+        long newest = -1;
+        for (PersistentStoreInfo store : stores)
+            {
+            if (!store.isEmpty() && CachePersistenceHelper.isGlobalPartitioningSchemePID(
+                    GUIDHelper.getPartition(store.getId())))
+                {
+                newest = Math.max(newest, GUIDHelper.getVersion(store.getId()));
+                }
+            }
+
+        Binary result = null;
+        for (PersistentStoreInfo store : stores)
+            {
+            if (!store.isEmpty() && CachePersistenceHelper.isGlobalPartitioningSchemePID(
+                    GUIDHelper.getPartition(store.getId())) && GUIDHelper.getVersion(store.getId()) == newest)
+                {
+                try
+                    {
+                    Binary quorum = JournalRecoveryGuard.readQuorum(
+                            journal.getDataDirectory().toPath().resolve(store.getId()), getPartitionCount());
+                    if (quorum == null || result != null && !result.equals(quorum))
+                        {
+                        return null;
+                        }
+                    result = quorum;
+                    }
+                catch (java.io.IOException | RuntimeException e)
+                    {
+                    return null;
+                    }
+                heartbeat();
+                }
+            }
+        return result;
+        }
+
     /**
      * Finalizes the outgoing partition transfer request process.  This method
     * is called after the specified set of partitions has been locked for
@@ -10197,11 +10283,23 @@ public abstract class PartitionedService
         {
         if (CachePersistenceHelper.isGlobalPartitioningSchemePID(iPartition))
             {
+            PartitionControl control = getPartitionControl(iPartition);
             PersistentStore store = fBackup
-                ? getPartitionControl(iPartition).ensureOpenPersistentStore(null, false, true)
-                : getPartitionControl(iPartition).ensureOpenPersistentStore();
+                ? control.ensureOpenPersistentStore(null, false, true)
+                : control.ensureOpenPersistentStore();
 
             Binary binQuorum = getPersistenceControl().getQuorumRaw();
+            if (binQuorum == null
+                    && SafePersistenceWrappers.unwrap(getPersistenceControl().getBackupManager())
+                            instanceof JournalPersistenceManager)
+                {
+                // a recovered record may not have reached the config map before a role change
+                PersistentStore source = fBackup ? control.getPersistentStore() : control.getPersistentBackupStore();
+                if (source != null && source.isOpen())
+                    {
+                    binQuorum = CachePersistenceHelper.readQuorumRaw(source);
+                    }
+                }
             if (binQuorum != null)
                 {
                 CachePersistenceHelper.writeQuorumRaw(store, binQuorum);
@@ -10229,6 +10327,41 @@ public abstract class PartitionedService
             if (binQuorum != null)
                 {
                 com.tangosol.persistence.CachePersistenceHelper.writeQuorumRaw(store, binQuorum);
+                }
+            }
+        }
+
+    /**
+     * Retain the last stable ownership record on an existing journal backup.
+     * Order the metadata write with backup mutations and partition lifecycle work.
+     *
+     * @param binQuorum  the ownership record published by the global primary
+     */
+    protected void persistBackupQuorum(Binary binQuorum)
+        {
+        PersistenceManager manager = getPersistenceControl().getBackupManager();
+        if (manager == null || !(SafePersistenceWrappers.unwrap(manager) instanceof JournalPersistenceManager))
+            {
+            return;
+            }
+
+        PartitionSet parts = CachePersistenceHelper.getGlobalPartitions(this);
+        if (deferBackupAction(parts, () -> persistBackupQuorum(binQuorum)))
+            {
+            return;
+            }
+
+        for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
+            {
+            PartitionControl control = getPartitionControl(part);
+            PersistentStore store = control == null ? null : control.getPersistentBackupStore();
+            if (isBackupOwner(part) && store != null && store.isOpen())
+                {
+                PartitionSet pending = instantiatePartitionSet(false);
+                pending.add(part);
+                submitBackupOperation(new BackupOperation(
+                        () -> CachePersistenceHelper.writeQuorumRaw(store, binQuorum), () -> {}),
+                        pending, null, () -> {});
                 }
             }
         }
@@ -21213,6 +21346,7 @@ public abstract class PartitionedService
                             if (binQuorum != null)
                                 {
                                 service.getPersistenceControl().setQuorumRaw(binQuorum);
+                                service.persistBackupQuorum(binQuorum);
                                 }
                             }
                         }
