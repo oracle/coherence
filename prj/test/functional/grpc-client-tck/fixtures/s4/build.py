@@ -97,10 +97,12 @@ def main():
                         help="one-line dependency classpath for the Coherence gRPC client")
     parser.add_argument("--output-dir", required=True, type=Path,
                         help="new or empty directory for the peer JAR and build metadata")
+    parser.add_argument("--fixture-module", type=Path,
+                        help="canonical TCK module from the pinned fixture checkout")
     args = parser.parse_args()
 
     package = Path(__file__).resolve().parent
-    module = package.parents[1]
+    module = args.fixture_module.resolve() if args.fixture_module else package.parents[1]
     source_root = module / "src/main/java"
     resource_root = module / "src/main/resources"
     sources = {

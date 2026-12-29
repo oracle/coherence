@@ -1,0 +1,46 @@
+{
+  "fixture": {
+    "repository": "oracle/coherence",
+    "revision": "a2163b9e3d960a980196788d77a8d71c0c643625",
+    "manifestRevision": "1.1.0",
+    "manifestSha256": "dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19"
+  },
+  "contract": {
+    "version": 1,
+    "sha256": "f893d54696944c7536bb0e99b48b4847b1804cf7ddf047d3a747e9a7666b2176"
+  },
+  "clients": {
+    "python": {
+      "repository": "oracle/coherence-py-client",
+      "revision": "441bd9de50085e68aa3d4a525e849c9529398583"
+    },
+    "go": {
+      "repository": "oracle/coherence-go-client",
+      "revision": "9f1b9a8211acac5e4ca7329a331543f24f2ae1fd"
+    },
+    "javascript": {
+      "repository": "oracle/coherence-js-client",
+      "revision": "dfd0a942f39df0a49fe1c1c7539626c7301d5336"
+    }
+  },
+  "runtime": {
+    "java": "21",
+    "python": "3.13.15",
+    "go": "1.27.5",
+    "node": "26.15.1",
+    "poetry": "2.5.3"
+  },
+  "server": {
+    "version": "27.01-SNAPSHOT",
+    "minimumBuild": 67,
+    "modules": [
+      "coherence",
+      "coherence-grpc-proxy",
+      "coherence-grpc-proxy-common",
+      "coherence-grpc",
+      "coherence-protobuf",
+      "coherence-json",
+      "coherence-management"
+    ]
+  }
+}

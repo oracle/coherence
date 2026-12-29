@@ -11,6 +11,10 @@ This fixture is a direct-stub Java reference peer for the [S4 process contract](
 
 The peer supports CRUD, the greater-than query, and POF Account v1 editing. It reports event listeners, views, near caches, and interruption as unsupported. It does not claim joint S4 sign-off. `build.py` compiles the peer together with the canonical `PortableFixtures`, `Account`, and `CodecCounters` sources from this module and copies the existing POF resources; it does not duplicate or revise the S1 fixture.
 
+The [recurring joint CI runner](joint/README.md) combines this reference peer
+with the approved Go, Python and JavaScript adapters. It preserves the
+fixture pin and records baseline and current-main results separately.
+
 ## Requirements
 
 - Python 3 and JDK 21 or newer to build. The helper emits Java 17 class files with annotation processing disabled.
@@ -22,6 +26,11 @@ From this directory, pass a classpath file for the client build being qualified 
 ```sh
 python3 build.py --classpath-file /path/to/client-classpath.txt --output-dir /path/to/s4-peer-build
 ```
+
+To build against a separate checkout of the pinned fixture, also pass
+`--fixture-module /path/to/pinned/prj/test/functional/grpc-client-tck`.
+The helper verifies its S1 manifest; the joint runner additionally verifies
+the exact fixture Git revision and clean source checkout.
 
 The build output contains `java-s4-peer.jar`, `manifest.json`, `build.log`, and `launch.sh`. The manifest records the source/resource/class hashes, classpath-file hash, a SHA-256 for each supplied classpath entry, JDK version, artifact hashes, and launch command. The launcher accepts the same classpath file followed by the adapter arguments:
 
