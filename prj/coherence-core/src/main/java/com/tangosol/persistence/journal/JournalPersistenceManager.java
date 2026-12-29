@@ -187,6 +187,23 @@ public class JournalPersistenceManager
         }
 
     /**
+     * Synchronize all extents of an open store before retiring a superseded copy.
+     * Sealing an asynchronously written store alone only synchronizes metadata.
+     *
+     * @param store  the complete replacement owned by this manager
+     */
+    public void sync(PersistentStore<ReadBuffer> store)
+        {
+        PersistentStore<ReadBuffer> unwrapped = SafePersistenceWrappers.unwrap(store);
+        JournalPersistentStore journal = getPersistentStoreMap().get(store.getId());
+        if (journal == null || journal != unwrapped)
+            {
+            throw new IllegalArgumentException("Store is not owned by this journal manager: " + store.getId());
+            }
+        journal.sync();
+        }
+
+    /**
      * Set the optional MBean context used for journal persistence management.
      * <p>
      * This method must be called before the manager is opened. A {@code null}
@@ -1151,6 +1168,33 @@ public class JournalPersistenceManager
         protected JournalPersistentStore(String sId)
             {
             super(sId);
+            }
+
+        /**
+         * Synchronize every opened extent while excluding store lifecycle changes.
+         */
+        private void sync()
+            {
+            lockRead();
+            try
+                {
+                if (!isOpen())
+                    {
+                    throw new IllegalStateException("Cannot synchronize closed store " + getId());
+                    }
+                for (ExtentState state : m_mapExtentState.values())
+                    {
+                    state.sync();
+                    }
+                }
+            catch (IOException e)
+                {
+                throw ensurePersistenceException(e);
+                }
+            finally
+                {
+                unlockRead();
+                }
             }
 
 
