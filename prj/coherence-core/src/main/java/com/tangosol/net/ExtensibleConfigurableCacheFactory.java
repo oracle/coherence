@@ -265,7 +265,7 @@ public class ExtensibleConfigurableCacheFactory
 
         // acquire the type assertion option
         // (when non-defined the @Options.Default will be used which is raw-types)
-        TypeAssertion assertion = optsNamedCache.get(TypeAssertion.class);
+        TypeAssertion assertion = optsNamedCache.get(TypeAssertion.class, TypeAssertion.withRawTypes());
 
         NamedCache              cache;
         CachingScheme           scheme;

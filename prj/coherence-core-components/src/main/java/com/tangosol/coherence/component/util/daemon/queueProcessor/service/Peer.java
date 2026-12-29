@@ -921,6 +921,12 @@ public abstract class Peer
                 }
 
             @Override
+            public boolean isObjectInputFilterSet()
+                {
+                return in.isObjectInputFilterSet();
+                }
+
+            @Override
             public void setObjectInputFilter(Object filter)
                 {
                 in.setObjectInputFilter(filter);

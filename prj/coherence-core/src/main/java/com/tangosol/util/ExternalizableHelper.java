@@ -6317,14 +6317,16 @@ public abstract class ExternalizableHelper
      */
     private static void ensureDefaultObjectInputFilter(DataInput in)
         {
-        if (CoherenceMode.isSecurityHardeningEnabled() && in instanceof BufferInput)
+        if (CoherenceMode.isSecurityHardeningEnabled() && in instanceof BufferInput input
+                && !input.isObjectInputFilterSet())
             {
             try
                 {
-                ((BufferInput) in).setObjectInputFilter(DefaultObjectInputFilter.create());
+                input.setObjectInputFilter(DefaultObjectInputFilter.create());
                 }
             catch (IllegalStateException ignored)
                 {
+                // preserve concurrent installation and custom BufferInput behavior
                 }
             }
         }
