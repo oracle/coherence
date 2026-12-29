@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -11,6 +11,9 @@
 package com.tangosol.coherence.component.net.message.requestMessage.chainedRequest;
 
 import com.tangosol.coherence.component.net.Member;
+import com.tangosol.coherence.component.net.Message;
+import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.backupRequest.BackupMultiRequest;
+import com.tangosol.coherence.component.net.message.responseMessage.SimpleResponse;
 import com.tangosol.coherence.component.net.memberSet.SingleMemberSet;
 import com.tangosol.coherence.config.Config;
 import java.util.List;
@@ -169,6 +172,94 @@ public class BackupRequest
         return __mapChildren;
         }
     
+    /**
+     * Require a positive journal commit acknowledgment from each addressed
+     * backup. Keep the original count even if a member leaves the chain.
+     *
+     * @param cBackups  number of required confirmations
+     */
+    public void requireJournalCommits(int cBackups)
+        {
+        m_cRequiredCommits = cBackups;
+        }
+
+    /**
+     * Record only partitions applied by a successful journal worker. A multi
+     * request can complete in several slices as version gaps close.
+     *
+     * @param cParts  number of newly committed partitions
+     */
+    public void recordJournalCommit(int cParts)
+        {
+        m_cCommittedPartitions += cParts;
+        }
+
+    /** A cache in this request could not be applied locally. */
+    public void rejectJournalCommit()
+        {
+        m_fCommitRejected = true;
+        }
+
+    private boolean isJournalCommitted()
+        {
+        return !m_fCommitRejected && m_cCommittedPartitions > 0 && (!(this instanceof BackupMultiRequest multi)
+                || m_cCommittedPartitions == multi.getPartitionVersions().getSize());
+        }
+
+    /**
+     * A closed poll by itself is insufficient. A departure, a discarded
+     * request or a legacy delivery-only response supplies no confirmation.
+     *
+     * @return true if a required journal commit was not confirmed
+     */
+    public boolean isJournalCommitMissing()
+        {
+        return m_cRequiredCommits > 0 && (getRequestPoll() == null
+                || countJournalCommits(getRequestPoll().getResult()) < m_cRequiredCommits);
+        }
+
+    private static int countJournalCommits(Object response)
+        {
+        return response instanceof SimpleResponse reply && reply.getResult() == SimpleResponse.RESULT_SUCCESS
+                && reply.getValue() instanceof Integer count ? count : 0;
+        }
+
+    @Override
+    public Message cloneMessage()
+        {
+        BackupRequest copy = (BackupRequest) super.cloneMessage();
+        // a retry by the originator must still require the original number of commits
+        copy.m_cRequiredCommits = m_cRequiredCommits;
+        return copy;
+        }
+
+    @Override
+    public Message instantiateResponse()
+        {
+        Message response = super.instantiateResponse();
+        if (isJournalCommitted())
+            {
+            ((SimpleResponse) response).setValue(1);
+            }
+        return response;
+        }
+
+    @Override
+    protected Message relayResponse(Message response)
+        {
+        Message reply = super.relayResponse(response);
+        if (isJournalCommitted())
+            {
+            // count only explicit confirmations in the otherwise empty response
+            ((SimpleResponse) reply).setValue(1 + countJournalCommits(response));
+            }
+        return reply;
+        }
+
+    private transient int m_cRequiredCommits;
+    private transient int m_cCommittedPartitions;
+    private transient boolean m_fCommitRejected;
+
     // Accessor for the property "Confirmed"
     /**
      * Getter for property Confirmed.<p>
@@ -490,7 +581,9 @@ public class BackupRequest
             // notification. (see ChainedRequest.post)
             BackupRequest msgBackup   = (BackupRequest) msg;
             List    listMembers = msgBackup.getMemberList();
-            if (isBusDeliveryOptimized() && listMembers != null && listMembers.isEmpty())
+            if (isBusDeliveryOptimized() && listMembers != null && listMembers.isEmpty()
+                    && msgBackup.m_cRequiredCommits == 0
+                    && !(msgBackup.getIncomingRequest() instanceof BackupRequest incoming && incoming.isJournalCommitted()))
                 {
                 // ensure the only receipient is using a bus
                 Member member = ((SingleMemberSet) msg.getToMemberSet()).getTheMember();

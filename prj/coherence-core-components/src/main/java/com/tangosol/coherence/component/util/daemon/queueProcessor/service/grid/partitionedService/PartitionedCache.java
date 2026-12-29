@@ -30,6 +30,7 @@ import com.tangosol.coherence.component.net.message.requestMessage.chainedReques
 import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.KeySetRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.PartialRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.partialRequest.FilterRequest;
+import com.tangosol.coherence.component.net.message.responseMessage.DistributedPartialResponse;
 import com.tangosol.coherence.component.net.requestContext.AsyncContext;
 import com.tangosol.coherence.component.net.requestContext.asyncContext.AsyncAggregatorContext;
 import com.tangosol.coherence.component.net.requestContext.asyncContext.AsyncProcessorContext;
@@ -97,6 +98,9 @@ import com.tangosol.net.partition.VersionedOwnership;
 import com.tangosol.net.partition.VersionedPartitions;
 import com.tangosol.net.security.DoAsAction;
 import com.tangosol.net.security.SecurityHelper;
+import com.tangosol.persistence.SafePersistenceWrappers;
+import com.tangosol.persistence.journal.JournalPersistenceManager;
+import com.tangosol.persistence.journal.PersistentBackingMap;
 import com.tangosol.run.component.EventDeathException;
 import com.tangosol.run.xml.SimpleElement;
 import com.tangosol.run.xml.XmlElement;
@@ -903,6 +907,7 @@ public class PartitionedCache
             }
         catch (RuntimeException e)
             {
+            checkJournalBackupFailure(mapBackup, e);
             // soft assertion
             _trace("Failed to apply delta: partition=" + getKeyPartition(binKey) +
                    "; key=" + binKey + "; old=" + lazyLookup.toBinary() +
@@ -1724,6 +1729,7 @@ public class PartitionedCache
             }
         catch (IllegalStateException e)
             {
+            checkJournalBackupFailure(mapBackup, e);
             // COH-2718 - be tolerant of backup operations on un-owned partitions;
             //            swallow the exception and log an innocuous msg
             //
@@ -1754,6 +1760,7 @@ public class PartitionedCache
             }
         catch (IllegalStateException e)
             {
+            checkJournalBackupFailure(mapBackup, e);
             // COH-2718 - be tolerant of backup operations on un-owned partitions;
             //            switch to an iterator to finish the update
             //
@@ -1802,6 +1809,7 @@ public class PartitionedCache
             }
         catch (IllegalStateException e)
             {
+            checkJournalBackupFailure(mapBackup, e);
             // COH-2718 - be tolerant of backup operations on un-owned partitions;
             //            swallow the exception and log an innocuous msg
             //
@@ -1831,6 +1839,7 @@ public class PartitionedCache
             }
         catch (IllegalStateException e)
             {
+            checkJournalBackupFailure(mapBackup, e);
             // COH-2718 - be tolerant of backup operations on un-owned partitions;
             //            switch to an iterator to finish the update
             //
@@ -5030,7 +5039,7 @@ public class PartitionedCache
             if (storage != null && storage.isPersistentBackup())
                 {
                 List<Runnable> completions = new ArrayList<>();
-                return new BackupOperation(() -> onBackupSingleRequest(single, completions::add),
+                return journalBackupOperation(() -> onBackupSingleRequest(single, completions::add),
                         () -> completions.forEach(Runnable::run));
                 }
             }
@@ -5059,11 +5068,41 @@ public class PartitionedCache
                 List<Runnable> writes = new ArrayList<>();
                 List<Runnable> completions = new ArrayList<>();
                 onBackupAllRequest(all, partsSkip, writes, completions);
-                return new BackupOperation(() -> writes.forEach(Runnable::run),
+                return journalBackupOperation(() -> writes.forEach(Runnable::run),
                         () -> completions.forEach(Runnable::run));
                 }
             }
         return null;
+        }
+
+    /**
+     * Legacy backup paths tolerate some failures during partition transfer.
+     * A journal worker must propagate them before publishing a commit.
+     */
+    private void checkJournalBackupFailure(Map mapBackup, RuntimeException failure)
+        {
+        if (isJournalBackupRequired() && mapBackup instanceof PersistentBackingMap)
+            {
+            throw failure;
+            }
+        }
+
+    private BackupOperation journalBackupOperation(Runnable write, Runnable complete)
+        {
+        if (!isJournalBackupRequired())
+            {
+            return new BackupOperation(write, complete);
+            }
+
+        var manager = SafePersistenceWrappers.unwrap(getPersistenceControl().getBackupManager());
+        return new BackupOperation(() ->
+            {
+            if (!(manager instanceof JournalPersistenceManager journal))
+                {
+                throw new IllegalStateException("Direct journal backup manager is unavailable");
+                }
+            journal.runWithSynchronousWrites(write);
+            }, complete);
         }
 
     /**
@@ -5134,6 +5173,11 @@ public class PartitionedCache
 
                     if (getKnownStorage(lId) == null)
                         {
+                        if (writes != null && isJournalBackupRequired())
+                            {
+                            // a mixed-cache worker cannot certify a missing cache
+                            msgRequest.rejectJournalCommit();
+                            }
                         if (mapGraveYard.containsKey(LId))
                             {
                             // the Storage has been concurrently destroyed
@@ -8238,6 +8282,25 @@ public class PartitionedCache
             }
         }
     
+    /**
+     * The primary mutation may already have committed. Report an uncertain
+     * outcome without asking the client to retry a non-idempotent processor.
+     */
+    private static void failJournalBackup(Message response)
+        {
+        RequestIncompleteException failure = new RequestIncompleteException(
+                "Journal backup commit was not confirmed. The primary mutation may have completed.");
+        if (response instanceof DistributedPartialResponse partial && partial.getException() == null)
+            {
+            partial.setException(failure);
+            }
+        else if (response instanceof Response single && single.getResult() == Response.RESULT_SUCCESS)
+            {
+            single.setResult(Response.RESULT_FAILURE);
+            single.setValue(failure);
+            }
+        }
+
     /**
      * Called when an unexpected exception is raised during backing-map commit, 
     * signifying that all changes may not be committed; Log and set the
@@ -11376,6 +11439,7 @@ public class PartitionedCache
         // import java.util.Map$Entry as java.util.Map.Entry;
         
         boolean fSyncBackup = false;
+        boolean fJournal    = false;
         Map     mapMsg;
         
         if (isScheduledBackups())
@@ -11394,18 +11458,29 @@ public class PartitionedCache
             Integer NPartition  = (Integer) entry.getKey();
             int     nPartition  = NPartition.intValue();
             List    listBackups = getBackupOwners(nPartition);
+            Collection<Storage.EntryStatus> colPartStatus = (Collection) entry.getValue();
+            boolean fRequire = isJournalBackupRequired() && colPartStatus.stream()
+                    .anyMatch(status -> status.isAnyAction() && status.getStorage().isPersistentBackup());
+            if (fRequire && listBackups.isEmpty())
+                {
+                ctxBatch.m_fJournalCommitMissing = true;
+                }
             if (!listBackups.isEmpty())
                 {
                 // Note: to simplify, if any message needs to be sent sync, then all will go sync
                 fSyncBackup |= getPartitionControl(nPartition).initiateBackup();
         
-                Collection        colPartStatus = (Collection) entry.getValue();
                 PartitionedCache.BackupAllRequest msgBackup     = (PartitionedCache.BackupAllRequest) mapMsg.get(listBackups);
                 boolean           fNew          = msgBackup == null;
                 long              lVersion      = ((Long) mapVersions.get(NPartition)).longValue();
         
                 msgBackup = prepareBackupAllRequest(ctx, msgBackup, colPartStatus);
                 msgBackup.getPartitionVersions().setPrimitive(nPartition, lVersion);
+                if (fRequire)
+                    {
+                    msgBackup.requireJournalCommits(Math.max(getBackupCount(), listBackups.size()));
+                    fJournal = true;
+                    }
         
                 if (fNew)
                     {
@@ -11424,9 +11499,9 @@ public class PartitionedCache
             PartitionedCache.BackupAllRequest[] aMsg = new PartitionedCache.BackupAllRequest[cMsg];
             int                 iMsg = 0;
             
-            if (fExpiryOnly)
+            if (fExpiryOnly && !fJournal)
                 {
-                // expiry-only update always goes async
+                // expiry-only updates normally go async
                 fSyncBackup = false;
                 }
         
@@ -11563,7 +11638,12 @@ public class PartitionedCache
         PartitionedCache.BackupSingleRequest msg         = null;
         int                  nPartition  = status.getPartition();
         List                 listBackups = getBackupOwners(nPartition);
-        
+        boolean              fRequire    = isJournalBackupRequired() && status.getStorage().isPersistentBackup();
+
+        if (fRequire && listBackups.isEmpty())
+            {
+            failJournalBackup(msgResponse);
+            }
         if (!listBackups.isEmpty())
             {
             boolean    fSyncBackup = getPartitionControl(nPartition).initiateBackup();
@@ -11571,13 +11651,17 @@ public class PartitionedCache
             ReadBuffer bufValueNew = status.getMergedNewValue();
             Storage   storage     = status.getStorage();
         
-            if (status.isExpiryOnly())
+            if (status.isExpiryOnly() && !fRequire)
                 {
-                // expiry-only update always goes async
+                // expiry-only updates normally go async
                 fSyncBackup = false;
                 }
         
             msg = (PartitionedCache.BackupSingleRequest) instantiateMessage("BackupSingleRequest");
+            if (fRequire)
+                {
+                msg.requireJournalCommits(Math.max(getBackupCount(), listBackups.size()));
+                }
             msg.setPartitionVersion(lPartVersion);
             msg.setMapEventVersion(status.getMaxMapEventVersion());
             msg.setSyncMsg(fSyncBackup);
@@ -19685,6 +19769,10 @@ public class PartitionedCache
             
             if (isSyncMsg())
                 {
+                if (isJournalCommitMissing())
+                    {
+                    failJournalBackup(getPrimaryResponse());
+                    }
                 onOperationCompleted();
             
                 // set the time when the backup finished. This is then checked for in the add() method
@@ -20426,6 +20514,9 @@ public class PartitionedCache
                 }
             }
         
+        // multiple backup polls can contribute to one client response
+        private volatile boolean m_fJournalCommitMissing;
+
         /**
          * Called when the specified backup message has completed (the response
         * has been received or poll has closed).
@@ -20436,6 +20527,10 @@ public class PartitionedCache
             {
             // import com.tangosol.util.Base;
             
+            if (msgBackup.isJournalCommitMissing())
+                {
+                m_fJournalCommitMissing = true;
+                }
             if (tryBatchCompletion())
                 {
                 // all jobs completed and backup was last job so we don't care
@@ -20578,6 +20673,10 @@ public class PartitionedCache
                     service.dispatchServerEvents(getEntryInfos(), getEntryInfosOOB());
             
                     // all jobs have run, and all backups have completed; respond to the client
+                    if (m_fJournalCommitMissing)
+                        {
+                        failJournalBackup(getPrimaryResponse());
+                        }
                     service.publishToClients(getPrimaryResponse(), getEvents());
 
                     return true;

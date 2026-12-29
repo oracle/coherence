@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -361,6 +361,18 @@ public class ChainedRequest
         return getService().instantiateMessage("Response");
         }
     
+    /**
+     * Prepare the response to relay to the preceding member of the chain.
+     * Subclasses can incorporate the local outcome in the relayed response.
+     *
+     * @param response  the response from the next member
+     * @return the response to send upstream
+     */
+    protected Message relayResponse(Message response)
+        {
+        return response.cloneMessage();
+        }
+
     // Accessor for the property "Terminal"
     /**
      * Getter for property Terminal.<p>
@@ -738,7 +750,7 @@ public class ChainedRequest
                     {
                     msgRequest.onRequestDelivered();
             
-                    msgResponse = msgResponse.cloneMessage();
+                    msgResponse = msgIn.relayResponse(msgResponse);
                     msgResponse.respondTo(msgIn);
                     getService().post(msgResponse);
                     }

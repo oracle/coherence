@@ -9,6 +9,8 @@ package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid
 import com.oracle.coherence.common.base.Continuation;
 import com.oracle.coherence.persistence.PersistenceException;
 import com.tangosol.coherence.component.net.Member;
+import com.tangosol.coherence.component.net.Message;
+import com.tangosol.coherence.component.net.Poll;
 import com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMemberSet;
 import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.BackupRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.backupRequest.BackupSingleRequest;
@@ -36,6 +38,109 @@ import static org.mockito.Mockito.*;
  */
 public class PartitionedServiceBackupOperationTest
     {
+    @Test
+    public void shouldKeepEarlyReplyByDefault()
+        {
+        Service service = new Service();
+        var single = service.single(0, 1);
+        var multi = service.multi(1, 1, 2, 1);
+        single.onReceived();
+        multi.onReceived();
+        verify(single).forwardOrReply(single);
+        verify(multi).forwardOrReply(multi);
+        assertTrue(service.writes.isEmpty());
+        }
+
+    @Test
+    public void shouldConfirmOnlyAfterWorkerAndVersionPublication() throws Exception
+        {
+        Service service = new Service();
+        service.requireCommit = true;
+        var single = service.single(0, 1);
+        doAnswer(call ->
+            {
+            assertEquals(1, service.version(0));
+            assertEquals(List.of("0:1"), service.published);
+            return null;
+            }).when(single).forwardOrReply(single);
+        single.onReceived();
+        service.runWorker();
+        verify(single, never()).forwardOrReply(any());
+        service.complete();
+        var order = inOrder(single);
+        order.verify(single).recordJournalCommit(1);
+        order.verify(single).forwardOrReply(single);
+        }
+
+    @Test
+    public void shouldWaitForLastDeferredSliceBeforeReplying() throws Exception
+        {
+        Service service = new Service();
+        service.requireCommit = true;
+        var multi = service.multi(0, 1, 1, 2);
+        multi.onReceived();
+        service.drain();
+        assertEquals(1, service.version(0));
+        assertEquals(0, service.version(1));
+        verify(multi, never()).forwardOrReply(any());
+        assertNull(((PartitionedCache.Response) multi.instantiateResponse()).getValue());
+
+        service.single(1, 1).onReceived();
+        service.runWorker();
+        service.complete();
+        service.runWorker();
+        verify(multi, never()).forwardOrReply(any());
+        service.complete();
+        verify(multi).forwardOrReply(multi);
+        assertEquals(2, service.version(1));
+        assertEquals(1, ((PartitionedCache.Response) multi.instantiateResponse()).getValue());
+        multi.rejectJournalCommit();
+        assertNull(((PartitionedCache.Response) multi.instantiateResponse()).getValue());
+        }
+
+    @Test
+    public void shouldNotConfirmFailedOrStaleWrites() throws Exception
+        {
+        Service service = new Service();
+        service.requireCommit = true;
+        var stale = service.single(0, 1);
+        stale.onReceived();
+        service.runWorker();
+        service.ownershipVersion++;
+        service.complete();
+        verify(stale, never()).recordJournalCommit(anyInt());
+        verify(stale).forwardOrReply(stale);
+
+        var failed = service.multi(1, 1, 2, 1);
+        service.failure = new PersistenceException("injected sync failure");
+        failed.onReceived();
+        service.drain();
+        verify(failed, never()).forwardOrReply(any());
+        verify(failed, never()).recordJournalCommit(anyInt());
+        }
+
+    @Test
+    public void shouldRequireExplicitConfirmationForEveryBackup()
+        {
+        var poll = new Poll();
+        var request = new BackupRequest()
+            {
+            @Override public com.tangosol.coherence.component.net.Poll getRequestPoll() {return poll;}
+            };
+        assertFalse(request.isJournalCommitMissing());
+        request.requireJournalCommits(2);
+        assertTrue(request.isJournalCommitMissing());
+        var response = new PartitionedCache.Response();
+        poll.setResult(response);
+        assertTrue(request.isJournalCommitMissing());
+        response.setValue(1);
+        assertTrue(request.isJournalCommitMissing());
+        response.setValue(2);
+        assertFalse(request.isJournalCommitMissing());
+        response.setResult(PartitionedCache.Response.RESULT_FAILURE);
+        assertTrue(request.isJournalCommitMissing());
+        }
+
     @Test
     public void shouldRetainQueuedMutationAndPublishOnlyAfterServiceCompletion() throws Exception
         {
@@ -528,6 +633,12 @@ public class PartitionedServiceBackupOperationTest
                 }, () -> published.addAll(batch));
             }
 
+        @Override protected boolean isJournalBackupRequired() {return requireCommit;}
+        @Override public Message instantiateMessage(String name)
+            {
+            if ("Response".equals(name)) return new PartitionedCache.Response();
+            return super.instantiateMessage(name);
+            }
         @Override protected void dispatchBackupOperation(Runnable operation) {workers.add(operation);}
         @Override protected void onBackupOperationFailure(Throwable error) {handled = error;}
         @Override public Continuations getContinuations() {return continuations;}
@@ -577,6 +688,7 @@ public class PartitionedServiceBackupOperationTest
         Runnable block;
         PersistenceException failure;
         Throwable handled;
+        boolean requireCommit;
         boolean stopping;
         boolean stopped;
         int released;
