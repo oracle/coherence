@@ -47,6 +47,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -54,6 +55,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -360,6 +362,198 @@ public class PartitionedServiceRecoveryTest
         doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, null);
         assertFalse(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
         verify(m_service, never()).getActionPolicy();
+        }
+
+    @Test
+    public void shouldRetainQuorumAndSealBackupBeforeDeletingDemotedPrimary()
+        {
+        PartitionedService.PartitionControl control = prepareRoleChange();
+        PersistentStore<ReadBuffer> primary = control.getPersistentStore();
+        PersistentStore<ReadBuffer> backup = control.getPersistentBackupStore();
+        CachePersistenceHelper.writeQuorumRaw(primary, VALUE);
+        doAnswer(invocation ->
+            {
+            assertEquals(VALUE, CachePersistenceHelper.readQuorumRaw(backup));
+            assertTrue(CachePersistenceHelper.isSealed(backup));
+            return null;
+            }).when(control).deletePersistentStore();
+
+        m_service.movePartition(0, 1);
+
+        verify(control).deletePersistentStore();
+        }
+
+    @Test
+    public void shouldRetainPrimaryIfDemotedBackupCannotBeSealed()
+        {
+        PartitionedService.PartitionControl control = prepareRoleChange();
+        PersistentStore<ReadBuffer> backup = control.getPersistentBackupStore();
+        CachePersistenceHelper.writeQuorumRaw(control.getPersistentStore(), VALUE);
+        try (var helper = mockStatic(CachePersistenceHelper.class, CALLS_REAL_METHODS))
+            {
+            helper.when(() -> CachePersistenceHelper.seal(backup, m_service, null))
+                    .thenThrow(new PersistenceException("interrupted backup seal"));
+            assertThrows(PersistenceException.class, () -> m_service.movePartition(0, 1));
+            }
+
+        assertEquals(VALUE, CachePersistenceHelper.readQuorumRaw(backup));
+        verify(control, never()).deletePersistentStore();
+        }
+
+    @Test
+    public void shouldRetainPrimaryIfDemotedBackupCannotRetainQuorum()
+        {
+        PartitionedService.PartitionControl control = prepareRoleChange();
+        PersistentStore<ReadBuffer> backup = control.getPersistentBackupStore();
+        CachePersistenceHelper.writeQuorumRaw(control.getPersistentStore(), VALUE);
+        try (var helper = mockStatic(CachePersistenceHelper.class, CALLS_REAL_METHODS))
+            {
+            helper.when(() -> CachePersistenceHelper.writeQuorumRaw(backup, VALUE))
+                    .thenThrow(new PersistenceException("interrupted ownership write"));
+            assertThrows(PersistenceException.class, () -> m_service.movePartition(0, 1));
+            }
+
+        verify(control, never()).deletePersistentStore();
+        }
+
+    @Test
+    public void shouldRetainBackupQuorumOnPromotionBeforeDeletingBackup()
+        {
+        PartitionedService.PartitionControl control = prepareRoleChange();
+        PersistentStore<ReadBuffer> primary = control.getPersistentStore();
+        CachePersistenceHelper.writeQuorumRaw(control.getPersistentBackupStore(), VALUE);
+        doAnswer(invocation ->
+            {
+            assertEquals(VALUE, CachePersistenceHelper.readQuorumRaw(primary));
+            assertTrue(CachePersistenceHelper.isSealed(primary));
+            return null;
+            }).when(control).deleteBackupPersistentStore();
+
+        m_service.movePartition(0, 0);
+
+        verify(control).deleteBackupPersistentStore();
+        }
+
+    private PartitionedService.PartitionControl prepareRoleChange()
+        {
+        var control = mock(PartitionedService.PartitionControl.class);
+        PersistentStore<ReadBuffer> primary = m_active.open("0-2-a-1", null);
+        PersistentStore<ReadBuffer> backup = m_backup.open("0-2-a-1", null);
+        when(control.getPersistentStore()).thenReturn(primary);
+        when(control.getPersistentBackupStore()).thenReturn(backup);
+        when(control.ensureOpenPersistentStore()).thenReturn(primary);
+        when(control.ensureOpenPersistentStore(null, false, true)).thenReturn(backup);
+        when(control.ensurePersistentStore(null, false, true)).thenReturn(backup);
+        when(m_service.getPartitionControl(0)).thenReturn(control);
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_service.isBackupPersistence()).thenReturn(true);
+        doCallRealMethod().when(m_service).saveQuorum(0);
+        doCallRealMethod().when(m_service).saveQuorum(0, false);
+        doCallRealMethod().when(m_service).saveQuorum(0, true);
+        doCallRealMethod().when(m_service).movePartition(0, 0);
+        doCallRealMethod().when(m_service).movePartition(0, 1);
+        return control;
+        }
+
+    @Test
+    public void shouldReadQuorumOnlyFromNewestBackupGeneration()
+        {
+        createQuorumStore("0-1-a-1", KEY);
+        createQuorumStore("0-2-a-1", VALUE);
+        doCallRealMethod().when(m_service).readBackupQuorum(eq(m_backup), org.mockito.ArgumentMatchers.any());
+        assertEquals(VALUE, m_service.readBackupQuorum(m_backup, m_backup.listStoreInfo()));
+        }
+
+    @Test
+    public void shouldRefuseConflictingBackupQuorumRecords()
+        {
+        createQuorumStore("0-2-a-1", KEY);
+        createQuorumStore("0-2-b-2", VALUE);
+        doCallRealMethod().when(m_service).readBackupQuorum(eq(m_backup), org.mockito.ArgumentMatchers.any());
+        assertEquals(null, m_service.readBackupQuorum(m_backup, m_backup.listStoreInfo()));
+        }
+
+    @Test
+    public void shouldNotUseOlderQuorumWhenNewestBackupHasNoRecord() throws IOException
+        {
+        createQuorumStore("0-1-a-1", KEY);
+        createQuorumStore("0-2-a-1", null);
+        doCallRealMethod().when(m_service).readBackupQuorum(eq(m_backup), org.mockito.ArgumentMatchers.any());
+        assertEquals(null, m_service.readBackupQuorum(m_backup, m_backup.listStoreInfo()));
+        var metadata = m_backup.getDataDirectory().toPath().resolve("0-2-a-1/extents/0000000000000000");
+        assertTrue(Files.isDirectory(metadata));
+        com.tangosol.io.FileHelper.deleteDir(metadata.toFile());
+        assertEquals(null, m_service.readBackupQuorum(m_backup, m_backup.listStoreInfo()));
+        }
+
+    private void createQuorumStore(String guid, Binary quorum)
+        {
+        PersistentStore<ReadBuffer> store = m_backup.open(guid, null);
+        store.ensureExtent(1);
+        store.store(1, KEY, VALUE, null);
+        CachePersistenceHelper.seal(store, m_service, null);
+        if (quorum != null)
+            CachePersistenceHelper.writeQuorumRaw(store, quorum);
+        m_backup.close(guid);
+        }
+
+    @Test
+    public void shouldWaitForOwnershipEvidenceBeforeColdJournalRecovery()
+        {
+        when(m_service.isActivePersistence()).thenReturn(true);
+        var members = mock(com.tangosol.coherence.component.net.MemberSet.class);
+        when(members.toIdArray()).thenReturn(new int[]{1});
+        when(m_service.getOwnershipMemberSet()).thenReturn(members);
+        var resolver = new GUIDHelper.GUIDResolver(PARTITION_COUNT, true);
+        var stores = new PersistentStoreInfo[PARTITION_COUNT];
+        var evidence = new java.util.ArrayList<JournalRecoveryGuard.Candidate>();
+        for (int part = 0; part < PARTITION_COUNT; part++)
+            {
+            String guid = part + "-2-a-1";
+            stores[part] = new PersistentStoreInfo(guid, false);
+            evidence.add(new JournalRecoveryGuard.Candidate(guid, true, KEY, VALUE));
+            }
+        resolver.registerStoreInfo(m_service.getThisMember(), stores);
+        resolver.registerJournalEvidence(1, evidence);
+        var parts = new PartitionSet(PARTITION_COUNT);
+        parts.fill();
+        doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, null);
+
+        // complete backup coverage does not establish the missing primary generations
+        assertFalse(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
+        when(m_control.isForceRecovery()).thenReturn(true);
+        assertFalse(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
+        verify(m_service, never()).getActionPolicy();
+        }
+
+    @Test
+    public void shouldKeepFreshJournalDeploymentAndPartialRecoveryBehavior()
+        {
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_control.isForceRecovery()).thenReturn(true);
+        var members = mock(com.tangosol.coherence.component.net.MemberSet.class);
+        when(members.toIdArray()).thenReturn(new int[]{1});
+        when(m_service.getOwnershipMemberSet()).thenReturn(members);
+        var resolver = new GUIDHelper.GUIDResolver(PARTITION_COUNT, true);
+        resolver.registerStoreInfo(m_service.getThisMember(), new PersistentStoreInfo[0]);
+        resolver.registerJournalEvidence(1, List.of());
+        var parts = new PartitionSet(PARTITION_COUNT);
+        parts.fill();
+        doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, null);
+        assertTrue(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
+
+        resolver.registerStoreInfo(m_service.getThisMember(),
+                new PersistentStoreInfo[]{new PersistentStoreInfo(FAILED_STORE, false)});
+        resolver.registerJournalEvidence(1,
+                List.of(new JournalRecoveryGuard.Candidate(FAILED_STORE, KEY)));
+        parts.clear();
+        parts.add(PARTITION);
+        assertTrue(m_service.isRecoverPartitionsAllowed(parts, resolver, null));
+
+        parts.fill();
+        var quorum = mock(com.tangosol.net.internal.QuorumInfo.class);
+        doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, quorum);
+        assertTrue(m_service.isRecoverPartitionsAllowed(parts, resolver, quorum));
         }
 
     @Test

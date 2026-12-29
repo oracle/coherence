@@ -137,6 +137,112 @@ public class PartitionedCacheMetadataTest
         assertTrue(f.extents.contains(3L));
         }
 
+    @Test
+    public void shouldRetainCacheNameForGlobalMetadataWithoutPartitionValues()
+        {
+        Fixture f = new Fixture();
+        f.seedDataName();
+        Storage storage = globalStorage(f.service);
+        org.mockito.Mockito.doCallRealMethod().when(storage)
+                .persistGlobalMetadata(0, f.store, null);
+
+        storage.persistGlobalMetadata(0, f.store, null);
+
+        LongArray names = CachePersistenceHelper.getCacheNamesForActiveRecovery(f.store);
+        assertEquals("data", names.get(1L));
+        assertEquals("other", names.get(2L));
+        assertTrue(f.extents.contains(-4L));
+        }
+
+    @Test
+    public void shouldOpenTheBackupForGlobalMetadataInsteadOfCreatingAPrimary()
+        {
+        PartitionedCache service = mock(PartitionedCache.class);
+        PartitionedCache.PartitionControl control = mock(PartitionedCache.PartitionControl.class);
+        PersistentStore backup = mock(PersistentStore.class);
+        PersistentStore primary = mock(PersistentStore.class);
+        Storage storage = globalStorage(service);
+        when(service.getPartitionControl(0)).thenReturn(control);
+        when(service.getSerializer()).thenReturn(new com.tangosol.io.DefaultSerializer());
+        when(control.ensurePersistentStore(null, false, true)).thenReturn(backup);
+        when(control.ensureOpenPersistentStore(null, false, true)).thenAnswer(call ->
+            {
+            when(backup.isOpen()).thenReturn(true);
+            return backup;
+            });
+        when(control.ensureOpenPersistentStore()).thenReturn(primary);
+        when(primary.isOpen()).thenReturn(true);
+        org.mockito.Mockito.doCallRealMethod().when(storage).persistGlobalMetadata(0, true, null);
+        org.mockito.Mockito.doCallRealMethod().when(storage)
+                .persistGlobalMetadata(eq(0), any(PersistentStore.class), isNull());
+
+        storage.persistGlobalMetadata(0, true, null);
+
+        org.mockito.Mockito.verify(control, org.mockito.Mockito.never()).ensureOpenPersistentStore();
+        org.mockito.Mockito.verify(backup).store(eq(-4L),
+                any(), any(), isNull());
+        org.mockito.Mockito.verifyNoInteractions(primary);
+        }
+
+    @Test
+    public void shouldRejectAClosedExplicitMetadataStoreWithoutOpeningAPrimary()
+        {
+        Fixture f = new Fixture();
+        Storage storage = globalStorage(f.service);
+        when(f.store.isOpen()).thenReturn(false);
+        org.mockito.Mockito.doCallRealMethod().when(storage).persistGlobalMetadata(0, f.store, null);
+        org.junit.Assert.assertThrows(IllegalStateException.class,
+                () -> storage.persistGlobalMetadata(0, f.store, null));
+        org.mockito.Mockito.verify(f.store, org.mockito.Mockito.never()).store(anyLong(), any(), any(), any());
+        }
+
+    @Test
+    public void shouldLeaveNonGlobalBackupPlaceholdersClosed()
+        {
+        PartitionedCache service = mock(PartitionedCache.class);
+        PartitionedCache.PartitionControl control = mock(PartitionedCache.PartitionControl.class);
+        PersistentStore store = mock(PersistentStore.class);
+        Storage storage = globalStorage(service);
+        when(service.getPartitionControl(1)).thenReturn(control);
+        when(control.ensurePersistentStore(null, false, true)).thenReturn(store);
+        org.mockito.Mockito.doCallRealMethod().when(storage).persistGlobalMetadata(1, true, null);
+        org.mockito.Mockito.doCallRealMethod().when(storage).persistGlobalMetadata(1, store, null);
+
+        storage.persistGlobalMetadata(1, true, null);
+
+        org.mockito.Mockito.verifyNoInteractions(control, store);
+        }
+
+    @Test
+    public void shouldStopBeforeRegisteringMetadataWhenCacheNamePersistenceFails()
+        {
+        Fixture f = new Fixture();
+        f.seedDataName();
+        Storage storage = globalStorage(f.service);
+        org.mockito.Mockito.doCallRealMethod().when(storage).persistGlobalMetadata(0, f.store, null);
+        org.mockito.Mockito.doThrow(new IllegalStateException("cache-name write failed"))
+                .when(f.store).store(eq(0L), any(), any(), isNull());
+
+        org.junit.Assert.assertThrows(IllegalStateException.class,
+                () -> storage.persistGlobalMetadata(0, f.store, null));
+
+        org.mockito.Mockito.verify(f.store, org.mockito.Mockito.never())
+                .store(eq(-4L), any(), any(), any());
+        }
+
+    private static Storage globalStorage(PartitionedCache service)
+        {
+        Storage storage = mock(Storage.class);
+        when(storage.getService()).thenReturn(service);
+        when(storage.getCacheId()).thenReturn(2L);
+        when(storage.getCacheName()).thenReturn("other");
+        when(storage.getIndexExtractorMap()).thenReturn(java.util.Collections.singletonMap(
+                com.tangosol.util.extractor.IdentityExtractor.INSTANCE, null));
+        when(storage.getTriggerSet()).thenReturn(java.util.Collections.emptySet());
+        when(storage.getContinuousAggregationMap()).thenReturn(java.util.Collections.emptyMap());
+        return storage;
+        }
+
     private static void assertNames(LongArray names, boolean fOther)
         {
         assertEquals(fOther ? 3 : 2, names.getSize());
@@ -225,6 +331,7 @@ public class PartitionedCacheMetadataTest
             setStorageGraveyard(new HashMap<>());
             }
 
+        @Override public com.tangosol.io.Serializer getSerializer() { return new com.tangosol.io.DefaultSerializer(); }
         @Override public LongArray getStorageArray() { return storages; }
         @Override public BackingMapManager getBackingMapManager() { return manager; }
         @Override public PersistenceManager getPersistenceManager() { return mock(PersistenceManager.class); }

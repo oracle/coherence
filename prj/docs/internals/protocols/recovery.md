@@ -108,6 +108,19 @@ and the current rule's recovery permission.
 | The scheme specifies `recovery-hosts` | Check for each configured address among the ownership members. This branch also checks partially missing inventories and stale versions. |
 | Only empty Unified Persistence Journal copies remain | For full recovery with journal backups, check `getUnconfirmedEmptyPartitions`. An empty primary must match the recorded primary and ownership version. A backup placeholder alone cannot establish that a partition was empty. |
 
+For a full cold recovery with Unified Persistence Journal backups, a populated
+inventory also requires last-known ownership evidence. A complete set of
+partition directories does not establish that every historical owner returned.
+The service preserves the published quorum in global backups and consults
+compatible backup records when primary and cached evidence are unavailable.
+Conflicting content still fails the journal guard before policy or force
+recovery can admit it. A stopped legacy inventory without ownership evidence
+needs an independently authoritative migration source. The explicit offline
+`JournalLegacyImporter` can construct a complete snapshot from a supported,
+operator-attested inventory without manufacturing historical ownership records.
+Its receipt does not participate in automatic recovery. See the
+[JournalLegacyImporter API contract](../../../coherence-core/src/main/java/com/tangosol/persistence/journal/JournalLegacyImporter.java).
+
 On denial, the senior sets the next distribution check using
 `getDistributionRepeatMillis()`. Look for the rate-limited
 `Action "recover" disallowed` message and, when available, the
