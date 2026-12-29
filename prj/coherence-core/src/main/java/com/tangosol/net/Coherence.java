@@ -1482,7 +1482,12 @@ public class Coherence
                 m_localSystemServiceMonitor = null;
                 }
 
-            getCluster().getManagement().unregister(f_health);
+            // management can be disabled, which leaves the registry null
+            com.tangosol.net.management.Registry registry = getCluster().getManagement();
+            if (registry != null)
+                {
+                registry.unregister(f_health);
+                }
 
             stopMetrics();
             f_dispatcher.dispatchStopped();
@@ -1711,7 +1716,12 @@ public class Coherence
                           ? "Starting default Coherence instance" + " mode=" + f_mode
                           : "Starting Coherence instance " + f_sName + " mode=" + f_mode);
 
-        cluster.getManagement().register(f_health);
+        // management can be disabled, which leaves the registry null
+        com.tangosol.net.management.Registry registry = cluster.getManagement();
+        if (registry != null)
+            {
+            registry.register(f_health);
+            }
 
         try
             {
@@ -2104,6 +2114,11 @@ public class Coherence
         {
         ServiceLoader<HealthCheck>           loader    = ServiceLoader.load(HealthCheck.class);
         com.tangosol.net.management.Registry registry = getCluster().getManagement();
+        if (registry == null)
+            {
+            // management can be disabled, which leaves the registry null
+            return;
+            }
         for (HealthCheck healthCheck : loader)
             {
             Logger.info("Registering discovered HealthCheck: " + healthCheck.getName());
