@@ -718,6 +718,26 @@ public interface ReadBuffer
             }
 
         /**
+        * Return whether the stream-specific filter has already been set.
+        * A filter inherited at construction from the JVM-wide filter or
+        * filter factory does not by itself indicate that the stream-specific
+        * filter has been set. A successful call to
+        * {@link #setObjectInputFilter(Object)}, including one that sets a null
+        * filter, does.
+        * <p>
+        * The default implementation returns false so that implementations
+        * that do not expose this state retain their existing setter behavior.
+        *
+        * @return true if the stream-specific filter has been set
+        *
+        * @since 27.01
+        */
+        public default boolean isObjectInputFilterSet()
+            {
+            return false;
+            }
+
+        /**
         * Set the {@link #getObjectInputFilter() ObjectInputFilter} for this stream.
         * <p>
         * The filter's checkInput method is expected to be called for each class

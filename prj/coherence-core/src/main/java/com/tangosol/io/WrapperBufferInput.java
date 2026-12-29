@@ -155,6 +155,14 @@ public class WrapperBufferInput
         }
 
     @Override
+    public boolean isObjectInputFilterSet()
+        {
+        BufferInput bufIn = m_bufIn;
+
+        return bufIn != null && bufIn.isObjectInputFilterSet();
+        }
+
+    @Override
     public void setObjectInputFilter(Object filter)
         {
         BufferInput bufIn = m_bufIn;

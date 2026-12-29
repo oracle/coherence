@@ -33,6 +33,8 @@ import com.tangosol.net.events.partition.cache.EntryEvent;
 import com.tangosol.net.events.partition.cache.EntryEvent.Type;
 import com.tangosol.net.events.partition.cache.PartitionedCacheDispatcher;
 
+import com.tangosol.net.cache.TypeAssertion;
+import com.tangosol.net.options.WithClassLoader;
 
 import com.tangosol.run.xml.SimpleElement;
 import com.tangosol.run.xml.SimpleParser;
@@ -56,6 +58,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import static org.mockito.Mockito.mock;
@@ -68,6 +73,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests the {@link DefaultConfigurableCacheFactory} class.
@@ -79,6 +85,90 @@ import java.util.Set;
  */
 public class ExtensibleConfigurableCacheFactoryTest
     {
+    @Test
+    public void shouldRetainRawDefaultAndExplicitTypeChecks()
+        {
+        ExtensibleConfigurableCacheFactory factory = optionFactory("default-options");
+        try
+            {
+            NamedCache cache = factory.ensureCache("typed", null, new NamedCache.Option[0]);
+            assertSame(cache, factory.ensureCache("typed", null, (NamedCache.Option[]) null));
+            assertSame(cache, factory.ensureCache("typed", null, TypeAssertion.withRawTypes()));
+            assertSame(cache, factory.ensureTypedCache("typed", null,
+                    TypeAssertion.withTypes(Integer.class, String.class)));
+            assertThrows(IllegalArgumentException.class, () -> factory.ensureTypedCache("typed", null,
+                    TypeAssertion.withTypes(String.class, String.class)));
+            assertSame(cache, factory.ensureTypedCache("typed", null, TypeAssertion.withoutTypeChecking()));
+            }
+        finally
+            {
+            factory.dispose();
+            }
+        }
+
+    @Test
+    public void shouldApplyExplicitAssertionOnEveryCacheAcquisition()
+        {
+        ExtensibleConfigurableCacheFactory factory = optionFactory("explicit-options");
+        AtomicInteger calls = new AtomicInteger();
+        TypeAssertion assertion = (name, mapping, log) ->
+            {
+            calls.incrementAndGet();
+            return TypeAssertion.withTypes(Integer.class, String.class).assertTypeSafety(name, mapping, log);
+            };
+        try
+            {
+            NamedCache cache = factory.ensureCache("typed", null, assertion);
+            int before = calls.get();
+            assertTrue(before > 0);
+            assertSame(cache, factory.ensureCache("typed", null, assertion));
+            assertEquals(before + 1, calls.get());
+            factory.releaseCache(cache);
+            assertNotSame(cache, factory.ensureCache("typed", null, assertion));
+            assertTrue(calls.get() > before + 1);
+            }
+        finally
+            {
+            factory.dispose();
+            }
+        }
+
+    @Test
+    public void shouldRetainLoaderAndFactoryIsolation()
+        {
+        ExtensibleConfigurableCacheFactory first = optionFactory("first-options");
+        ExtensibleConfigurableCacheFactory second = optionFactory("second-options");
+        ClassLoader loader = new ClassLoader(getClass().getClassLoader()) {};
+        try
+            {
+            NamedCache<Integer, String> cache = first.ensureCache("typed", loader);
+            cache.put(1, "first");
+            assertSame(cache, first.ensureCache("typed", null, WithClassLoader.using(loader)));
+            NamedCache<Integer, String> other = second.ensureCache("typed", loader);
+            assertNotSame(cache, other);
+            assertNull(other.get(1));
+            other.put(1, "second");
+            assertEquals("first", cache.get(1));
+            assertEquals("second", other.get(1));
+            }
+        finally
+            {
+            first.dispose();
+            second.dispose();
+            }
+        }
+
+    private static ExtensibleConfigurableCacheFactory optionFactory(String scope)
+        {
+        String xml = "<cache-config><scope-name>" + scope + "</scope-name>"
+                + "<caching-scheme-mapping><cache-mapping><cache-name>typed</cache-name>"
+                + "<key-type>java.lang.Integer</key-type><value-type>java.lang.String</value-type>"
+                + "<scheme-name>local</scheme-name></cache-mapping></caching-scheme-mapping>"
+                + "<caching-schemes><local-scheme><scheme-name>local</scheme-name></local-scheme>"
+                + "</caching-schemes></cache-config>";
+        return new ExtensibleConfigurableCacheFactory(DependenciesHelper.newInstance(XmlHelper.loadXml(xml)));
+        }
+
     @Test
     public void testEnsureScopedService()
         {
