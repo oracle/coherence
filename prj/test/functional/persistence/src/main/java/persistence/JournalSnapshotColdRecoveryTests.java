@@ -489,6 +489,7 @@ public class JournalSnapshotColdRecoveryTests
                 };
             String bean = helper.getPersistenceMBean(SERVICE);
             var proxy = CacheFactory.getCluster().getManagement().getMBeanServerProxy();
+            await("persistence coordinator MBean", () -> proxy.isMBeanRegistered(bean), 30);
             proxy.addNotificationListener(bean, listener, null, null);
             try
                 {

@@ -9355,6 +9355,7 @@ public abstract class PartitionedService
                         }
         
                     com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                    retireSupersededJournalBackups(iPartition, store, false);
                     }
                 }
             else
@@ -9369,8 +9370,71 @@ public abstract class PartitionedService
                     if (!isExiting() && getServiceState() != SERVICE_STOPPING)
                         {
                         com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                        retireSupersededJournalBackups(iPartition, store, true);
                         }
                     }
+                }
+            }
+        }
+
+    /**
+     * Retire local backups left by departed service incarnations after receiving
+     * and sealing a complete authoritative partition. A backup handoff need not
+     * advance the ownership version, so its replacement can tie an obsolete
+     * store from this member's previous incarnation on the next cold restart.
+     *
+     * This is a live-transfer operation, never a cold-inventory tie breaker.
+     * Preserve current incarnations, the attached backup, and newer generations.
+     *
+     * @param iPartition  the completely received partition
+     * @param store       the sealed replacement primary or backup
+     * @param fBackup     whether the replacement is a backup
+     */
+    protected void retireSupersededJournalBackups(int iPartition, PersistentStore store, boolean fBackup)
+        {
+        PersistenceControl control = getPersistenceControl();
+        PersistenceManager manager = control.getBackupManager();
+        PersistenceManager replacement = fBackup ? manager : getPersistenceManager();
+        if (!(SafePersistenceWrappers.unwrap(manager) instanceof JournalPersistenceManager)
+                || !(SafePersistenceWrappers.unwrap(replacement) instanceof JournalPersistenceManager journal)
+                || !store.isOpen() || !CachePersistenceHelper.isSealed(store))
+            {
+            return;
+            }
+
+        String sReplacement = store.getId();
+        PartitionControl partition = getPartitionControl(iPartition);
+        PersistentStore attached = partition == null ? null : partition.getPersistentBackupStore();
+        String sAttached = attached == null ? null : attached.getId();
+        ServiceMemberSet members = getServiceMemberSet();
+        List<String> obsolete = new ArrayList<>();
+        PersistentStoreInfo[] infos = control.listRecoveryStores(manager);
+        for (int i = 0; infos != null && i < infos.length; i++)
+            {
+            String sGUID = infos[i].getId();
+            if (GUIDHelper.getPartition(sGUID) == iPartition
+                    && !sGUID.equals(sReplacement) && !sGUID.equals(sAttached)
+                    && GUIDHelper.getVersion(sGUID) <= GUIDHelper.getVersion(sReplacement)
+                    && GUIDHelper.getServiceJoinTime(sGUID)
+                            != members.getServiceJoinTime(GUIDHelper.getMemberId(sGUID)))
+                {
+                obsolete.add(sGUID);
+                }
+            }
+
+        if (!obsolete.isEmpty())
+            {
+            // Asynchronous backups must reach disk before their predecessor is retired.
+            // Synchronize all extents, not just the seal in the metadata extent.
+            journal.sync(store);
+            for (String sGUID : obsolete)
+                {
+                if (!manager.delete(sGUID, false) && manager.contains(sGUID))
+                    {
+                    throw new PersistenceException("Unable to retire superseded journal backup " + sGUID);
+                    }
+                _trace("Retired superseded journal backup " + sGUID
+                        + " after receiving partition " + iPartition + " into " + sReplacement, 7);
                 }
             }
         }
