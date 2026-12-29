@@ -8739,11 +8739,19 @@ public abstract class PartitionedService
             }
         else // lVersionExpect == lVersionNew
             {
-            // common case: versions match; process the backup request
-            msgBackup.forwardOrReply(msgBackup);    
+            boolean fWait = isJournalBackupRequired();
+            if (!fWait)
+                {
+                msgBackup.forwardOrReply(msgBackup);
+                }
             BackupOperation operation = createBackupOperation(msgBackup, null);
             if (operation == null)
                 {
+                if (fWait)
+                    {
+                    // ordinary backup or control request
+                    msgBackup.forwardOrReply(msgBackup);
+                    }
                 msgBackup.doBackup();
                 counter.set(lVersionNew);
                 control.flushDeferredBackups();
@@ -8752,9 +8760,14 @@ public abstract class PartitionedService
                 {
                 PartitionSet parts = new PartitionSet(getPartitionCount());
                 parts.add(iPartition);
-                submitBackupOperation(operation, parts, () ->
+                submitBackupOperation(operation, parts, fWait ? msgBackup : null, () ->
                     {
                     counter.set(lVersionNew);
+                    if (fWait)
+                        {
+                        msgBackup.recordJournalCommit(1);
+                        msgBackup.forwardOrReply(msgBackup);
+                        }
                     control.flushDeferredBackups();
                     });
                 }
@@ -8825,10 +8838,14 @@ public abstract class PartitionedService
         
         PartitionSet partsSkip = msgBackup.getSkipPartitions();
         
-        if (partsDefer == null)
+        boolean fWait  = isJournalBackupRequired();
+        boolean fReply = partsDefer == null;
+        if (fReply)
             {
-            // nothing to defer; we can reply right away
-            msgBackup.forwardOrReply(msgBackup);
+            if (!fWait || parts.isEmpty())
+                {
+                msgBackup.forwardOrReply(msgBackup);
+                }
             }
         else
             {
@@ -8855,6 +8872,10 @@ public abstract class PartitionedService
             BackupOperation operation = createBackupOperation(msgBackup, partsSkip);
             if (operation == null)
                 {
+                if (fWait && fReply)
+                    {
+                    msgBackup.forwardOrReply(msgBackup);
+                    }
                 msgBackup.doBackup(partsSkip);
                 msgBackup.skipPartitions(parts);
 
@@ -8867,7 +8888,7 @@ public abstract class PartitionedService
                 }
             else
                 {
-                submitBackupOperation(operation, parts, () ->
+                submitBackupOperation(operation, parts, fWait && fReply ? msgBackup : null, () ->
                     {
                     msgBackup.skipPartitions(parts);
 
@@ -8875,6 +8896,14 @@ public abstract class PartitionedService
                     for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                         {
                         getPartitionControl(iPart).getVersionCounter().incrementAndGet();
+                        }
+                    if (fWait)
+                        {
+                        msgBackup.recordJournalCommit(parts.cardinality());
+                        if (fReply)
+                            {
+                            msgBackup.forwardOrReply(msgBackup);
+                            }
                         }
                     for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                         {
@@ -8885,6 +8914,18 @@ public abstract class PartitionedService
             }
         }
     
+    /**
+     * Whether synchronous direct journal backups require a commit response.
+     * The property is local to each storage member. An ordinary delivery
+     * response cannot satisfy an enabled primary.
+     *
+     * @return true if the service requires journal commit acknowledgments
+     */
+    protected boolean isJournalBackupRequired()
+        {
+        return f_fRequireJournalBackup && !isAsyncBackup() && !isScheduledBackups();
+        }
+
     /**
      * An optional worker phase and its service-thread bookkeeping phase.
      * A null operation keeps the existing inline backup path.
@@ -8904,9 +8945,10 @@ public abstract class PartitionedService
      * mutations and deferred actions are confined to the service thread.
      * Partition locks may inspect the table from workers.
      */
-    protected void submitBackupOperation(BackupOperation operation, PartitionSet parts, Runnable completed)
+    protected void submitBackupOperation(BackupOperation operation, PartitionSet parts,
+            BackupRequest awaitingReply, Runnable completed)
         {
-        PendingBackup pending = new PendingBackup(operation, completed);
+        PendingBackup pending = new PendingBackup(operation, awaitingReply, completed);
         for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
             {
             PartitionControl control = getPartitionControl(part);
@@ -8974,6 +9016,13 @@ public abstract class PartitionedService
             }
         if (!valid)
             {
+            // a stale completion on a live member must release the poll without
+            // certifying the write. A deferred slice still has its own replay.
+            BackupRequest request = pending.awaitingReply;
+            if (request != null && !isExiting() && getServiceState() < SERVICE_STOPPING)
+                {
+                request.forwardOrReply(request);
+                }
             drainDeferredBackupActions();
             return;
             }
@@ -9131,13 +9180,15 @@ public abstract class PartitionedService
 
     protected static class PendingBackup
         {
-        PendingBackup(BackupOperation operation, Runnable completed)
+        PendingBackup(BackupOperation operation, BackupRequest awaitingReply, Runnable completed)
             {
-            this.operation = operation;
-            this.completed = completed;
+            this.operation     = operation;
+            this.awaitingReply = awaitingReply;
+            this.completed     = completed;
             }
 
         final BackupOperation operation;
+        final BackupRequest awaitingReply;
         final Runnable completed;
         final Map<Integer, PartitionControl> controls = new HashMap<>();
         final Map<Integer, Long> versions = new HashMap<>();
@@ -9146,6 +9197,7 @@ public abstract class PartitionedService
         Throwable failure;
         }
 
+    private final boolean f_fRequireJournalBackup = Config.getBoolean("coherence.distributed.requireJournalBackup");
     private final Map<Integer, PendingBackup> m_mapPendingBackup = new ConcurrentHashMap<>();
     private final ThreadLocal<PendingBackup> m_tloBackupOperation = new ThreadLocal<>();
     private final java.util.ArrayDeque<Runnable> m_queueDeferredBackupActions = new java.util.ArrayDeque<>();

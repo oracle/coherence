@@ -446,15 +446,15 @@ under the persistence environment's `<backup-directory>`:
 <distributed-scheme>
   <scheme-name>orders-distributed</scheme-name>
   <service-name>OrdersService</service-name>
+  <backup-storage>
+    <type>journal</type>
+  </backup-storage>
   <backing-map-scheme>
     <local-scheme/>           <!-- or <journal-scheme/> -->
   </backing-map-scheme>
   <persistence>
     <environment>journal-active-backup</environment>
   </persistence>
-  <backup-storage>
-    <type>journal</type>
-  </backup-storage>
   <autostart>true</autostart>
 </distributed-scheme>
 ----
@@ -481,11 +481,11 @@ below are equivalent:
 ----
 <!-- Explicit -->
 <distributed-scheme>
-  <backing-map-scheme><journal-scheme/></backing-map-scheme>
-  <persistence><environment>journal-active-backup</environment></persistence>
   <backup-storage>
     <type>journal</type>
   </backup-storage>
+  <backing-map-scheme><journal-scheme/></backing-map-scheme>
+  <persistence><environment>journal-active-backup</environment></persistence>
 </distributed-scheme>
 
 <!-- Auto-paired (equivalent) -->
@@ -498,11 +498,37 @@ below are equivalent:
 You can still override the auto-pair by specifying a different
 `<backup-storage>` (for example, `<type>on-heap</type>`) explicitly.
 
-===== Order of `<persistence>` and `<backup-storage>`
+Place `<backup-storage>` before `<backing-map-scheme>` and `<persistence>`
+in the distributed scheme.
 
-The Coherence cache-configuration schema requires `<persistence>` to appear
-before `<backup-storage>` inside `<distributed-scheme>`. The cache factory
-will fail to parse the configuration otherwise.
+===== Wait for a journal backup commit
+
+By default, a synchronous cache write can return as soon as the backup
+receives the update. The backup worker can still be writing to disk.
+Disabling `coherence.distributed.busOptimizedBackup` alone leaves this
+behavior in place.
+
+To wait for a direct journal backup, configure at least one backup, leave
+asynchronous and scheduled backups disabled, and start *every storage
+member* with `-Dcoherence.distributed.requireJournalBackup=true`. The
+property defaults to `false`. Enable it only after upgrading all storage
+members. Setting it on a storage-disabled client alone has no effect.
+
+For a mutation such as `put`, `invoke`, `putAll` or `remove`, each backup
+worker synchronizes the journal extents it changes before acknowledging
+the operation. This applies even if the journal normally buffers writes.
+The caller waits for the backup chain, so each additional backup can
+increase write latency. The property leaves the primary's persistence
+settings unchanged. To require two durable copies, configure synchronous
+writes on a persistent primary as well. A transient primary still has
+only the backup's durable copy and retains its existing restart behavior.
+
+If a backup is unavailable or the primary cannot confirm a commit, a
+write can fail even though the primary has applied it. Check the outcome
+before retrying an operation such as an increment. The property does
+not make a multi-partition operation atomic or change recovery rules.
+It has no effect on ordinary backup maps, including those that the service
+persists separately.
 
 == Choosing Between the Modes
 

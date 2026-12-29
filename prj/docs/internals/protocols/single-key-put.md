@@ -158,17 +158,35 @@ delta means no difference. `Binary.EMPTY` marks removal. Track the
 replication version separately from `MapEventVersion`, which maintains
 listener version continuity if the backup takes over.
 
-**An acknowledgment has a specific scope.** The backup calls
+**By default, delivery is sufficient.** The backup calls
 [forwardOrReply](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/message/requestMessage/ChainedRequest.java) before applying the update.
 On an eligible last hop, [BackupRequest.Poll.prepareDispatch](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/net/message/requestMessage/chainedRequest/BackupRequest.java)
 allows a MessageBus delivery notification to close the poll. Neither
 signal proves that the backup has finished applying the change in
 memory or writing it to disk.
 
-With no assigned backup, the primary can publish without a backup poll.
+With no assigned backup, the primary can normally publish without a backup poll.
 An asynchronous backup does not hold the response for its completion.
 Scheduled backups collect keys for later transfer and have different
 [replay limits](ownership-change.md#what-can-be-replayed).
+
+### Wait for a direct journal backup
+
+With `coherence.distributed.requireJournalBackup=true` on all storage
+members, a synchronous direct journal backup takes a different path.
+The primary requires an explicit commit count in the chain response.
+A delivery notification cannot close that poll. On each backup, the
+worker applies the mutation and synchronizes the affected journal
+extents. The service thread validates ownership, completes bookkeeping
+and advances the partition version before forwarding or replying.
+For a bulk request, follow each deferred partition through
+`processBackupMulti` before counting that member's confirmation.
+
+A missing reply or a delivery-only reply cannot supply a confirmation.
+The primary can report an incomplete operation after applying the
+mutation. Check the [journal backup settings](../../core/01_unified_persistence.adoc)
+and compare the blocked sync tests in
+[JournalBackupIoTests](../../../test/functional/persistence/src/main/java/persistence/JournalBackupIoTests.java).
 
 ## Separate event delivery from the return value
 

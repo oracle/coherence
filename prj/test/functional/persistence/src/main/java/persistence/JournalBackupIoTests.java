@@ -22,6 +22,8 @@ import com.tangosol.net.NamedCache;
 import com.tangosol.persistence.AbstractPersistenceManager;
 import com.tangosol.persistence.journal.JournalPersistenceEnvironment;
 import com.tangosol.persistence.journal.JournalPersistenceManager;
+import com.tangosol.util.Filters;
+import com.tangosol.util.Processors;
 
 import java.io.File;
 import java.io.IOException;
@@ -62,6 +64,19 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
     @Test public void shouldStopDirectStorageWhenFailureModeDisablesPersistence() throws Exception
         {exercise("putAll", "disabled-failure");}
 
+    @Test public void shouldWaitForJournalCommitWithTransientPrimary() throws Exception
+        {exercise("all", "commit");}
+    @Test public void shouldWaitForJournalCommitWithPersistentPrimaryAndBusOptimizationDisabled() throws Exception
+        {exercise("all", "commit-persistent");}
+    @Test public void shouldForceSyncAndWaitForLastBackupInChain() throws Exception
+        {exercise("all", "commit-chain");}
+    @Test public void shouldRejectDeliveryOnlyAndUnassignedBackups() throws Exception
+        {exercise("put", "commit-mixed");}
+    @Test public void shouldFailSingleWriteWhenBackupSyncFails() throws Exception
+        {exercise("put", "commit-failure");}
+    @Test public void shouldFailBulkWriteWhenBackupSyncFails() throws Exception
+        {exercise("putAll", "commit-failure");}
+
     private void exercise(String operation, String mode) throws Exception
         {
         File root = FileHelper.createTempDir();
@@ -78,15 +93,28 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
             System.setProperty("coherence.distributed.localstorage", "false");
             System.setProperty("coherence.override", "journal-backup-io-override.xml");
             System.setProperty("coherence.cacheconfig", "journal-backup-io-cache-config.xml");
-            for (int i = 0; i < 2; i++)
+            int backups = mode.equals("commit-chain") ? 2 : 1;
+            System.setProperty("test.backup.io.count", Integer.toString(backups));
+            System.setProperty("test.backup.io.transient", Boolean.toString(!mode.equals("commit-persistent")));
+            for (int i = 0; i <= backups; i++)
                 {
                 Properties props = new Properties();
                 for (String key : List.of("coherence.cluster", "coherence.localhost", "coherence.wka",
-                        "coherence.ttl", "coherence.override"))
+                        "coherence.ttl", "coherence.override", "test.backup.io.count", "test.backup.io.transient"))
                     props.setProperty(key, System.getProperty(key));
                 props.setProperty("coherence.distributed.localstorage", "true");
                 props.setProperty("coherence.distribution.2server", "false");
                 props.setProperty("coherence.management", "none");
+                props.setProperty("coherence.distributed.requireJournalBackup", Boolean.toString(
+                        mode.startsWith("commit") && (!mode.equals("commit-mixed") || i == 0)));
+                if (mode.equals("commit-persistent"))
+                    {
+                    props.setProperty("coherence.distributed.busOptimizedBackup", "false");
+                    }
+                if (mode.equals("commit-chain"))
+                    {
+                    props.setProperty("test.backup.io.write-sync", "false");
+                    }
                 props.setProperty("coherence.log.level", "3");
                 props.setProperty("test.backup.io.threads", mode.equals("no-workers") ? "0" : "6");
                 props.setProperty("test.backup.io.failure-mode",
@@ -100,19 +128,35 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
             setFactory(factory);
             NamedCache<String, String> cache = factory.ensureCache("backup-io", null);
             DistributedCacheService service = (DistributedCacheService) cache.getCacheService();
-            waitUntil(() -> service.getOwnershipEnabledMembers().size() == 2);
+            waitUntil(() -> service.getOwnershipEnabledMembers().size() == backups + 1);
             AbstractRollingRestartTest.waitForNoOrphans(service);
             AbstractRollingRestartTest.waitForBalanced(service);
+            if (mode.equals("commit-mixed"))
+                {
+                CoherenceClusterMember backup = members.get(1);
+                List<String> keys = keysByPartition(service, 1, backup.getLocalMemberId()).values().iterator().next();
+                String first = keys.get(0), second = keys.get(1);
+                assertUnconfirmed(() -> cache.put(first, "delivery-only"));
+                assertEquals("delivery-only", cache.get(first));
+
+                stopCacheServer(backup.getName(), false);
+                waitUntil(() -> service.getOwnershipEnabledMembers().size() == 1);
+                assertUnconfirmed(() -> cache.put(first, "unassigned"));
+                assertUnconfirmed(() -> cache.putAll(Map.of(first, "bulk", second, "bulk")));
+                return;
+                }
+            if (mode.startsWith("commit"))
+                {
+                for (CoherenceClusterMember member : members)
+                    {
+                    checkCommit(cache, service, member, backups, operation);
+                    if (mode.endsWith("failure")) break;
+                    }
+                return;
+                }
             CoherenceClusterMember backup = members.get(1);
             int backupId = backup.getLocalMemberId();
-            Map<Integer, List<String>> keys = new TreeMap<>();
-            for (int i = 0; i < 2000; i++)
-                {
-                String key = "key"+i;
-                int part = service.getKeyPartitioningStrategy().getKeyPartition(key);
-                if (service.getBackupOwner(part, 1).getId() == backupId)
-                    keys.computeIfAbsent(part, ignored -> new ArrayList<>()).add(key);
-                }
+            Map<Integer, List<String>> keys = keysByPartition(service, 1, backupId);
             Iterator<Integer> parts = keys.keySet().iterator();
             int a = parts.next(), b = parts.next();
             String first = keys.get(a).get(0), witness = keys.get(a).get(1), other = keys.get(b).get(0);
@@ -124,18 +168,7 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
             long initialB = primary.invoke(() -> grid().getPartitionControl(b).getVersionCounter().get());
             waitUntil(() -> backup.invoke(() -> serviceVersion(a)) == initialA
                     && backup.invoke(() -> serviceVersion(b)) == initialB);
-            backup.invoke(() ->
-                {
-                s_grid = grid();
-                s_control = s_grid.getPartitionControl(a);
-                s_partition = a;
-                s_entered = new CountDownLatch(1);
-                s_release = new CountDownLatch(1);
-                s_synced = new CountDownLatch(1);
-                s_fail = mode.endsWith("failure");
-                s_armed.set(true);
-                return true;
-                });
+            arm(backup, a, mode.endsWith("failure"));
             CompletableFuture<?> firstWrite = switch (operation)
                 {
                 case "put" -> cache.async().put(first, "fresh");
@@ -230,6 +263,132 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
             }
         }
 
+    private static Map<Integer, List<String>> keysByPartition(DistributedCacheService service, int index, int id)
+        {
+        Map<Integer, List<String>> keys = new TreeMap<>();
+        for (int i = 0; i < 2000; i++)
+            {
+            String key = "key" + i;
+            int part = service.getKeyPartitioningStrategy().getKeyPartition(key);
+            if (service.getBackupOwner(part, index).getId() == id)
+                keys.computeIfAbsent(part, ignored -> new ArrayList<>()).add(key);
+            }
+        return keys;
+        }
+
+    private static void assertUnconfirmed(Runnable action)
+        {
+        try
+            {
+            action.run();
+            fail("write returned without a confirmed journal backup");
+            }
+        catch (RuntimeException expected)
+            {
+            assertUnconfirmedCause(expected);
+            }
+        }
+
+    private static void assertUnconfirmedCause(Throwable failure)
+        {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause())
+            {
+            if (String.valueOf(cause.getMessage()).contains("Journal backup commit was not confirmed"))
+                {
+                return;
+                }
+            }
+        throw new AssertionError("unexpected failure", failure);
+        }
+
+    private static void arm(CoherenceClusterMember backup, int partition, boolean fail)
+        {
+        backup.invoke(() ->
+            {
+            s_grid = grid();
+            s_control = s_grid.getPartitionControl(partition);
+            s_partition = partition;
+            s_entered = new CountDownLatch(1);
+            s_release = new CountDownLatch(1);
+            s_synced = new CountDownLatch(1);
+            s_fail = fail;
+            s_armed.set(true);
+            return true;
+            });
+        }
+
+    /** Exercise synchronous client calls while the last backup is inside the real commit. */
+    private static void checkCommit(NamedCache<String, String> cache, DistributedCacheService service,
+            CoherenceClusterMember backup, int index, String operation) throws Exception
+        {
+        int id = backup.getLocalMemberId();
+        Map<Integer, List<String>> keys = keysByPartition(service, index, id);
+        Iterator<Integer> parts = keys.keySet().iterator();
+        int a = parts.next(), b = parts.next();
+        String first = keys.get(a).get(0), witness = keys.get(a).get(1), other = keys.get(b).get(0);
+        boolean failure = !operation.equals("all");
+        List<String> operations = failure ? List.of(operation) : List.of("put", "invoke", "putAll", "remove");
+        for (String op : operations)
+            {
+            String value = op + "-" + id;
+            cache.putAll(Map.of(first, "old", witness, "old"));
+            long initial = backup.invoke(() -> serviceVersion(a));
+            arm(backup, a, failure);
+            CompletableFuture<Void> call = CompletableFuture.runAsync(() ->
+                {
+                switch (op)
+                    {
+                    case "put" -> cache.put(first, value);
+                    case "invoke" -> cache.invoke(first, Processors.put(Filters.always(), value));
+                    case "putAll" -> cache.putAll(Map.of(first, value, witness, value));
+                    case "remove" -> cache.remove(first);
+                    default -> throw new AssertionError(op);
+                    }
+                });
+            try
+                {
+                waitUntil(() -> backup.invoke(() -> s_entered.getCount() == 0) || call.isDone());
+                assertEquals("backup never reached sync for " + op, 0L, (long) backup.invoke(() -> s_entered.getCount()));
+                assertFalse(backup.invoke(() -> s_onService));
+                cache.async().put(other, value).get(10, TimeUnit.SECONDS);
+                try
+                    {
+                    call.get(300, TimeUnit.MILLISECONDS);
+                    fail(op + " returned while the backup sync was blocked");
+                    }
+                catch (TimeoutException expected) {}
+                assertEquals(initial, (long) backup.invoke(() -> serviceVersion(a)));
+                assertEquals(1L, (long) backup.invoke(() -> s_release.getCount()));
+                }
+            finally
+                {
+                backup.invoke(() -> {s_release.countDown(); return true;});
+                }
+            if (failure)
+                {
+                try
+                    {
+                    call.get(30, TimeUnit.SECONDS);
+                    fail("backup departure was treated as a successful commit");
+                    }
+                catch (ExecutionException expected)
+                    {
+                    assertUnconfirmedCause(expected);
+                    }
+                assertEquals(1L, (long) backup.invoke(() -> s_synced.getCount()));
+                assertEquals(initial, (long) backup.invoke(() -> s_control.getVersionCounter().get()));
+                }
+            else
+                {
+                call.get(10, TimeUnit.SECONDS);
+                assertEquals(0L, (long) backup.invoke(() -> s_synced.getCount()));
+                assertEquals(initial + 1, (long) backup.invoke(() -> serviceVersion(a)));
+                assertEquals(op.equals("remove") ? null : value, cache.get(first));
+                assertEquals(op.equals("putAll") ? value : "old", cache.get(witness));
+                }
+            }
+        }
+
     /** Return a version through a service-thread callback, proving the dispatcher is responsive. */
     private static long serviceVersion(int partition) throws Exception
         {
@@ -287,7 +446,8 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
     private static PartitionJournalConfig config()
         {
         return new PartitionJournalConfig().setBlockSize(4096).setBufferedAppendThreshold(4096)
-                .setMaximumFileSize(8L * 1024 * 1024).setWriteSynchronous(true);
+                .setMaximumFileSize(8L * 1024 * 1024).setWriteSynchronous(
+                        Boolean.parseBoolean(System.getProperty("test.backup.io.write-sync", "true")));
         }
 
     private static PartitionedCache grid()
