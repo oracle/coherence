@@ -62,6 +62,7 @@ import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
 import com.tangosol.util.Filters;
 import com.tangosol.util.InvocableMap.EntryProcessor;
+import com.tangosol.util.filter.LimitFilter;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 
@@ -269,7 +270,15 @@ public class HelidonNamedCacheService
 
             if (comparator == null)
                 {
-                holder.getAsyncCache().entrySet(filter, holder.entryConsumer(safeObserver)).join();
+                if (filter instanceof LimitFilter)
+                    {
+                    // async queries use invokeAll, which does not support LimitFilter
+                    holder.getCache().entrySet(filter).forEach(holder.entryConsumer(safeObserver));
+                    }
+                else
+                    {
+                    holder.getAsyncCache().entrySet(filter, holder.entryConsumer(safeObserver)).join();
+                    }
                 safeObserver.onCompleted();
                 }
             else
@@ -550,7 +559,14 @@ public class HelidonNamedCacheService
             Filter<Binary>   filter     = ensureFilter(request.getFilter(), serializer);
             Consumer<Binary> callback   = holder.binaryConsumer(safeObserver);
 
-            holder.getAsyncCache().keySet(filter, callback).join();
+            if (filter instanceof LimitFilter)
+                {
+                holder.getCache().keySet(filter).forEach(callback);
+                }
+            else
+                {
+                holder.getAsyncCache().keySet(filter, callback).join();
+                }
             }
         catch (Throwable t)
             {
@@ -872,7 +888,14 @@ public class HelidonNamedCacheService
             if (comparator == null)
                 {
                 Consumer<Binary> callback = holder.binaryConsumer(safeObserver);
-                cache.values(filter, callback).join();
+                if (filter instanceof LimitFilter)
+                    {
+                    holder.getCache().values(filter).forEach(callback);
+                    }
+                else
+                    {
+                    cache.values(filter, callback).join();
+                    }
                 }
             else
                 {
