@@ -103,6 +103,62 @@ public class JournalPersistenceManagerTest
     // ----- test methods ---------------------------------------------------
 
     @Test
+    public void shouldSynchronizeEveryExtentOfAnAsynchronousReplacement() throws Exception
+        {
+        File data = FileHelper.createTempDir();
+        AtomicInteger syncs = new AtomicInteger();
+        JournalPersistenceManager manager = new JournalPersistenceManager(data, m_fileTrash, null)
+            {
+            @Override
+            protected void syncJournal(PartitionJournal journal) throws IOException
+                {
+                super.syncJournal(journal);
+                syncs.incrementAndGet();
+                }
+            };
+        try
+            {
+            manager.setJournalConfig(new PartitionJournalConfig().setWriteSynchronous(false));
+            var store = manager.open(TEST_STORE_ID, null);
+            for (long extent : new long[] {0, 1, 2})
+                {
+                store.ensureExtent(extent);
+                store.store(extent, new Binary(new byte[] {1}), new Binary(new byte[] {2}), null);
+                }
+            assertEquals(0, syncs.get());
+            manager.sync(store);
+            assertEquals(3, syncs.get());
+            manager.close(TEST_STORE_ID);
+            org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> manager.sync(store));
+            }
+        finally
+            {
+            manager.release();
+            FileHelper.deleteDir(data);
+            }
+        }
+
+    @Test
+    public void shouldNotSynchronizeAStoreFromAnotherManager() throws Exception
+        {
+        File data = FileHelper.createTempDir();
+        JournalPersistenceManager manager = new JournalPersistenceManager(data, m_fileTrash, null);
+        try
+            {
+            var own = manager.open(TEST_STORE_ID, null);
+            var other = m_manager.open(TEST_STORE_ID, null);
+            org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> manager.sync(other));
+            assertTrue(own.isOpen());
+            assertTrue(other.isOpen());
+            }
+        finally
+            {
+            manager.release();
+            FileHelper.deleteDir(data);
+            }
+        }
+
+    @Test
     public void shouldLimitSynchronousWritesToBackupWorkerAndRestoreAfterFailure()
             throws Exception
         {
