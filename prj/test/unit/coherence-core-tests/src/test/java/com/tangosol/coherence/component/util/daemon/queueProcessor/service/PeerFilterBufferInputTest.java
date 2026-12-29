@@ -99,6 +99,8 @@ public class PeerFilterBufferInputTest
             {
             assertNotNull(original.getObjectInputFilter());
             assertSame(original.getObjectInputFilter(), filtered.getObjectInputFilter());
+            assertTrue(original.isObjectInputFilterSet());
+            assertTrue(filtered.isObjectInputFilterSet());
             }
         }
 
@@ -112,6 +114,7 @@ public class PeerFilterBufferInputTest
         ReadBuffer.BufferInput filtered = peer(true).filterBufferInput(original);
 
         assertSame(original.getObjectInputFilter(), filtered.getObjectInputFilter());
+        assertTrue(filtered.isObjectInputFilterSet());
         assertThrows(IllegalStateException.class,
                 () -> filtered.setObjectInputFilter(DefaultObjectInputFilter.create()));
         assertThrows(InvalidClassException.class, () -> reader(filtered).readMap(-1, new HashMap<>()));

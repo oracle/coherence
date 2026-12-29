@@ -682,6 +682,12 @@ public abstract class AbstractReadBuffer
             }
 
         @Override
+        public final boolean isObjectInputFilterSet()
+            {
+            return m_fInputFilterSet;
+            }
+
+        @Override
         public final synchronized void setObjectInputFilter(Object oInputFilter)
             {
             Object         oInputFilterCurrent = m_oInputFilter;
