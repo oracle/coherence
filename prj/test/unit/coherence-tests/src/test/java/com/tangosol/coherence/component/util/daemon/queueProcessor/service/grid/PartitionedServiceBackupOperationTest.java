@@ -39,6 +39,151 @@ import static org.mockito.Mockito.*;
 public class PartitionedServiceBackupOperationTest
     {
     @Test
+    public void shouldDelaySuspensionUntilBackupQuorumIsDurable() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = new Service();
+            service.requireCommit = requireCommit;
+            var polls = mock(com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid.PollArray.class);
+            when(polls.getFirstIndex()).thenReturn(1L);
+            service.polls(polls);
+            service.setSuspendPollLimit(new AtomicLong(0));
+            var store = mock(com.oracle.coherence.persistence.PersistentStore.class);
+            when(service.persistence.getBackupManager()).thenReturn(
+                    mock(com.tangosol.persistence.journal.JournalPersistenceManager.class));
+            when(store.isOpen()).thenReturn(true);
+            service.control(0).setPersistentBackupStore(store);
+            assertTrue(service.isSuspendedFully());
+
+            service.persistBackupQuorum(new com.tangosol.util.Binary(new byte[]{1}));
+            assertFalse("quorum write is still queued", service.isSuspendedFully());
+            service.runWorker();
+            assertFalse("write completion is not yet applied", service.isSuspendedFully());
+            service.complete();
+            assertTrue(service.isSuspendedFully());
+            }
+        }
+
+    @Test
+    public void shouldDelaySuspensionWhenDeferredLifecycleStartsAnotherWrite() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = suspendedService();
+            service.requireCommit = requireCommit;
+            service.single(0, 1).onReceived();
+            service.deferBackupAction((PartitionSet) null, () -> service.single(1, 1).onReceived());
+            assertFalse(service.isSuspendedFully());
+            service.runWorker();
+            service.complete();
+            assertFalse("deferred action dispatched another write", service.isSuspendedFully());
+            service.runWorker();
+            assertFalse("second completion is still queued", service.isSuspendedFully());
+            service.complete();
+            assertTrue(service.isSuspendedFully());
+            assertEquals(List.of("0:1", "1:1"), service.published);
+            }
+        }
+
+    @Test
+    public void shouldStopAfterBackupQuorumWriteFailsDuringSuspension() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = suspendedService();
+            service.requireCommit = requireCommit;
+            service.stopOnFailure = true;
+            var store = mock(com.oracle.coherence.persistence.PersistentStore.class);
+            when(service.persistence.getBackupManager()).thenReturn(
+                    mock(com.tangosol.persistence.journal.JournalPersistenceManager.class));
+            when(store.isOpen()).thenReturn(true);
+            var failure = new PersistenceException("quorum force failed");
+            doThrow(failure).when(store).store(anyLong(), any(), any(), any());
+            service.control(0).setPersistentBackupStore(store);
+            service.persistBackupQuorum(new com.tangosol.util.Binary(new byte[]{1}));
+            service.runWorker();
+            assertFalse(service.isSuspendedFully());
+            service.complete();
+            assertSame(failure, service.handled);
+            verify(service.persistence).onActivePersistenceFailure(failure);
+            assertTrue("failed persistence must stop the service", service.stopped);
+            assertFalse(service.pending(0));
+            assertTrue(service.published.isEmpty());
+            }
+        }
+
+    private static Service suspendedService()
+        {
+        Service service = new Service();
+        var polls = mock(com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid.PollArray.class);
+        when(polls.getFirstIndex()).thenReturn(1L);
+        service.polls(polls);
+        service.setSuspendPollLimit(new AtomicLong(0));
+        return service;
+        }
+
+    @Test
+    public void shouldOrderBackupQuorumWithWritesAndLifecycleActions() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = new Service();
+            service.requireCommit = requireCommit;
+            var manager = mock(com.tangosol.persistence.journal.JournalPersistenceManager.class);
+            var store = mock(com.oracle.coherence.persistence.PersistentStore.class);
+            when(service.persistence.getBackupManager()).thenReturn(manager);
+            when(store.isOpen()).thenReturn(true);
+            service.control(0).setPersistentBackupStore(store);
+            var first = new com.tangosol.util.Binary(new byte[]{1});
+            var second = new com.tangosol.util.Binary(new byte[]{2});
+            doAnswer(call ->
+                {
+                service.writes.add("quorum:" + call.getArgument(2));
+                return null;
+                }).when(store).store(anyLong(), any(), any(), any());
+
+            service.single(0, 1).onReceived();
+            service.persistBackupQuorum(first);
+            service.persistBackupQuorum(second);
+            new Runnable()
+                {
+                public void run()
+                    {
+                    if (!service.deferBackupAction(0, this))
+                        service.writes.add("lifecycle");
+                    }
+                }.run();
+            assertEquals(1, service.workers.size());
+            service.drain();
+            assertEquals(List.of("0:1", "quorum:" + first, "quorum:" + second, "lifecycle"), service.writes);
+            assertEquals(1, service.version(0));
+            assertFalse(service.pending(0));
+            }
+        }
+
+    @Test
+    public void shouldNotPersistQuorumToReleasedBackup() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = new Service();
+            service.requireCommit = requireCommit;
+            var store = mock(com.oracle.coherence.persistence.PersistentStore.class);
+            when(service.persistence.getBackupManager()).thenReturn(
+                    mock(com.tangosol.persistence.journal.JournalPersistenceManager.class));
+            when(store.isOpen()).thenReturn(true);
+            service.control(0).setPersistentBackupStore(store);
+            service.single(0, 1).onReceived();
+            service.deferBackupAction(0, () -> service.controls.remove(0));
+            service.persistBackupQuorum(new com.tangosol.util.Binary(new byte[]{1}));
+            service.drain();
+            verifyNoInteractions(store);
+            assertEquals(List.of("0:1"), service.writes);
+            }
+        }
+
+    @Test
     public void shouldKeepEarlyReplyByDefault()
         {
         Service service = new Service();
@@ -310,6 +455,50 @@ public class PartitionedServiceBackupOperationTest
         assertEquals(1, service.version(0));
         assertEquals(1, service.getOwnershipVersion(0));
         assertEquals(List.of("0:1"), service.published);
+        }
+
+    @Test
+    public void shouldRetainBackupCreationGuidAcrossPrimaryOnlyHandoff()
+        {
+        int[][] assignments = {{2, 1}, {2, 1}, {2, 1}};
+        Service service = new Service()
+            {
+            @Override public int[][] getPartitionAssignments() {return assignments;}
+            @Override protected int[][] assignPartitionOwner(int part, int backup, int owner)
+                {
+                assignments[part][backup] = owner;
+                return assignments;
+                }
+            };
+        service.setBackupCount(1);
+        service.setOwnershipVersion(0, 2);
+        when(service.members.getMember(1)).thenReturn(service.member);
+        when(service.members.getMember(3)).thenReturn(mock(Member.class));
+        var store = mock(com.oracle.coherence.persistence.PersistentStore.class);
+        when(store.getId()).thenReturn("0-3-a-1");
+        when(store.isOpen()).thenReturn(true);
+        Control control = service.control(0);
+        control.setPersistentBackupStore(store);
+        assertSame(store, control.ensurePersistentStore(null, false, true));
+
+        VersionedOwnership previous = new VersionedOwnership(1, 2);
+        previous.setOwner(0, 2);
+        previous.setOwner(1, 1);
+        VersionedOwnership updated = new VersionedOwnership(1, 4);
+        updated.setOwner(0, 3);
+        updated.setOwner(1, 1);
+        var event = mock(com.tangosol.util.MapEvent.class);
+        when(event.getKey()).thenReturn(0);
+        when(event.getOldValue()).thenReturn(previous);
+        when(event.getNewValue()).thenReturn(updated);
+        service.onPartitionConfigUpdate(event);
+
+        assertEquals(3, assignments[0][0]);
+        assertEquals(1, assignments[0][1]);
+        assertEquals(4, service.getOwnershipVersion(0));
+        assertSame(store, control.ensurePersistentStore(null, false, true));
+        assertSame(store, control.ensureOpenPersistentStore(null, false, true));
+        assertEquals("0-3-a-1", store.getId());
         }
 
     @Test
@@ -640,9 +829,20 @@ public class PartitionedServiceBackupOperationTest
             return super.instantiateMessage(name);
             }
         @Override protected void dispatchBackupOperation(Runnable operation) {workers.add(operation);}
-        @Override protected void onBackupOperationFailure(Throwable error) {handled = error;}
+        @Override protected void onBackupOperationFailure(Throwable error)
+            {
+            handled = error;
+            if (stopOnFailure) super.onBackupOperationFailure(error);
+            }
+        @Override public void stop() {stopped = true;}
         @Override public Continuations getContinuations() {return continuations;}
+        @Override public PersistenceControl getPersistenceControl() {return persistence;}
         @Override public int getPartitionCount() {return 17;}
+        @Override public PartitionSet getOwnedPartitions(com.tangosol.net.Member member) {return new PartitionSet(17);}
+        @Override public PartitionedService.PartitionControl[] getPartitionControl() {return new PartitionedService.PartitionControl[17];}
+        @Override public boolean isOwnershipEnabled() {return false;}
+        @Override public com.tangosol.util.LongArray getStorageArray() {return new com.tangosol.util.SparseArray();}
+
         @Override public int getOwnershipVersion(int part) {return ownershipVersion;}
         @Override public void setOwnershipVersion(int part, int version) {ownershipVersion = version;}
         @Override public void onPrimaryOwnershipChanged(int part) {}
@@ -658,6 +858,7 @@ public class PartitionedServiceBackupOperationTest
         @Override protected void releasePartition(int part, int backup) {released++;}
         @Override protected int[][] assignPartitionOwner(int part, int backup, int owner) {return getPartitionAssignments();}
 
+        void polls(com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid.PollArray polls) {setPollArray(polls);}
         Control control(int part) {return controls.get(part);}
         boolean pending(int part) {return isBackupApplicationPending(part);}
         long version(int part) {return control(part).getVersionCounter().get();}
@@ -683,11 +884,13 @@ public class PartitionedServiceBackupOperationTest
         final List<String> writes = new CopyOnWriteArrayList<>();
         final List<String> published = new ArrayList<>();
         final Continuations continuations = mock(Continuations.class);
+        final PersistenceControl persistence = mock(PersistenceControl.class);
         final Member member = mock(Member.class);
         final ServiceMemberSet members = mock(ServiceMemberSet.class);
         Runnable block;
         PersistenceException failure;
         Throwable handled;
+        boolean stopOnFailure;
         boolean requireCommit;
         boolean stopping;
         boolean stopped;

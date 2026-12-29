@@ -14,6 +14,7 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
+import com.tangosol.io.journal2.JournalRecoveryGuard;
 import com.tangosol.net.BackingMapManagerContext;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.Coherence;
@@ -22,6 +23,7 @@ import com.tangosol.net.NamedMap;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.net.partition.SimpleAssignmentStrategy;
 import com.tangosol.persistence.CachePersistenceHelper;
+import com.tangosol.persistence.GUIDHelper;
 import com.tangosol.util.Binary;
 
 import java.io.File;
@@ -58,6 +60,135 @@ import static org.junit.Assert.assertTrue;
 public class JournalRecoveryCleanupTests
     {
     @Test
+    public void shouldWaitForLatePrimaryBeforeColdRecovery() throws Exception
+        {
+        Path output = Files.createDirectories(Path.of("target", "test-output", "journal-cleanup"));
+        Path dir = Files.createTempDirectory(output, "late-primary-").toAbsolutePath();
+        String cluster = "JournalLatePrimary-" + UUID.randomUUID();
+        List<Process> members = new ArrayList<>();
+        try (AutoCloseable shutdown = () -> stop(members))
+            {
+            int port = findPort();
+            start(members, dir, "first", cluster, port, "seed");
+            awaitLog(dir, "seed-first", "MEMBER_READY");
+            start(members, dir, "second", cluster, port, "peer");
+            awaitLog(dir, "seed-first", "SEED_READY");
+            awaitLog(dir, "peer-second", "PEER_READY");
+            awaitSeededQuorum(dir, cluster, false);
+            stop(members);
+
+            Path primary = Stream.of("first", "second")
+                    .flatMap(name -> stores(dir, name, "active", cluster, 0).stream())
+                    .findFirst().orElseThrow();
+            String primaryMember = primary.getName(dir.getNameCount()).toString();
+            String backupMember = primaryMember.equals("first") ? "second" : "first";
+            assertEquals(1, stores(dir, backupMember, "backup", cluster, 0).size());
+            assertEquals(1, stores(dir, backupMember, "active", cluster, 1).size());
+
+            // retain the seeded image, then model a legacy backup that did not persist
+            // the last stable ownership record
+            Path backup = stores(dir, backupMember, "backup", cluster, 0).getFirst();
+            FileHelper.copyDir(backup.toFile(), dir.resolve("seeded-global-backup").toFile());
+            var manager = new com.tangosol.persistence.journal.JournalPersistenceManager(
+                    backup.getParent().toFile(), dir.resolve("legacy-trash").toFile(), "legacy-backup");
+            try
+                {
+                PersistentStore<ReadBuffer> store = manager.open(backup.getFileName().toString(), null);
+                store.erase(CachePersistenceHelper.META_EXTENT,
+                        new Binary("QUORUM".getBytes(java.nio.charset.StandardCharsets.UTF_8)), null);
+                }
+            finally
+                {
+                manager.release();
+                }
+
+            // this member has a complete physical inventory, but lacks the primary's
+            // ownership evidence. It must wait before creating a new generation.
+            port = findPort();
+            start(members, dir, "anchor", cluster, port, "anchor");
+            awaitLog(dir, "anchor-anchor", "MEMBER_READY");
+            start(members, dir, backupMember, cluster, port, "backup");
+            String backupLog = "backup-" + backupMember;
+            assertTrue("cold recovery began before the old primary supplied ownership evidence",
+                    awaitEitherLog(dir, backupLog,
+                            "missing last known ownership information for a populated journal recovery",
+                            "RETRY_RECOVERED"));
+            assertTrue(stores(dir, backupMember, "active", cluster, 0).isEmpty());
+
+            start(members, dir, primaryMember, cluster, port, "active");
+            awaitLog(dir, backupLog, "RETRY_RECOVERED");
+            stop(members);
+
+            // halt after the acknowledged updates and recover them in another process
+            port = findPort();
+            start(members, dir, "anchor", cluster, port, "anchor");
+            awaitLog(dir, "anchor-anchor", "MEMBER_READY");
+            start(members, dir, primaryMember, cluster, port, "active");
+            awaitLog(dir, "active-" + primaryMember, "MEMBER_READY");
+            start(members, dir, backupMember, cluster, port, "verify");
+            awaitLog(dir, "verify-" + backupMember, "LATE_PRIMARY_RECOVERED");
+            }
+        }
+
+    @Test
+    public void shouldRecoverAfterEarlyCleanShutdown() throws Exception
+        {
+        assertRecoveryAfterEarlyStop(true);
+        }
+
+    @Test
+    public void shouldRecoverAfterEarlyAbruptStop() throws Exception
+        {
+        assertRecoveryAfterEarlyStop(false);
+        }
+
+    private void assertRecoveryAfterEarlyStop(boolean clean) throws Exception
+        {
+        Path output = Files.createDirectories(Path.of("target", "test-output", "journal-cleanup"));
+        Path seed = Files.createTempDirectory(output, clean ? "early-clean-" : "early-abrupt-").toAbsolutePath();
+        String cluster = "JournalEarlyStop-" + UUID.randomUUID();
+        List<Process> members = new ArrayList<>();
+        try (AutoCloseable shutdown = () -> stop(members))
+            {
+            int port = findPort();
+            start(members, seed, "first", cluster, port, "seed");
+            awaitLog(seed, "seed-first", "MEMBER_READY");
+            start(members, seed, "second", cluster, port, "peer");
+            awaitLog(seed, "seed-first", "SEED_READY");
+            awaitLog(seed, "peer-second", "PEER_READY");
+
+            // stop after the acknowledged data and its replicas, without waiting for
+            // ownership stability or for a particular quorum record
+            if (clean)
+                {
+                for (Process member : members)
+                    {
+                    member.outputWriter().write("close\n");
+                    member.outputWriter().flush();
+                    }
+                for (Process member : members)
+                    {
+                    assertTrue("clean member shutdown timed out", member.waitFor(30, TimeUnit.SECONDS));
+                    assertEquals("clean member shutdown failed", 0, member.exitValue());
+                    }
+                members.clear();
+                }
+            else
+                {
+                stop(members);
+                }
+
+            Path restart = Files.createDirectory(seed.resolve("restart"));
+            for (String member : List.of("first", "second"))
+                {
+                FileHelper.copyDir(seed.resolve(member).toFile(), restart.resolve(member).toFile());
+                }
+            restart(members, restart, cluster, "first", "second");
+            awaitLog(restart, "backup-second", "RETRY_RECOVERED");
+            }
+        }
+
+    @Test
     public void shouldRetryFromRemoteBackupAfterMixedRecovery() throws Exception
         {
         assertRetryFromRemoteBackup(false);
@@ -84,6 +215,7 @@ public class JournalRecoveryCleanupTests
             start(members, seed, "second", sCluster, nPort, "peer");
             awaitLog(seed, "seed-first", "SEED_READY");
             awaitLog(seed, "peer-second", "PEER_READY");
+            awaitSeededQuorum(seed, sCluster, true);
             stop(members);
 
             // Windows can retain file handles after process exit. Prepare the damaged stores
@@ -169,6 +301,64 @@ public class JournalRecoveryCleanupTests
             }
         }
 
+    /**
+     * Wait for the tested service's ownership record before interrupting its stores.
+     * Seeded entries and another service's stability log do not establish this state.
+     */
+    private static void awaitSeededQuorum(Path dir, String cluster, boolean includeBackup)
+            throws InterruptedException
+        {
+        await("seed stores did not retain their current ownership record", () ->
+            {
+            try
+                {
+                List<Path> primaries = new ArrayList<>();
+                for (int part = 0; part < 2; part++)
+                    {
+                    int partition = part;
+                    List<Path> candidates = Stream.of("first", "second")
+                            .flatMap(name -> stores(dir, name, "active", cluster, partition).stream()).toList();
+                    if (candidates.size() != 1)
+                        return false;
+                    primaries.add(candidates.getFirst());
+                    }
+                List<Path> globals = new ArrayList<>(List.of(primaries.getFirst()));
+                if (includeBackup)
+                    {
+                    List<Path> backups = Stream.of("first", "second")
+                            .flatMap(name -> stores(dir, name, "backup", cluster, 0).stream()).toList();
+                    if (backups.size() != 1)
+                        return false;
+                    globals.add(backups.getFirst());
+                    }
+                Binary expected = null;
+                for (Path global : globals)
+                    {
+                    Binary raw = JournalRecoveryGuard.readQuorum(global, 2);
+                    if (raw == null || expected != null && !expected.equals(raw))
+                        return false;
+                    var quorum = CachePersistenceHelper.readQuorum(raw);
+                    if (quorum.getMembers().size() != 2)
+                        return false;
+                    for (int part = 0; part < 2; part++)
+                        {
+                        String guid = primaries.get(part).getFileName().toString();
+                        if (quorum.getVersions()[part] != GUIDHelper.getVersion(guid)
+                                || quorum.getOwners()[part] != GUIDHelper.getMemberId(guid))
+                            return false;
+                        }
+                    expected = raw;
+                    }
+                return true;
+                }
+            catch (IOException | RuntimeException e)
+                {
+                // a live metadata append or store retirement can race the read-only probe
+                return false;
+                }
+            });
+        }
+
     private static List<Path> stores(Path dir, String sMember, String sRole, String sCluster, int nPartition)
         {
         Path path = dir.resolve(sMember).resolve(sRole).resolve(sCluster).resolve(SERVICE);
@@ -193,7 +383,8 @@ public class JournalRecoveryCleanupTests
         InetAddress address = InetAddress.getByName("127.0.0.1");
         for (int attempt = 0; attempt < 50; ++attempt)
             {
-            try (ServerSocket socket = new ServerSocket(0, 1, address);
+            int port = java.util.concurrent.ThreadLocalRandom.current().nextInt(20000, 30000);
+            try (ServerSocket socket = new ServerSocket(port, 1, address);
                  DatagramSocket datagram = new DatagramSocket(socket.getLocalPort(), address))
                 {
                 return socket.getLocalPort();
@@ -224,7 +415,7 @@ public class JournalRecoveryCleanupTests
                 + System.getProperty("jdk.module.path", "");
         Path memberDir = dir.resolve(sMember);
         Process process = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").getPath(),
-                "-cp", sClassPath,
+                "-Djava.net.preferIPv4Stack=true", "-cp", sClassPath,
                 "-Dcoherence.cluster=" + sCluster, "-Dcoherence.wka=127.0.0.1", "-Dcoherence.localhost=127.0.0.1",
                 "-Dcoherence.clusterport=" + nPort, "-Dcoherence.management=none", "-Dcoherence.log.level=7",
                 "-Dcoherence.override=journal-sparse-recovery-override.xml",
@@ -340,6 +531,13 @@ public class JournalRecoveryCleanupTests
                         System.out.println("PEER_READY");
                         }
                     }
+                else if (sPhase.equals("verify"))
+                    {
+                    NamedMap<String, String> map = coherence.getSession().getMap("orders");
+                    assertEquals("after-retry-zero", map.get(key(service, 0)));
+                    assertEquals("after-retry", map.get(key(service, 1)));
+                    printState(service, "LATE_PRIMARY_RECOVERED");
+                    }
                 else if (sPhase.equals("backup"))
                     {
                     await("both partitions must have primary owners", () ->
@@ -361,7 +559,8 @@ public class JournalRecoveryCleanupTests
                     assertEquals("after-retry-zero", map.get(keyZero));
                     printState(service, "RETRY_RECOVERED");
                     }
-                Thread.sleep(TimeUnit.MINUTES.toMillis(2));
+                String command = new java.io.BufferedReader(new java.io.InputStreamReader(System.in)).readLine();
+                assertEquals("close", command);
                 }
             }
 

@@ -8060,9 +8060,23 @@ public class Storage
             PartitionedCache    service    = getService();
             Serializer serializer = service.getSerializer();
 
-            if (store == null || !store.isOpen())
+            if (store == null)
                 {
                 store = service.getPartitionControl(nPartition).ensureOpenPersistentStore();
+                }
+            if (store == null || !store.isOpen())
+                {
+                throw new IllegalStateException("Global metadata requires an open persistent store");
+                }
+
+            // registrations can exist even when this cache has no values in the partition
+            LongArray laCaches = store.containsExtent(com.tangosol.persistence.CachePersistenceHelper.META_EXTENT)
+                    ? com.tangosol.persistence.CachePersistenceHelper.getCacheNamesForActiveRecovery(store)
+                    : new com.tangosol.util.SparseArray();
+            if (!Base.equals(getCacheName(), laCaches.get(getCacheId())))
+                {
+                laCaches.set(getCacheId(), getCacheName());
+                com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(store, laCaches);
                 }
 
             // persist the index registrations
@@ -8143,8 +8157,22 @@ public class Storage
      */
     public void persistGlobalMetadata(int nPartition, boolean fBackup, Object oToken)
         {
-        persistGlobalMetadata(nPartition,
-                              getService().getPartitionControl(nPartition).ensurePersistentStore(null, /*fEvents*/ false, /*fBackup*/ fBackup), oToken);
+        if (!com.tangosol.persistence.CachePersistenceHelper.isGlobalPartitioningSchemePID(nPartition))
+            {
+            return;
+            }
+
+        PartitionedCache.PartitionControl control =
+                (PartitionedCache.PartitionControl) getService().getPartitionControl(nPartition);
+
+        // preserve the role's store generation before opening its lazy placeholder
+        control.ensurePersistentStore(null, /*fEvents*/ false, fBackup);
+        PersistentStore store = control.ensureOpenPersistentStore(null, /*fSeal*/ false, fBackup);
+        if (store == null || !store.isOpen())
+            {
+            throw new IllegalStateException("Global metadata requires an open persistent store");
+            }
+        persistGlobalMetadata(nPartition, store, oToken);
         }
 
     /**
