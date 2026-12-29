@@ -1193,6 +1193,128 @@ public class NamedCacheProxyProtocolIT
 
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
+    public void shouldPageLimitedEntries(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        assertLimitedQueryPages(serializerName, serializer, sScope, "entries", false, false);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPageLimitedKeys(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        assertLimitedQueryPages(serializerName, serializer, sScope, "keys", false, false);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPageLimitedValues(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        assertLimitedQueryPages(serializerName, serializer, sScope, "values", false, false);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPageSortedLimitedQueries(String serializerName, Serializer serializer, String sScope)
+            throws Exception
+        {
+        for (boolean fFilterComparator : new boolean[] {false, true})
+            {
+            assertLimitedQueryPages(serializerName, serializer, sScope, "entries", true, fFilterComparator);
+            assertLimitedQueryPages(serializerName, serializer, sScope, "values", true, fFilterComparator);
+            }
+        }
+
+    private void assertLimitedQueryPages(String serializerName, Serializer serializer, String sScope,
+                                         String sQuery, boolean fSorted, boolean fFilterComparator)
+            throws Exception
+        {
+        String                      sCacheName = ensureUniqueName("limit-pages-" + sQuery);
+        NamedCache<String, Integer> cache      = ensureEmptyCache(sScope, sCacheName);
+        int[]                       anValue    = {0, 10, 1, 2, 2, 20, 2, 3, 4};
+        for (int i = 0; i < anValue.length; i++)
+            {
+            cache.put(Integer.toString(i), anValue[i]);
+            }
+
+        List<Integer>       expected   = Arrays.asList(1, 2, 2, 2, 3, 4, 10, 20);
+        Set<String>         keys       = new LinkedHashSet<>();
+        List<Integer>       values     = new ArrayList<>();
+        Comparator<Integer> comparator = new SafeComparator<>();
+        ByteString comparatorBytes = fSorted ? BinaryHelper.toByteString(comparator, serializer) : ByteString.EMPTY;
+        for (int nPage = 0; nPage < 5; nPage++)
+            {
+            // each RPC carries a fresh filter; no server-side paging state is shared
+            LimitFilter<Integer> filter = new LimitFilter<>(Filters.greater(Extractors.identity(), 0), 2);
+            filter.setPage(nPage);
+            if (fFilterComparator)
+                {
+                filter.setComparator(comparator);
+                }
+            ByteString    filterBytes = BinaryHelper.toByteString(filter, serializer);
+            List<Integer> pageValues  = new ArrayList<>();
+            int           cExpected   = nPage == 4 ? 0 : 2;
+            TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+            StreamObserver<ProxyRequest> channel = openChannel(observer);
+            init(channel, observer, serializer, sScope);
+            int cacheId = ensureCache(channel, observer, sCacheName);
+            QueryRequest request = QueryRequest.newBuilder().setFilter(filterBytes)
+                    .setComparator(comparatorBytes).build();
+            NamedCacheRequestType type = "entries".equals(sQuery) ? NamedCacheRequestType.QueryEntries
+                    : "keys".equals(sQuery) ? NamedCacheRequestType.QueryKeys : NamedCacheRequestType.QueryValues;
+            List<NamedCacheResponse> results = sendStreamCacheRequest(channel, observer, cacheId, type, request);
+            channel.onCompleted();
+            assertThat(results.size(), is(cExpected));
+            if ("entries".equals(sQuery))
+                {
+                for (Map.Entry<String, Integer> entry : this.<String, Integer>toListOfEntries(results, serializer))
+                    {
+                    assertThat(keys.add(entry.getKey()), is(true));
+                    assertThat(entry.getValue(), is(cache.get(entry.getKey())));
+                    pageValues.add(entry.getValue());
+                    }
+                }
+            else
+                {
+                for (NamedCacheResponse response : results)
+                    {
+                    BytesValue result = unpack(response.getMessage(), BytesValue.class);
+                    if ("keys".equals(sQuery))
+                        {
+                        assertThat(keys.add(BinaryHelper.fromBytesValue(result, serializer)), is(true));
+                        }
+                    else
+                        {
+                        pageValues.add(BinaryHelper.fromBytesValue(result, serializer));
+                        }
+                    }
+                }
+            if (!"keys".equals(sQuery))
+                {
+                assertThat(pageValues.size(), is(cExpected));
+                if (fSorted)
+                    {
+                    assertThat(pageValues, is(expected.subList(nPage * 2, nPage * 2 + cExpected)));
+                    }
+                values.addAll(pageValues);
+                }
+            }
+
+        if (!"values".equals(sQuery))
+            {
+            assertThat(keys, containsInAnyOrder("1", "2", "3", "4", "5", "6", "7", "8"));
+            }
+        if (!"keys".equals(sQuery))
+            {
+            Collections.sort(values);
+            assertThat(values, is(expected));
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
     public void shouldPreserveSerializedNullValuesWhenSorting(String ignored, Serializer serializer, String sScope)
             throws Exception
         {
