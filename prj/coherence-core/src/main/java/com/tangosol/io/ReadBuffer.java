@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2021, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.io;
@@ -715,6 +715,26 @@ public interface ReadBuffer
         public default Object getObjectInputFilter()
             {
             return null;
+            }
+
+        /**
+        * Return whether the stream-specific filter has already been set.
+        * A filter inherited at construction from the JVM-wide filter or
+        * filter factory does not by itself indicate that the stream-specific
+        * filter has been set. A successful call to
+        * {@link #setObjectInputFilter(Object)}, including one that sets a null
+        * filter, does.
+        * <p>
+        * The default implementation returns false so that implementations
+        * that do not expose this state retain their existing setter behavior.
+        *
+        * @return true if the stream-specific filter has been set
+        *
+        * @since 27.01
+        */
+        public default boolean isObjectInputFilterSet()
+            {
+            return false;
             }
 
         /**
