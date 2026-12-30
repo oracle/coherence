@@ -66,7 +66,9 @@ public class MemberDrainTests
     @Test
     public void shouldRetainAcknowledgedRecords() throws Exception
         {
-        Path result = Files.createTempDirectory("member-drain-" + f_scenario + "-");
+        Path output = Path.of("target", "test-output", "MemberDrainTests").toAbsolutePath();
+        Files.createDirectories(output);
+        Path result = Files.createTempDirectory(output, f_scenario + "-backups-" + f_backups + "-");
         String classpath = Path.of(MemberDrainProcess.class.getProtectionDomain().getCodeSource().getLocation().toURI())
                 + File.pathSeparator + Path.of(CacheFactory.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
@@ -82,7 +84,8 @@ public class MemberDrainTests
         try
             {
             assertTrue("Driver timed out; logs: " + result, driver.waitFor(180, TimeUnit.SECONDS));
-            assertEquals("Scenario failed; logs: " + result + "\n" + Files.readString(result.resolve("result.properties")), 0, driver.exitValue());
+            assertEquals("Scenario failed; logs: " + result + "\n" + (Files.exists(result.resolve("result.properties"))
+                    ? Files.readString(result.resolve("result.properties")) : "No result.properties produced"), 0, driver.exitValue());
             }
         finally
             {

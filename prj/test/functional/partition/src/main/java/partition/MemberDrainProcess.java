@@ -37,7 +37,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -109,6 +108,10 @@ public class MemberDrainProcess
             result.setProperty("acknowledged", String.valueOf(probe.acknowledged.get()));
             result.setProperty("writeExceptions", String.valueOf(probe.writeExceptions.get()));
             result.setProperty("missing", String.valueOf(probe.missing));
+            result.setProperty("verifiedAcknowledged", String.valueOf(probe.verifiedAcknowledged));
+            result.setProperty("recordLimit", String.valueOf(RECORD_LIMIT));
+            result.setProperty("probeAcknowledgedKeys", String.valueOf(probe.probeLedger.size()));
+            result.setProperty("otherAcknowledgedKeys", String.valueOf(probe.otherLedger.size()));
             result.setProperty("finished", Instant.now().toString());
             save("result.properties", result);
             probe.close();
@@ -177,7 +180,7 @@ public class MemberDrainProcess
             for (int i = 0; i < 100; i++) topicPublisher.publish("topic-" + i).join();
             }
         startWriter();
-        awaitWrites(PARTITIONS * 2);
+        awaitWrites(scenario.equals("large-snapshot") ? RECORD_LIMIT : PARTITIONS * 2);
         verify(false);
         event("seeded", "acknowledged=" + acknowledged.get());
         if (scenario.equals("suspended") || scenario.equals("quorum"))
@@ -349,7 +352,8 @@ public class MemberDrainProcess
         require(read("state-A.properties").getProperty("owned.primary").equals("0")
                 && read("state-A.properties").getProperty("owned.backup").equals("0"), "certificate retained target ownership");
         long eventsBefore = Long.parseLong(read("drain-state-A.properties").getProperty("events", "0"));
-        awaitWrites(acknowledged.get() + 20);
+        awaitWrites(Math.max(acknowledged.get() + 20,
+                scenario.equals("large-snapshot") ? RECORD_LIMIT * 3 : 0));
         if (scenario.equals("event-traffic"))
             {
             await("event traffic continues after certification", () ->
@@ -536,14 +540,16 @@ public class MemberDrainProcess
                         int sequence = acknowledged.get();
                         try
                             {
-                            cache.put(key(sequence), value(sequence));
-                            other.put(key(sequence), value(sequence));
-                            // only successful put responses enter this independent ledger
+                            write(cache, probeLedger, sequence);
+                            write(other, otherLedger, sequence);
                             acknowledged.incrementAndGet();
                             }
                         catch (RuntimeException failure)
                             {
-                            writeExceptions.incrementAndGet();
+                            if (writeExceptions.getAndIncrement() == 0)
+                                {
+                                failure.printStackTrace();
+                                }
                             sleep(25);
                             }
                         }
@@ -553,6 +559,14 @@ public class MemberDrainProcess
             }, "acknowledged-writer");
         writer.setDaemon(true);
         writer.start();
+        }
+
+    private void write(NamedCache<CompositeKey<?, ?>, String> target, MemberDrainLedger ledger, int sequence)
+        {
+        ledger.attempt(sequence);
+        target.put(key(sequence % RECORD_LIMIT), value(sequence));
+        // only successful put responses advance this cache's acknowledgment ledger
+        ledger.acknowledge(sequence);
         }
 
     private void pauseWriter() throws Exception
@@ -579,15 +593,19 @@ public class MemberDrainProcess
         pauseWriter();
         int count = acknowledged.get();
         int lost  = 0;
-        for (int i = 0; i < count; i++)
+        require(cache.size() <= RECORD_LIMIT && other.size() <= RECORD_LIMIT, "live dataset exceeded record limit");
+        for (int i = 0; i < RECORD_LIMIT; i++)
             {
-            if (!Objects.equals(value(i), cache.get(key(i))) || !Objects.equals(value(i), other.get(key(i))))
+            if (!probeLedger.matches(i, cache.get(key(i)), MemberDrainProcess::value)
+                    || !otherLedger.matches(i, other.get(key(i)), MemberDrainProcess::value))
                 {
                 lost++;
                 }
             }
         missing = lost;
-        event("verify", "acknowledged=" + count + " missing=" + lost + " expectedLoss=" + expectLoss);
+        verifiedAcknowledged = count;
+        event("verify", "acknowledged=" + count + " probeKeys=" + probeLedger.size()
+                + " otherKeys=" + otherLedger.size() + " missing=" + lost + " expectedLoss=" + expectLoss);
         require(expectLoss ? lost > 0 : lost == 0,
                 "acknowledged-write verification: expectedLoss=" + expectLoss + " missing=" + lost);
         if (!expectLoss)
@@ -1020,8 +1038,12 @@ public class MemberDrainProcess
     private static volatile PartitionedService SERVICE;
     private static final Path DIR = Path.of(System.getProperty("prototype.dir"));
     private static final AtomicBoolean GATED = new AtomicBoolean();
+    // four records per partition keep the large-value scenario within the existing survivor heaps
+    private static final int RECORD_LIMIT = PARTITIONS * 4;
     private final Map<String, Process> children = new LinkedHashMap<>();
     private final AtomicInteger acknowledged = new AtomicInteger();
+    private final MemberDrainLedger probeLedger = new MemberDrainLedger(RECORD_LIMIT);
+    private final MemberDrainLedger otherLedger = new MemberDrainLedger(RECORD_LIMIT);
     private final AtomicInteger writeExceptions = new AtomicInteger();
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean paused = new AtomicBoolean();
@@ -1032,5 +1054,6 @@ public class MemberDrainProcess
     private com.tangosol.net.topic.Publisher<String> topicPublisher;
     private java.util.concurrent.CompletableFuture<com.tangosol.net.topic.Subscriber.Element<String>> topicFirst;
     private Thread writer;
-    private int missing;
+    private int missing = -1;
+    private int verifiedAcknowledged;
     }
