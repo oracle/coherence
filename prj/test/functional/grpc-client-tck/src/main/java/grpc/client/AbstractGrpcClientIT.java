@@ -68,9 +68,7 @@ import com.tangosol.util.MapListenerSupport;
 import com.tangosol.util.MapTriggerListener;
 import com.tangosol.util.ValueExtractor;
 
-import com.tangosol.util.aggregator.CompositeAggregator;
 import com.tangosol.util.aggregator.Count;
-import com.tangosol.util.aggregator.PriorityAggregator;
 import com.tangosol.util.aggregator.ReducerAggregator;
 
 import com.tangosol.util.extractor.IdentityExtractor;
@@ -80,7 +78,6 @@ import com.tangosol.util.filter.AlwaysFilter;
 import com.tangosol.util.filter.EqualsFilter;
 import com.tangosol.util.filter.KeyAssociatedFilter;
 import com.tangosol.util.filter.MapEventFilter;
-import com.tangosol.util.filter.NeverFilter;
 
 import com.tangosol.util.processor.ExtractorProcessor;
 
@@ -1809,88 +1806,6 @@ public abstract class AbstractGrpcClientIT
         assertThat(result, is(expected));
         }
 
-
-    @ParameterizedTest(name = "{index} serializer={0}")
-    @MethodSource("reducerSerializers")
-    public void shouldReduceEmptyCache(String sSerializerName, Serializer serializer)
-        {
-        String cacheName = createCacheName("empty-reducer");
-        NamedCache<String, Integer> cache = ensureCache(cacheName);
-        cache.clear();
-        NamedCache<String, Integer> client = createClient(cacheName, sSerializerName, serializer);
-        ReducerAggregator<String, Integer, Integer, Integer> reducer =
-                new ReducerAggregator<>(IdentityExtractor.INSTANCE());
-
-        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), reducer), is(Collections.emptyMap()));
-        client.put("answer", 42);
-        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), reducer), is(Collections.singletonMap("answer", 42)));
-        assertThat(client.get("answer"), is(42));
-        }
-
-    @ParameterizedTest(name = "{index} serializer={0}")
-    @MethodSource("reducerSerializers")
-    public void shouldReduceNoMatchingEntries(String sSerializerName, Serializer serializer)
-        {
-        String cacheName = createCacheName("no-match-reducer");
-        NamedCache<String, Integer> cache = ensureCache(cacheName);
-        cache.clear();
-        cache.put("answer", 42);
-        NamedCache<String, Integer> client = createClient(cacheName, sSerializerName, serializer);
-        ReducerAggregator<String, Integer, Integer, Integer> reducer =
-                new ReducerAggregator<>(IdentityExtractor.INSTANCE());
-
-        assertThat(client.aggregate(NeverFilter.INSTANCE(), reducer), is(Collections.emptyMap()));
-        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), reducer), is(Collections.singletonMap("answer", 42)));
-        assertThat(client.get("answer"), is(42));
-        }
-
-    @ParameterizedTest(name = "{index} serializer={0}")
-    @MethodSource("reducerSerializers")
-    public void shouldReduceMissingKeys(String sSerializerName, Serializer serializer)
-        {
-        String cacheName = createCacheName("missing-key-reducer");
-        NamedCache<String, Integer> cache = ensureCache(cacheName);
-        cache.clear();
-        cache.put("answer", 42);
-        NamedCache<String, Integer> client = createClient(cacheName, sSerializerName, serializer);
-        ReducerAggregator<String, Integer, Integer, Integer> reducer =
-                new ReducerAggregator<>(IdentityExtractor.INSTANCE());
-
-        assertThat(client.aggregate(Collections.singleton("absent"), reducer), is(Collections.emptyMap()));
-        assertThat(client.aggregate(Collections.singleton("answer"), reducer), is(Collections.singletonMap("answer", 42)));
-        assertThat(client.get("answer"), is(42));
-        }
-
-    @ParameterizedTest(name = "{index} serializer={0}")
-    @MethodSource("reducerSerializers")
-    public void shouldReduceEmptyNestedResults(String sSerializerName, Serializer serializer)
-        {
-        String cacheName = createCacheName("nested-empty-reducer");
-        NamedCache<String, Integer> cache = ensureCache(cacheName);
-        cache.clear();
-        cache.put("answer", 42);
-        NamedCache<String, Integer> client = createClient(cacheName, sSerializerName, serializer);
-        ReducerAggregator<String, Integer, Integer, Integer> reducer =
-                new ReducerAggregator<>(IdentityExtractor.INSTANCE());
-
-        assertThat(client.aggregate(NeverFilter.INSTANCE(), new PriorityAggregator<>(reducer)), is(Collections.emptyMap()));
-        CompositeAggregator composite = CompositeAggregator.createInstance(
-                new InvocableMap.EntryAggregator[] {reducer, new Count()});
-        assertThat(client.aggregate(NeverFilter.INSTANCE(), composite), is(Arrays.asList(Collections.emptyMap(), 0)));
-        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), new Count()), is(1));
-        assertThat(client.get("answer"), is(42));
-        }
-
-    /**
-     * Explicit serializer names keep the client and server aligned when the
-     * backing service uses a different default serializer.
-     *
-     * @return the named serializers for reducer tests
-     */
-    public static Stream<Arguments> reducerSerializers()
-        {
-        return serializers().filter(arguments -> !"".equals(arguments.get()[0]));
-        }
 
     @ParameterizedTest(name = "{index} serializer={0}")
     @MethodSource("serializers")
