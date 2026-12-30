@@ -158,8 +158,19 @@ public class ValueCompressionSchemeTest
         policy.setEnabled(new LiteralExpression<>("true"));
         scheme.getBackingMapScheme().setInnerScheme(new LocalMapScheme());
         invalid();
-        assertThrows(ValueCompressionScheme.InvalidConfiguration.class,
-                () -> policy.resolve(resolver, dependencies, new FederatedScheme(), false));
+
+        // CE has no FederatedScheme. Exercise the service type check with an otherwise valid backing map.
+        var federated = new DistributedScheme()
+            {
+            @Override
+            public String getServiceType()
+                {
+                return "FederatedCache";
+                }
+            };
+        var failure = assertThrows(ValueCompressionScheme.InvalidConfiguration.class,
+                () -> policy.resolve(resolver, dependencies, federated, false));
+        assertEquals("A distributed binary backing map is required", failure.getCause().getMessage());
         }
 
     @Test
