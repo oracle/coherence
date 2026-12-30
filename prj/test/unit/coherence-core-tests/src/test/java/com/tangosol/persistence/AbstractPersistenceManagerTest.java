@@ -258,6 +258,23 @@ public abstract class AbstractPersistenceManagerTest
         }
 
     @Test
+    public void testOpenThrowsWhenStorePathCannotBeListed()
+            throws IOException
+        {
+        assertTrue(m_fileStore.createNewFile());
+        try
+            {
+            m_manager.open(TEST_STORE_ID, null);
+            fail("expected PersistenceException when the store path cannot be listed");
+            }
+        catch (PersistenceException e)
+            {
+            assertFalse("store open must not wrap NullPointerException",
+                    e.getCause() instanceof NullPointerException);
+            }
+        }
+
+    @Test
     public void testOpenAndCopy()
             throws IOException
         {
