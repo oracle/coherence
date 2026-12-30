@@ -139,11 +139,7 @@ public class StreamingAsynchronousProcessor<K, V, R>
     @Override
     public void onResult(Map.Entry<K, R> entry)
         {
-        if (f_result == null)
-            {
-            f_onPartial.accept(entry);
-            }
-        else if (m_failure == null && !f_result.isDone())
+        if (f_result == null || (m_failure == null && !f_result.isDone()))
             {
             try
                 {
@@ -159,10 +155,7 @@ public class StreamingAsynchronousProcessor<K, V, R>
     @Override
     public void onException(Throwable eReason)
         {
-        if (f_result != null)
-            {
-            m_failure = eReason;
-            }
+        m_failure = eReason;
         }
 
     @Override
@@ -181,7 +174,7 @@ public class StreamingAsynchronousProcessor<K, V, R>
 
     // ---- data members ----------------------------------------------------
 
-    // Only restricted streams propagate failures and suppress callbacks after cancellation.
+    // only restricted streams suppress callbacks after failure or cancellation
     private final java.util.concurrent.CompletableFuture<Void> f_result;
     private volatile Throwable m_failure;
 
