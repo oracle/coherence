@@ -106,7 +106,7 @@ public class BackingMapScheme
      */
     public boolean isPartitioned(ParameterResolver resolver, boolean fDefault)
         {
-        boolean fPartitioned = fDefault;
+        boolean fPartitioned = getInnerScheme() instanceof LocalMapScheme ? false : fDefault;
 
         validate(resolver);
 
@@ -284,6 +284,17 @@ public class BackingMapScheme
         super.validate(resolver);
 
         Base.checkNotNull(getInnerScheme(), "inner scheme");
+        if (getInnerScheme() instanceof LocalMapScheme)
+            {
+            String partitioned = getPartitioned(resolver);
+            if (!(partitioned == null || partitioned.isEmpty() || "false".equals(partitioned))
+                    || Boolean.TRUE.equals(isSlidingExpiry(resolver)))
+                {
+                throw new com.tangosol.internal.util.LocalMap.ConfigurationException(
+                        "local-map requires a direct backing map without sliding expiry",
+                        "Remove partitioned=true and sliding-expiry=true.");
+                }
+            }
         }
 
     // ----- constants ------------------------------------------------------

@@ -40,7 +40,7 @@ public class MaterializationReadOnlyTests
     @Test
     public void observeButDenyManagementChanges() throws Exception
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             NamedCache<Integer, Counted> cache = CacheFactory.getCache(map + "-small");
             try

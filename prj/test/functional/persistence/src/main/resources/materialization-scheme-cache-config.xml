@@ -36,6 +36,18 @@
     <cache-mapping><cache-name>jbm-warm</cache-name><scheme-name>jbm-eager</scheme-name></cache-mapping>
     <cache-mapping><cache-name>heap-copy</cache-name><scheme-name>heap-copy</scheme-name></cache-mapping>
     <cache-mapping><cache-name>jbm-copy</cache-name><scheme-name>jbm-copy</scheme-name></cache-mapping>
+    <cache-mapping><cache-name>local-off</cache-name><scheme-name>local</scheme-name></cache-mapping>
+    <cache-mapping><cache-name>local-lazy</cache-name><scheme-name>local-reset</scheme-name></cache-mapping>
+    <cache-mapping>
+      <cache-name>local-small</cache-name>
+      <scheme-name>local-shared</scheme-name>
+      <init-params>
+        <init-param><param-name>limit</param-name><param-value>4</param-value></init-param>
+      </init-params>
+    </cache-mapping>
+    <cache-mapping><cache-name>local-large</cache-name><scheme-name>local-shared</scheme-name></cache-mapping>
+    <cache-mapping><cache-name>local-warm</cache-name><scheme-name>local-eager</scheme-name></cache-mapping>
+    <cache-mapping><cache-name>local-copy</cache-name><scheme-name>local-copy</scheme-name></cache-mapping>
   </caching-scheme-mapping>
   <caching-schemes>
     <distributed-scheme>
@@ -122,6 +134,52 @@
     <distributed-scheme>
       <scheme-name>jbm-copy</scheme-name>
       <scheme-ref>jbm</scheme-ref>
+      <materialization-cache>
+        <high-units>4</high-units>
+        <unit-calculator>
+          <instance><class-name>persistence.MaterializationCacheTests$Cost</class-name></instance>
+        </unit-calculator>
+        <value-copier>
+          <instance><class-name>persistence.MaterializationCacheTests$Copier</class-name></instance>
+        </value-copier>
+      </materialization-cache>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local</scheme-name>
+      <service-name>Materialization-local</service-name>
+      <partition-count>17</partition-count>
+      <backup-count>0</backup-count>
+      <backing-map-scheme>
+        <local-map/>
+      </backing-map-scheme>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local-bounded</scheme-name>
+      <scheme-ref>local</scheme-ref>
+      <materialization-cache>
+        <population>eager</population>
+        <high-units>{limit 8}</high-units>
+        <unit-calculator>fixed</unit-calculator>
+        <assume-immutable>true</assume-immutable>
+      </materialization-cache>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local-shared</scheme-name>
+      <scheme-ref>local-bounded</scheme-ref>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local-reset</scheme-name>
+      <scheme-ref>local-shared</scheme-ref>
+      <materialization-cache/>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local-eager</scheme-name>
+      <scheme-ref>local</scheme-ref>
+      <materialization-cache><population>eager</population></materialization-cache>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local-copy</scheme-name>
+      <scheme-ref>local</scheme-ref>
       <materialization-cache>
         <high-units>4</high-units>
         <unit-calculator>

@@ -165,7 +165,7 @@ public class DistributedScheme
 
         BackingMapScheme backing = getBackingMapScheme();
         CachingScheme    inner   = backing.getInnerScheme();
-        boolean heap = inner instanceof ClassScheme scheme
+        boolean heap = inner instanceof LocalMapScheme || inner instanceof ClassScheme scheme
                 && scheme.getCustomBuilder() instanceof InstanceBuilder<?> builder
                 && ObservableHashMap.class.getName().equals(builder.getClassName().evaluate(resolver));
 
@@ -174,7 +174,7 @@ public class DistributedScheme
                 || backing.isSlidingExpiry(resolver) || backing.getStorageAccessAuthorizer() != null)
             {
             throw new ConfigurationException("Unsupported backing-map-scheme for materialization-cache",
-                    "Use an unpartitioned ObservableHashMap or journal-scheme without sliding expiry or a storage authorizer.");
+                    "Use an unpartitioned local-map, ObservableHashMap or journal-scheme without sliding expiry or a storage authorizer.");
             }
         return m_exprMaterialization.evaluate(resolver);
         }

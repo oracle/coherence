@@ -100,7 +100,7 @@ public class MaterializationCacheTests
     @Test
     public void realizationAndInputFiltering() throws Exception
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             for (String suffix : new String[] {"-lazy", "-warm"})
                 {
@@ -160,7 +160,7 @@ public class MaterializationCacheTests
     @Test
     public void subjectAndLoaderIsolation()
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             NamedCache<Integer, Counted> cache = CacheFactory.getCache(map + "-lazy");
             try
@@ -215,7 +215,7 @@ public class MaterializationCacheTests
     @Test
     public void clearCancelsPendingWarmup() throws Exception
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             NamedCache<Integer, Counted> cache = CacheFactory.getCache(map + "-warm");
             try
@@ -282,7 +282,7 @@ public class MaterializationCacheTests
     @Test
     public void manageHeapAndJournal() throws Exception
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             for (String suffix : new String[] {"-off", "-lazy", "-small", "-copy"})
                 {
@@ -457,6 +457,12 @@ public class MaterializationCacheTests
         }
 
     @Test
+    public void localMap() throws Exception
+        {
+        exercise("local");
+        }
+
+    @Test
     public void journal() throws Exception
         {
         exercise("jbm");
@@ -465,7 +471,7 @@ public class MaterializationCacheTests
     @Test
     public void copyOnWriteAndCustomCost()
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             for (String suffix : new String[] {"-lazy", "-copy"})
                 {
@@ -504,7 +510,7 @@ public class MaterializationCacheTests
     @Test
     public void acceleratorAndRepository()
         {
-        for (String map : new String[] {"heap", "jbm"})
+        for (String map : new String[] {"heap", "jbm", "local"})
             {
             NamedCache<Integer, Counted> cache = CacheFactory.getCache(map + "-lazy");
             NamedCache<Integer, Counted> off   = CacheFactory.getCache(map + "-off");

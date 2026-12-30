@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,6 +10,8 @@
 
 package com.tangosol.coherence.component.net.management.model.localModel;
 
+import com.tangosol.internal.util.CacheMetrics;
+import com.tangosol.internal.util.UnavailableCacheStatistics;
 import com.tangosol.net.cache.CacheStatistics;
 import com.tangosol.net.cache.CachingMap;
 import com.tangosol.net.cache.ConfigurableCacheMap;
@@ -67,6 +69,9 @@ public class CacheModel
      * leakage.
      */
     private transient java.lang.ref.WeakReference __m__ConfigurableCacheRef;
+
+    // read-only capacity of the unwrapped map, independent of the statistics owner
+    private transient WeakReference<CacheMetrics> m_metrics;
     
     /**
      * Property _Map
@@ -850,7 +855,7 @@ public class CacheModel
         // import com.tangosol.net.cache.ConfigurableCacheMap;
         
         ConfigurableCacheMap cache = get_ConfigurableCache();
-        return cache == null ? -1 : cache.getUnitFactor();
+        return cache == null ? (getMetrics() == null ? -1 : 1) : cache.getUnitFactor();
         }
     
     // Accessor for the property "Units"
@@ -862,7 +867,8 @@ public class CacheModel
         // import com.tangosol.net.cache.ConfigurableCacheMap;
         
         ConfigurableCacheMap cache = get_ConfigurableCache();
-        return cache == null ? -1 : cache.getUnits();
+        CacheMetrics metrics = getMetrics();
+        return metrics == null ? (cache == null ? -1 : cache.getUnits()) : metrics.getUnits();
         }
     
     public long getUnitsBytes()
@@ -870,7 +876,13 @@ public class CacheModel
         // import com.tangosol.net.cache.ConfigurableCacheMap;
         
         ConfigurableCacheMap cache = get_ConfigurableCache();
-        return cache == null ? -1 : (long) cache.getUnits() * cache.getUnitFactor();
+        return cache == null ? getUnits() : (long) cache.getUnits() * cache.getUnitFactor();
+        }
+
+    private CacheMetrics getMetrics()
+        {
+        WeakReference<CacheMetrics> ref = m_metrics;
+        return ref == null ? null : ref.get();
         }
     
     // Accessor for the property "MemoryUnits"
@@ -986,6 +998,9 @@ public class CacheModel
         // import java.lang.ref.WeakReference;
         
         set_MapRef(new WeakReference(map));
+        set_BackingMapRef(null);
+        set_ConfigurableCacheRef(null);
+        m_metrics = null;
         
         if (map instanceof ReadWriteBackingMap)
             {
@@ -993,14 +1008,21 @@ public class CacheModel
             map = ((ReadWriteBackingMap) map).getInternalCache();
             }
         
-        CacheStatistics stats = null;
-        try
+        CacheStatistics stats;
+        if (map instanceof CacheMetrics)
             {
-            // TODO: make a JCache interface call when impl'd
-            stats = (CacheStatistics) ClassHelper.invoke(
-                map, "getCacheStatistics", ClassHelper.VOID);
+            stats = UnavailableCacheStatistics.INSTANCE;
             }
-        catch (Throwable e) {}
+        else
+            {
+            stats = null;
+            try
+                {
+                stats = (CacheStatistics) ClassHelper.invoke(
+                    map, "getCacheStatistics", ClassHelper.VOID);
+                }
+            catch (Throwable e) {}
+            }
         
         if (stats == null)
             {
@@ -1020,6 +1042,10 @@ public class CacheModel
         if (map instanceof ConfigurableCacheMap)
             {
             set_ConfigurableCacheRef(new WeakReference(map));
+            }
+        else if (map instanceof CacheMetrics metrics)
+            {
+            m_metrics = new WeakReference<>(metrics);
             }
         }
     

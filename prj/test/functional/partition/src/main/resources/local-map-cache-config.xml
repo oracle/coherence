@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>local-map-*</cache-name><scheme-name>local-map-child</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>local-map-base</scheme-name><service-name>LocalMapQualification</service-name>
+      <partition-count>31</partition-count><backup-count>1</backup-count>
+      <thread-count>4</thread-count>
+      <backing-map-scheme><local-map/></backing-map-scheme>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>local-map-child</scheme-name><scheme-ref>local-map-base</scheme-ref>
+      <autostart>true</autostart>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>

@@ -960,8 +960,16 @@ public class DefaultConfigurableCacheFactory
                 {
                 XmlElement xml = (XmlElement) iter.next();
 
-                if (xml.getName().endsWith("-scheme"))
+                if (xml.getName().endsWith("-scheme") || "local-map".equals(xml.getName()))
                     {
+                    if ("local-map".equals(xml.getName())
+                            && (!"backing-map-scheme".equals(xmlScheme.getName())
+                                || !xml.getElementList().isEmpty() || !xml.getString().trim().isEmpty()))
+                        {
+                        throw new com.tangosol.internal.util.LocalMap.ConfigurationException(
+                                "local-map is only an empty primary backing-map element",
+                                "Place <local-map/> directly inside a distributed backing-map-scheme.");
+                        }
                     if (xmlChild == null)
                         {
                         xmlChild = xml;
@@ -1620,6 +1628,12 @@ public class DefaultConfigurableCacheFactory
             }
 
         String sPartitioned = xmlScheme.getSafeAttribute("partitioned").getString();
+        if (nType == SCHEME_LOCAL_MAP
+                && (!sPartitioned.isEmpty() && !"false".equals(sPartitioned)))
+            {
+            throw new com.tangosol.internal.util.LocalMap.ConfigurationException(
+                    "local-map does not support partitioned backing maps", "Remove partitioned=true.");
+            }
         if (isPartitioned(sPartitioned, nType)) // default is "false"
             {
             if (nType == SCHEME_READ_WRITE_BACKING)
@@ -1658,6 +1672,15 @@ public class DefaultConfigurableCacheFactory
             {
             switch (nType)
                 {
+                case SCHEME_LOCAL_MAP:
+                    if (context == null || !(context.getCacheService() instanceof DistributedCacheService))
+                        {
+                        throw new com.tangosol.internal.util.LocalMap.ConfigurationException(
+                                "local-map requires a distributed backing-map context", "Use a distributed primary map.");
+                        }
+                    map = new com.tangosol.internal.util.LocalMap();
+                    break;
+
                 case SCHEME_LOCAL:
                     map = instantiateLocalCache(info, xmlScheme, context, loader);
                     break;
@@ -1750,6 +1773,15 @@ public class DefaultConfigurableCacheFactory
                 {
                 XmlElement xmlBM  = xmlScheme.getSafeElement("backing-map-scheme");
                 XmlElement xmlMap = resolveScheme(xmlBM, info, true, true);
+
+                if ("local-map".equals(xmlMap.getName())
+                        && (translateSchemeType(sSchemeType) != SCHEME_DISTRIBUTED
+                            || xmlBM.getSafeElement("sliding-expiry").getBoolean(false)))
+                    {
+                    throw new com.tangosol.internal.util.LocalMap.ConfigurationException(
+                            "local-map requires a distributed backing map without sliding expiry",
+                            "Use a distributed-scheme and remove sliding-expiry=true.");
+                    }
 
                 // transfer a non-default value as an attribute to the actual map config
                 XmlElement xmlPartitioned = xmlBM.getSafeElement("partitioned");
@@ -3715,6 +3747,7 @@ public class DefaultConfigurableCacheFactory
              : sScheme.equals("optimistic-scheme")              ? SCHEME_OPTIMISTIC
              : sScheme.equals("distributed-scheme")             ? SCHEME_DISTRIBUTED
              : sScheme.equals("local-scheme")                   ? SCHEME_LOCAL
+             : sScheme.equals("local-map")                      ? SCHEME_LOCAL_MAP
              : sScheme.equals("overflow-scheme")                ? SCHEME_OVERFLOW
              : sScheme.equals("disk-scheme")                    ? SCHEME_DISK
              : sScheme.equals("external-scheme")                ? SCHEME_EXTERNAL
@@ -3747,7 +3780,8 @@ public class DefaultConfigurableCacheFactory
     */
     public static boolean isPutAllOptimized(Map map)
         {
-        if (map instanceof SafeHashMap || map instanceof HashMap)
+        if (map instanceof SafeHashMap || map instanceof HashMap
+                || map instanceof com.tangosol.internal.util.LocalMap)
             {
             return false;
             }
@@ -4243,14 +4277,15 @@ public class DefaultConfigurableCacheFactory
 
         XmlElement backing = scheme.getSafeElement("backing-map-scheme");
         XmlElement map     = resolveScheme(backing, info, true, true);
-        if (!"distributed-scheme".equals(scheme.getName()) || !"class-scheme".equals(map.getName())
-                || !ObservableHashMap.class.getName().equals(map.getSafeElement("class-name").getString())
+        boolean heap = "local-map".equals(map.getName()) || "class-scheme".equals(map.getName())
+                && ObservableHashMap.class.getName().equals(map.getSafeElement("class-name").getString());
+        if (!"distributed-scheme".equals(scheme.getName()) || !heap
                 || isPartitioned(backing.getSafeElement("partitioned").getString(), SCHEME_CLASS)
                 || backing.getSafeElement("sliding-expiry").getBoolean()
                 || backing.getElement("storage-authorizer") != null)
             {
             throw new ConfigurationException("Unsupported legacy backing map for materialization-cache",
-                    "Use a direct, unpartitioned ObservableHashMap without sliding expiry or a storage authorizer.");
+                    "Use a direct, unpartitioned local-map or ObservableHashMap without sliding expiry or a storage authorizer.");
             }
 
         var deps = new DocumentProcessor.DefaultDependencies().setExpressionParser(ParameterMacroExpressionParser.INSTANCE);
@@ -4868,6 +4903,12 @@ public class DefaultConfigurableCacheFactory
      * The paged topic scheme.
      */
     public static final int SCHEME_PAGED_TOPIC        = 21;
+
+    /**
+     * The direct binary primary backing map.
+     * @since 27.01
+     */
+    public static final int SCHEME_LOCAL_MAP          = 22;
 
     /**
     * The configuration XML.

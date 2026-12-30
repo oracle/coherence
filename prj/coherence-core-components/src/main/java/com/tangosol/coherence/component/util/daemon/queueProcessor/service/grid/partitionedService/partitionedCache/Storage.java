@@ -25,6 +25,7 @@ import com.tangosol.internal.util.Daemons;
 import com.tangosol.internal.util.HeuristicCommitException;
 import com.tangosol.internal.util.KeyIndexManager;
 import com.tangosol.internal.util.LockContentionException;
+import com.tangosol.internal.util.LocalMap;
 import com.tangosol.internal.util.MaterializationConfig;
 import com.tangosol.internal.util.Materializations;
 import com.tangosol.util.ObservableHashMap;
@@ -200,11 +201,11 @@ public class Storage
         stopMaterialization();
         MaterializationCache controller = new MaterializationCache(getService().getPartitionCount(), immutable, copier, budget, eager);
         Map map = getBackingMapInternal();
-        if (map != null && map.getClass() == ObservableHashMap.class && map == getBackingInternalCache()
+        if (isMaterializationHeap(map) && map == getBackingInternalCache()
                 && !isPersistent() && !mayWriteOnRead() && getAccessAuthorizer() == null)
             {
             // bind the shared observer before parallel scans start
-            if (!((ObservableHashMap) map).observeMaterializations(controller))
+            if (!observeHeapMaterializations(map, controller))
                 {
                 throw new IllegalStateException("Backing map already has a materialization observer: " + getCacheName());
                 }
@@ -322,7 +323,7 @@ public class Storage
             // Do not hold a controller lock while acquiring a map or extent lock.
             if (!(map instanceof JournalBackingMap journal
                     ? journal.observeMaterializations(state, f_refresh)
-                    : ((ObservableHashMap) map).observeMaterializations(this))
+                    : observeHeapMaterializations(map, this))
                     || !f_states.compareAndSet(part, previous, state) || m_closed || epoch != f_epoch.get())
                 {
                 state.retire(false);
@@ -723,6 +724,10 @@ public class Storage
                 {
                 heap.stopObservingMaterializations(this);
                 }
+            else if (getBackingMapInternal() instanceof LocalMap heap)
+                {
+                heap.stopObservingMaterializations(this);
+                }
             if (f_refresh != null)
                 {
                 getService().removePartitionListener(f_listener);
@@ -766,7 +771,7 @@ public class Storage
             return null;
             }
         // one heap observer routes mutations to independent partition lifetimes
-        if (map.getClass() == ObservableHashMap.class && map == getBackingMapInternal()
+        if (isMaterializationHeap(map) && map == getBackingMapInternal()
                 && map == getBackingInternalCache() && !isPersistent())
             {
             return controller.state(part, map);
@@ -856,8 +861,24 @@ public class Storage
         return getConverterUp().convert(bytes);
         }
 
+    private static boolean isMaterializationHeap(Map map)
+        {
+        return map != null && (map.getClass() == ObservableHashMap.class || map.getClass() == LocalMap.class);
+        }
+
+    private static boolean observeHeapMaterializations(Map map,
+            com.tangosol.internal.util.MaterializationObserver observer)
+        {
+        return map instanceof LocalMap heap ? heap.observeMaterializations(observer)
+                : ((ObservableHashMap) map).observeMaterializations(observer);
+        }
+
     private static Binary readMaterializationValue(Map map, Binary key)
         {
+        if (map instanceof LocalMap heap)
+            {
+            return heap.readMaterializationValue(key);
+            }
         if (map instanceof ObservableHashMap)
             {
             synchronized (map)
@@ -3315,6 +3336,10 @@ public class Storage
         com.tangosol.net.partition.PartitionAwareBackingMap pabm = getPartitionAwareBackingMap();
         if (pabm == null)
             {
+            if (mapPrime instanceof LocalMap local)
+                {
+                return local.getNotificationVersion(getVersion()::getSubmittedVersion);
+                }
             synchronized (mapPrime)
                 {
                 return getVersion().getSubmittedVersion();
@@ -3374,7 +3399,7 @@ public class Storage
             {
             // make sure that doBackingMapEvent completed for any mutations
             // on the resourceMap.
-            // Note: this assumes synchronization during backing map updates
+            // LocalMap uses an explicit notification boundary; other maps use their monitor
             lBMVersion = checkBackingMapVersion(mapPrime, partMask);
             }
 
@@ -7534,16 +7559,22 @@ public class Storage
                 setSubjectProofRequired(manager instanceof StorageAccessAuthorizerPolicyResolver
                         && ((StorageAccessAuthorizerPolicyResolver) manager).isSubjectProofRequired(sCacheName));
                 mapNew = manager.instantiateBackingMap(sCacheName);
+                if (mapNew instanceof LocalMap && service.getPersistenceManager() != null
+                        && manager.isBackingMapPersistent(sCacheName))
+                    {
+                    throw new ConfigurationException("local-map does not support active persistence",
+                            "Use a transient primary map or a persistent local-scheme.");
+                    }
                 if (config != null)
                     {
-                    boolean heap = mapNew != null && mapNew.getClass() == ObservableHashMap.class
+                    boolean heap = isMaterializationHeap(mapNew)
                             && (service.getPersistenceManager() == null || !manager.isBackingMapPersistent(sCacheName));
                     boolean journal = mapNew instanceof PartitionAwareBackingMap && isPersistentBackingMap(mapNew)
                             && !(mapNew instanceof ObservableMap);
                     if (!(heap || journal) || getAccessAuthorizer() != null || isSubjectProofRequired())
                         {
                         throw new ConfigurationException("Unsupported primary map for materialization-cache: " + sCacheName,
-                                "Use a non-persistent ObservableHashMap or journal-scheme without storage authorization.");
+                                "Use a non-persistent local-map, ObservableHashMap or journal-scheme without storage authorization.");
                         }
                     }
                 if (mapNew == null)
@@ -7562,7 +7593,7 @@ public class Storage
             catch (RuntimeException e)
                 {
                 // never substitute the default map for a failed opt-in configuration
-                if (config != null)
+                if (config != null || mapNew instanceof LocalMap || e instanceof LocalMap.ConfigurationException)
                     {
                     if (mapNew != null)
                         {
@@ -7590,7 +7621,14 @@ public class Storage
                                 ? new ObservableSplittingBackingMap((PartitionAwareBackingMap) mapNew)
                                 : new WrapperObservableMap(mapNew, true);
 
-                mapResource.addMapListener(instantiatePrimaryListener());
+                if (mapResource instanceof LocalMap localMap)
+                    {
+                    localMap.attachStorageListener(instantiatePrimaryListener());
+                    }
+                else
+                    {
+                    mapResource.addMapListener(instantiatePrimaryListener());
+                    }
                 setPersistent(service.getPersistenceManager() != null &&
                               manager.isBackingMapPersistent(sCacheName));
                 setPersistentBackingMap(isPersistentBackingMap(mapNew));
@@ -7641,8 +7679,8 @@ public class Storage
                                + "some advanced expiry functionality may not be available.", 3);
                         }
 
-                    // for all other non-CCM implementations we need to play it safe
-                    setPotentiallyEvicting(true);
+                    // LocalMap never expires or evicts primary entries.
+                    setPotentiallyEvicting(!(mapResource instanceof LocalMap));
                     }
 
                 setBackingMapExpiryDelay(cDefaultExpiry == 0 ? (int) CacheMap.EXPIRY_NEVER : cDefaultExpiry);
@@ -7902,7 +7940,14 @@ public class Storage
         MapListener listener = getPrimaryListener();
         if (listener != null)
             {
-            ((ObservableMap) mapPrime).removeMapListener(listener);
+            if (mapPrime instanceof LocalMap localMap)
+                {
+                localMap.detachStorageListener(listener);
+                }
+            else
+                {
+                ((ObservableMap) mapPrime).removeMapListener(listener);
+                }
             }
 
         setListenerMap(null);
@@ -8101,7 +8146,7 @@ public class Storage
             }
         Class clz = map.getClass();
         return clz == LocalCache.class && ((LocalCache) map).getCacheLoader() == null
-                || clz == JournalBackingMap.class || clz == com.tangosol.util.ObservableHashMap.class
+                || clz == JournalBackingMap.class || clz == com.tangosol.util.ObservableHashMap.class || clz == LocalMap.class
                 || clz == com.oracle.coherence.caffeine.CaffeineCache.class ? map : null;
         }
 
@@ -9291,7 +9336,9 @@ public class Storage
                             if (isIndexed() && (nEvtType == com.tangosol.util.MapEvent.ENTRY_DELETED ||
                                                 !service.getDaemonPool().isStarted()))
                                 {
-                                BinaryEntry binEntry = getTempBinaryEntry();
+                                // Striped callbacks must not share the service-thread scratch entry.
+                                BinaryEntry binEntry = getBackingMapInternal() instanceof LocalMap
+                                        ? instantiateBinaryEntry(null, null, true) : getTempBinaryEntry();
                                 binEntry.reset(binKey, (Binary) evt.getNewValue());
 
                                 // COH-3146: the BinaryEntry does not have the
@@ -9869,11 +9916,42 @@ public class Storage
         }
 
     /**
-     * Check to see if the given entry's value has changed as a result of an
-     * "invoke" operation and update the storage and status accordingly.
+     * Reject unsupported LocalMap expiry before entering the commit phase.
+     */
+    protected void validateLocalMapEntry(BinaryEntry entry, boolean fPut)
+        {
+        if (getBackingMapInternal() instanceof LocalMap && !entry.isValueRemoved()
+                && (fPut || entry.isValueChanged()))
+            {
+            if (entry.getExpiry() > 0L)
+                {
+                throw new IllegalArgumentException("LocalMap does not support entry expiry");
+                }
+            LocalMap.validateValue(entry.getBinaryValue());
+            }
+        }
+
+    /**
+     * Validate the known local batch before any of its mutations or callbacks.
+     * This does not provide cross-partition transactional semantics.
+     */
+    protected void validateLocalMapEntries(EntryStatus[] aStatus, boolean fPut)
+        {
+        if (getBackingMapInternal() instanceof LocalMap)
+            {
+            for (EntryStatus status : aStatus)
+                {
+                validateLocalMapEntry(status.getBinaryEntry(), fPut);
+                }
+            }
+        }
+
+    /**
+     * Commit changes made by an entry processor.
      */
     public void postInvoke(BinaryEntry entry)
         {
+        validateLocalMapEntry(entry, false);
         // import com.tangosol.internal.util.HeuristicCommitException;
         // import com.tangosol.util.Base;
         // import com.tangosol.util.Binary;
@@ -9938,6 +10016,13 @@ public class Storage
      */
     public void postInvokeAll(java.util.Collection colEntries)
         {
+        if (getBackingMapInternal() instanceof LocalMap)
+            {
+            for (Object value : colEntries)
+                {
+                validateLocalMapEntry((BinaryEntry) value, false);
+                }
+            }
         // import com.tangosol.internal.util.HeuristicCommitException;
         // import com.tangosol.util.Base;
         // import com.tangosol.util.Binary;
@@ -10044,6 +10129,7 @@ public class Storage
      */
     protected void postPut(BinaryEntry entry, EntryStatus status, boolean fBlind)
         {
+        validateLocalMapEntry(entry, true);
         // import com.tangosol.internal.util.HeuristicCommitException;
         // import com.tangosol.util.Binary;
 
@@ -10092,6 +10178,7 @@ public class Storage
      */
     protected void postPutAll(EntryStatus[] aStatus)
         {
+        validateLocalMapEntries(aStatus, true);
         // import java.util.HashMap;
         // import java.util.Map;
         // import java.util.Set;
@@ -10127,6 +10214,7 @@ public class Storage
      */
     protected void postRemove(BinaryEntry entry, EntryStatus status, boolean fBlind)
         {
+        validateLocalMapEntry(entry, false);
         // import com.tangosol.internal.util.HeuristicCommitException;
         // import com.tangosol.util.Binary;
 
@@ -10185,6 +10273,7 @@ public class Storage
      */
     protected boolean postRemoveAll(EntryStatus[] aStatus)
         {
+        validateLocalMapEntries(aStatus, false);
         // import com.tangosol.internal.util.HeuristicCommitException;
         // import com.tangosol.util.Base;
         // import com.tangosol.util.Binary;
@@ -10795,6 +10884,11 @@ public class Storage
         Map          mapResource = getBackingMapInternal();
         BinaryEntry entry       = status.getBinaryEntry();
 
+        if (mapResource instanceof LocalMap && cMillis > 0L)
+            {
+            throw new IllegalArgumentException("LocalMap does not support entry expiry");
+            }
+
         entry.updateBinaryValue(binValueNew); // pseudo "invoke"
 
         if (cMillis != CacheMap.EXPIRY_DEFAULT)
@@ -10920,6 +11014,16 @@ public class Storage
 
         // Note: for non-CCM CacheMaps and EXPIRY_DEFAULT, we have no way to compute
         //       the value (and we already warned them).
+        if (map instanceof LocalMap)
+            {
+            if (cExpiry > 0L)
+                {
+                throw new IllegalArgumentException("LocalMap does not support entry expiry");
+                }
+            // Both default and explicit never are real writes, not expiry hints.
+            return (Binary) map.put(binKey, binValue);
+            }
+
         if (cExpiry != CacheMap.EXPIRY_DEFAULT)
             {
             if (map instanceof CacheMap)

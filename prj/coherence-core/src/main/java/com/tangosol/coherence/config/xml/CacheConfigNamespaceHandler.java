@@ -340,6 +340,7 @@ public class CacheConfigNamespaceHandler
         registerProcessor("invocation-scheme", new ServiceBuilderProcessor<>(InvocationScheme.class));
         registerProcessor("limit-buffer-size", new MemorySizeProcessor());
         registerProcessor("local-scheme", new CustomizableBuilderProcessor<>(LocalScheme.class));
+        registerProcessor("local-map", new com.tangosol.coherence.config.xml.processor.LocalMapProcessor());
         registerProcessor("caffeine-scheme", new CustomizableBuilderProcessor<>(CaffeineScheme.class));
 
         registerProcessor("low-units", new LowUnitsProcessor());

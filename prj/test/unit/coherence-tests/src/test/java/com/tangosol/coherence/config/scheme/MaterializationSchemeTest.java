@@ -22,6 +22,29 @@ import static org.junit.Assert.*;
 public class MaterializationSchemeTest
     {
     @Test
+    public void localMapPopulationAndLimitsAgreeAcrossFactories()
+        {
+        for (String population : new String[]{"lazy", "eager"})
+            {
+            for (boolean bounded : new boolean[]{false, true})
+                {
+                verify("<local-map/>", "<materialization-cache><population>" + population + "</population>"
+                        + (bounded ? "<high-units>{size 500}</high-units>" : "") + "</materialization-cache>", provider ->
+                    {
+                    assertNull(provider.getMaterializationConfig("off"));
+                    var inherited = provider.getMaterializationConfig("inherited");
+                    assertEquals(population.equals("eager"), inherited.eager());
+                    assertEquals(bounded ? 200 : 0, inherited.highUnits());
+                    assertEquals(bounded ? 500 : 0, provider.getMaterializationConfig("sibling").highUnits());
+                    var reset = provider.getMaterializationConfig("reset");
+                    assertFalse(reset.eager());
+                    assertNull(reset.newBudget());
+                    });
+                }
+            }
+        }
+
+    @Test
     public void inheritReplaceAndResolvePerMapping()
         {
         verify(HEAP, """
@@ -61,7 +84,8 @@ public class MaterializationSchemeTest
     public void rejectUnsupportedMapsOnlyWhenEnabled()
         {
         for (String backing : new String[] {"<local-scheme/>", "<partitioned>true</partitioned>" + HEAP,
-                "<class-scheme><class-name>java.util.HashMap</class-name></class-scheme>"})
+                "<class-scheme><class-name>java.util.HashMap</class-name></class-scheme>",
+                "<partitioned>true</partitioned><local-map/>", "<sliding-expiry>true</sliding-expiry><local-map/>"})
             {
             verify(backing, "<materialization-cache/>", provider ->
                 {
@@ -118,7 +142,7 @@ public class MaterializationSchemeTest
         {
         org.junit.Assume.assumeTrue(com.tangosol.io.internal.SerializationAllowlist.isProdMode());
         String instance = "<instance><class-name>" + Unlisted.class.getName() + "</class-name></instance>";
-        for (String map : new String[] {HEAP, "<journal-scheme/>"})
+        for (String map : new String[] {HEAP, "<local-map/>", "<journal-scheme/>"})
             {
             verify(map, "<materialization-cache><value-copier>" + instance + "</value-copier>"
                     + "<unit-calculator>" + instance + "</unit-calculator><high-units>4</high-units>"

@@ -38,6 +38,8 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.InOrder;
 
+import java.util.Map;
+
 import static com.tangosol.util.ExternalizableHelper.toBinary;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
@@ -49,8 +51,23 @@ import static org.mockito.Mockito.*;
  * @since 27.01
  */
 @SuppressWarnings({"rawtypes", "unchecked"})
+@org.junit.runner.RunWith(org.junit.runners.Parameterized.class)
 public class StorageJournalQueryTest
     {
+    @org.junit.runners.Parameterized.Parameters(name = "local-map={0}")
+    public static java.util.List<Object[]> heapImplementations()
+        {
+        return java.util.List.of(new Object[]{false}, new Object[]{true});
+        }
+
+    @org.junit.runners.Parameterized.Parameter
+    public boolean localMap;
+
+    private com.tangosol.util.ObservableMap<Binary, Binary> newHeap()
+        {
+        return localMap ? new com.tangosol.internal.util.LocalMap() : new com.tangosol.util.ObservableHashMap<>();
+        }
+
     @Before
     public void setup()
         {
@@ -90,6 +107,62 @@ public class StorageJournalQueryTest
         }
 
     @Test
+    public void coldCaptureWaitsForInvalidationAndCommit() throws Exception
+        {
+        var heap = newHeap();
+        heap.put(FIRST, VALUE);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var observer = new com.tangosol.internal.util.MaterializationObserver()
+            {
+            public void invalidate(Binary key)
+                {
+                entered.countDown();
+                try
+                    {
+                    assertTrue(release.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    }
+                catch (InterruptedException e)
+                    {
+                    throw new AssertionError(e);
+                    }
+                }
+            public void retire() {}
+            public boolean retired() { return false; }
+            };
+        if (heap instanceof com.tangosol.internal.util.LocalMap local)
+            local.observeMaterializations(observer);
+        else
+            ((com.tangosol.util.ObservableHashMap<Binary, Binary>) heap).observeMaterializations(observer);
+        var writer = new java.util.concurrent.FutureTask<>(() -> heap.put(FIRST, toBinary(22L)));
+        Thread.ofPlatform().daemon().start(writer);
+        var capture = Storage.class.getDeclaredMethod("readMaterializationValue", Map.class, Binary.class);
+        capture.setAccessible(true);
+        var reader = new java.util.concurrent.FutureTask<>(() -> (Binary) capture.invoke(null, heap, FIRST));
+        Thread thread = Thread.ofPlatform().daemon().unstarted(reader);
+        try
+            {
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            thread.start();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (thread.getState() != Thread.State.WAITING && thread.getState() != Thread.State.BLOCKED
+                    && System.nanoTime() < deadline)
+                {
+                assertFalse(reader.isDone());
+                Thread.yield();
+                }
+            assertFalse(reader.isDone());
+            assertTrue(thread.getState() == Thread.State.WAITING || thread.getState() == Thread.State.BLOCKED);
+            }
+        finally
+            {
+            release.countDown();
+            }
+        writer.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(toBinary(22L), reader.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+
+    @Test
     public void rejectExistingAcceleratorBeforeStartingRetention()
         {
         var accelerator = new com.tangosol.util.extractor.DeserializationAccelerator();
@@ -99,9 +172,9 @@ public class StorageJournalQueryTest
         assertTrue(storage.getIndexExtractorMap().containsKey(accelerator));
         }
 
-    private com.tangosol.util.ObservableHashMap<Binary, Binary> enableHeap()
+    private com.tangosol.util.ObservableMap<Binary, Binary> enableHeap()
         {
-        var heap = new com.tangosol.util.ObservableHashMap<Binary, Binary>();
+        var heap = newHeap();
         heap.put(FIRST, VALUE);
         storage.setBackingMapInternal(heap);
         storage.setBackingInternalCache(heap);
@@ -177,8 +250,15 @@ public class StorageJournalQueryTest
             return 11L;
             });
         Binary decorated = ExternalizableHelper.encodeExpiry(VALUE, 12345L).toBinary();
-        heap.put(FIRST, decorated);
-        for (int i = 0; i < 2; i++)
+        if (localMap)
+            {
+            assertThrows(IllegalArgumentException.class, () -> heap.put(FIRST, decorated));
+            }
+        else
+            {
+            heap.put(FIRST, decorated);
+            }
+        for (int i = 0; i < (localMap ? 0 : 2); i++)
             {
             var entry = storage.snapshotReadOnlyEntry(FIRST, heap);
             assertSame(decorated, entry.getBinaryValue());
@@ -188,11 +268,11 @@ public class StorageJournalQueryTest
         heap.put(FIRST, VALUE);
         storage.snapshotReadOnlyEntry(FIRST, heap).getValue();
         storage.snapshotReadOnlyEntry(FIRST, heap).getValue();
-        assertEquals(3, calls.get());
+        assertEquals(localMap ? 1 : 3, calls.get());
         storage.getIndexExtractorMap().put(IdentityExtractor.INSTANCE, null);
         storage.getPartitionIndexMap(0).put(IdentityExtractor.INSTANCE, mock(SimpleMapIndex.class));
         assertEquals(11L, storage.snapshotReadOnlyEntry(FIRST, heap).getValue());
-        assertEquals(3, calls.get());
+        assertEquals(localMap ? 1 : 3, calls.get());
         }
 
     @Test
@@ -272,7 +352,7 @@ public class StorageJournalQueryTest
     @Test
     public void shouldReleaseFailedAndReentrantFillsAcrossConverterChange()
         {
-        var heap = new com.tangosol.util.ObservableHashMap<Binary, Binary>();
+        var heap = newHeap();
         heap.put(FIRST, VALUE);
         storage.setBackingMapInternal(heap);
         storage.setBackingInternalCache(heap);
@@ -319,7 +399,7 @@ public class StorageJournalQueryTest
     @Test
     public void shouldKeepCapturedVersionAcrossConcurrentUpdates()
         {
-        var heap = new com.tangosol.util.ObservableHashMap<Binary, Binary>();
+        var heap = newHeap();
         heap.put(FIRST, VALUE);
         storage.setBackingMapInternal(heap);
         storage.setBackingInternalCache(heap);
