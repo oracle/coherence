@@ -1,65 +1,75 @@
-# Copyright 2020, 2025, Oracle Corporation and/or its affiliates.
-#
-# Licensed under the Universal Permissive License v 1.0 as shown at
-# http://oss.oracle.com/licenses/upl.
-
-# ---------------------------------------------------------------------------
-# Coherence CE GitHub Actions CI build.
-# ---------------------------------------------------------------------------
-
-name: CI Pipeline
-
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 at https://oss.oracle.com/licenses/upl.
+name: Persistence shutdown diagnostics
 on:
   workflow_dispatch:
-  push:
-    branches-ignore:
-    - gh-pages
-    - p4-integ*
-    - last-p4-*
-
+permissions:
+  contents: read
 jobs:
-  build:
-    name: Parallel Build - Linux
-    uses: ./.github/workflows/build.yaml
-    secrets: inherit
-    with:
-      runner: ubuntu-latest
-
-#  windows:
-#    name: Parallel Build - Windows
-#    uses: ./.github/workflows/ci.yaml
-#    secrets: inherit
-#    with:
-#      runner: windows-latest
-
-  examples:
-    name: Examples Build
-    uses: ./.github/workflows/build-examples.yaml
-    secrets: inherit
-    with:
-      runner: ubuntu-latest
-
-  deploy:
-    if: GitHub.run_attempt == 1 && github.repository == 'oracle/coherence' && (github.ref_name == 'main' || startsWith(github.ref_name, 'v1') || startsWith(github.ref_name, 'v2') || startsWith(github.ref_name, 'v3'))
-    name: Deploy Snapshot
-    uses: ./.github/workflows/deploy-snapshots.yaml
-    with:
-      runner: ubuntu-latest
-    secrets: inherit
-    needs:
-      - build
-      - examples
-
-  publish-snapshot-image:
-    if: github.repository == 'oracle/coherence' && github.ref == 'refs/heads/main'
-    needs: deploy
-    permissions:
-      contents: read
-    uses: ./.github/workflows/publish-images.yaml
-    with:
-      snapshot: true
-    secrets:
-      COHERENCE_CE_OCIR_USERNAME: ${{ secrets.COHERENCE_CE_OCIR_USERNAME }}
-      COHERENCE_CE_OCIR_AUTH_TOKEN: ${{ secrets.COHERENCE_CE_OCIR_AUTH_TOKEN }}
-      JDK_25_DOWNLOAD_TOKEN: ${{ secrets.JDK_25_DOWNLOAD_TOKEN }}
-      JDK_21_DOWNLOAD_TOKEN: ${{ secrets.JDK_21_DOWNLOAD_TOKEN }}
+  focused:
+    name: main persistence clean shutdown on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MAVEN_OPTS: -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false
+      REVISION: 27.01-persistence-dumps-SNAPSHOT
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oracle-actions/setup-java@v1
+        with:
+          website: oracle.com
+          release: 25
+      - name: Record inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          git rev-parse HEAD > diagnostics/commit.txt
+          git diff HEAD^ HEAD -- prj/test/functional/persistence/src/main/java/persistence/JournalRecoveryCleanupTests.java > diagnostics/test.patch
+          sha256sum prj/test/functional/persistence/src/main/java/persistence/JournalRecoveryCleanupTests.java > diagnostics/test.sha256
+          java -version 2> diagnostics/java.txt
+          uname -a > diagnostics/linux.txt
+          nproc > diagnostics/cpus.txt
+          printf '%s\n' 'a356094256cede77cf3d1e9d4171ba3db3081028' > diagnostics/source-base.txt
+      - name: Build exact core and persistence dependencies
+        timeout-minutes: 50
+        shell: bash
+        env:
+          MAVEN_USER: ${{ secrets.MavenUser }}
+          MAVEN_PASSWORD: ${{ secrets.MavenPassword }}
+        run: |
+          set -euo pipefail
+          export DEV_ROOT="$GITHUB_WORKSPACE"
+          export SETTINGS_XML="$GITHUB_WORKSPACE/.github/maven/settings.xml"
+          cd prj
+          set +u
+          source ../bin/cfglocal.sh
+          set -u
+          make coherence ARGS="--batch-mode -e -s $SETTINGS_XML -Drevision=$REVISION" 2>&1 | tee ../diagnostics/core-build.log
+          mvn --batch-mode -e -s "$SETTINGS_XML" -Pmodules,modular-tests,-coherence -nsu -Drevision="$REVISION" -pl test/functional/persistence -am -DskipTests clean install 2>&1 | tee ../diagnostics/dependency-build.log
+          sha256sum coherence/target/coherence-"$REVISION".jar > ../diagnostics/core.sha256
+      - name: Run focused test with original 30-second shutdown timeout
+        timeout-minutes: 5
+        shell: bash
+        env:
+          MAVEN_USER: ${{ secrets.MavenUser }}
+          MAVEN_PASSWORD: ${{ secrets.MavenPassword }}
+        run: |
+          set -euo pipefail
+          cd prj
+          set +u
+          source ../bin/cfglocal.sh
+          set -u
+          mvn --batch-mode -e -s ../.github/maven/settings.xml -Pmodules,modular-tests,-coherence -nsu -Drevision="$REVISION" -pl test/functional/persistence -DskipTests=false '-Dit.test=JournalRecoveryCleanupTests#shouldRecoverAfterEarlyCleanShutdown' -Dtest=_ -Dsurefire.failIfNoSpecifiedTests=false -Dcoherence.cluster=JournalLinux-${{ github.run_id }}-main verify 2>&1 | tee ../diagnostics/focused-test.log
+      - name: Preserve reports and child diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: persistence-shutdown-main-${{ github.run_id }}
+          path: |
+            diagnostics/
+            prj/test/functional/persistence/target/failsafe-reports/
+            prj/test/functional/persistence/target/surefire-reports/
+            prj/test/functional/persistence/target/test-output/
+          if-no-files-found: error
+          retention-days: 14
