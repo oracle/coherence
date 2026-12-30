@@ -1,15 +1,14 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.util.aggregator;
 
 import com.tangosol.util.InvocableMap;
 import com.tangosol.util.LiteMap;
-import com.tangosol.util.NullImplementation;
 import com.tangosol.util.ValueExtractor;
 
 import com.tangosol.net.cache.CacheMap;
@@ -141,8 +140,9 @@ public class ReducerAggregator<K, V, T, E>
 
         m_map = null;  // COH-1487
 
+        // Use the same JSON-serializable representation as a nonempty result.
         return map == null
-                ? fFinal ? NullImplementation.getMap() : null
+                ? fFinal ? new LiteMap<>() : null
                 : map;
         }
 
