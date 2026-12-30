@@ -876,7 +876,9 @@ public class CacheModel
         // import com.tangosol.net.cache.ConfigurableCacheMap;
         
         ConfigurableCacheMap cache = get_ConfigurableCache();
-        return cache == null ? getUnits() : (long) cache.getUnits() * cache.getUnitFactor();
+        int cUnits      = cache == null ? getUnits() : cache.getUnits();
+        int nUnitFactor = cache == null ? 1 : cache.getUnitFactor();
+        return cUnits < 0 || nUnitFactor < 0 ? -1L : (long) cUnits * nUnitFactor;
         }
 
     private CacheMetrics getMetrics()
@@ -956,7 +958,8 @@ public class CacheModel
         
         mapSnapshot.put("UnitFactor", Base.makeInteger(nUnitFactor));
         mapSnapshot.put("Units", Base.makeInteger(cUnits));
-        mapSnapshot.put("UnitsBytes", Base.makeLong((long) cUnits * nUnitFactor));
+        mapSnapshot.put("UnitsBytes", Base.makeLong(cUnits < 0 || nUnitFactor < 0
+                ? -1L : (long) cUnits * nUnitFactor));
         }
     
     // Accessor for the property "_BackingMapRef"
