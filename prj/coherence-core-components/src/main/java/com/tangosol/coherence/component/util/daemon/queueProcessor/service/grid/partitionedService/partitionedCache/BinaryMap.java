@@ -1441,8 +1441,6 @@ public class BinaryMap
      */
     protected BinaryMap.MapRequestStatus ensureRequestTarget(java.util.Map map, BinaryMap.MapRequestStatus status, com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.MapRequest msg)
         {
-        // import com.tangosol.util.ConverterCollections;
-        // import com.tangosol.util.ConverterCollections$ConverterMap as com.tangosol.util.ConverterCollections.ConverterMap;
         // import java.util.HashMap;
         // import java.util.Map;
         // import java.util.Map$Entry as java.util.Map.Entry;
@@ -1477,34 +1475,28 @@ public class BinaryMap
             }
         else
             {
-            com.tangosol.util.ConverterCollections.ConverterMap mapConv = ((com.tangosol.util.ConverterCollections.ConverterMap) map);
-            if (mapConv.getMap() instanceof com.tangosol.util.ConverterCollections.ConverterMap)
+            // retain each converted key with its value; reverse conversion can
+            // produce a different Java key or mistake application Binary keys for pass-through
+            Map mapByPartition = new HashMap();
+            for (Iterator iter = map.entrySet().iterator(); iter.hasNext(); )
                 {
-                // we are processing a request from an Extend proxy that is configured with
-                // a mismatched serializer, and need to deserialize all entries as direct
-                // lookup against com.tangosol.util.ConverterCollections.ConverterMap doesn't work because of key decorations
-
-                mapConv = ConverterCollections.getMap(new HashMap(mapConv.getMap()),
-                                                      mapConv.getConverterKeyUp(),
-                                                      mapConv.getConverterKeyDown(),
-                                                      mapConv.getConverterValueUp(),
-                                                      mapConv.getConverterValueDown());
+                java.util.Map.Entry entry   = (java.util.Map.Entry) iter.next();
+                Binary              binKey = (Binary) entry.getKey();
+                Integer             nPart   = Integer.valueOf(service.getKeyPartition(binKey));
+                Map                 mapPart = (Map) mapByPartition.get(nPart);
+                if (mapPart == null)
+                    {
+                    mapPart = new HashMap();
+                    mapByPartition.put(nPart, mapPart);
+                    }
+                mapPart.put(binKey, entry.getValue());
                 }
 
-            Map mapByPartition = service.splitKeysByPartition(mapConv.keySet().iterator());
             if (mapByPartition.isEmpty() && map.isEmpty())
                 {
                 // COH-3505: map must have been concurrently emptied
                 throw new ConcurrentModificationException();
                 }
-
-            for (Iterator it = mapByPartition.entrySet().iterator(); it.hasNext(); )
-                {
-                // replace partition key set with the subset of the original map containing those keys
-                java.util.Map.Entry entry = (java.util.Map.Entry) it.next();
-                entry.setValue(mapConv.subMap((Set) entry.getValue()));
-                }
-
 
             status.setEntriesByPartition(mapByPartition);
             }
