@@ -3816,7 +3816,9 @@ public class PofBufferReader
                 catch (IllegalArgumentException e)
                     {
                     SerializationTelemetry.recordPofCheck("rejected", "unknown-type", nType);
-                    throw new StreamCorruptedException(e.getMessage());
+                    StreamCorruptedException corrupted = new StreamCorruptedException(e.getMessage());
+                    corrupted.initCause(e);
+                    throw corrupted;
                     }
                 PofReader reader = new PofBufferReader.UserTypeReader(
                         this, in, ctx, nType, in.readPackedInt());

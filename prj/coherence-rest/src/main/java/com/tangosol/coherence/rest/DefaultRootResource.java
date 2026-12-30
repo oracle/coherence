@@ -95,7 +95,7 @@ public class DefaultRootResource
         catch (Exception e)
             {
             Logger.err(e);
-            throw new NotFoundException(e.getMessage());
+            throw new NotFoundException(e.getMessage(), e);
             }
         }
 
