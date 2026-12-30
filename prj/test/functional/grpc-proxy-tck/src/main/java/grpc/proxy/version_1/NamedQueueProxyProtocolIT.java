@@ -55,6 +55,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -74,6 +75,132 @@ import static org.junit.jupiter.api.Assertions.fail;
 public class NamedQueueProxyProtocolIT
         extends BaseVersionOneGrpcServiceIT
     {
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldReacquireQueuesAfterRemoteDestroy(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        assertQueueReacquisition(serializer, sScope, true);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldReacquireQueuesAfterLocalDestroy(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        assertQueueReacquisition(serializer, sScope, false);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldReacquireConcurrentQueuesAfterDestroy(String ignored, Serializer serializer, String ignoredScope) throws Exception
+        {
+        assertQueueReacquisition(serializer, Coherence.SYSTEM_SCOPE, true);
+        assertQueueReacquisition(serializer, Coherence.SYSTEM_SCOPE, false);
+        }
+
+    private void assertQueueReacquisition(Serializer serializer, String sScope, boolean fRemote) throws Exception
+        {
+        for (NamedQueueType type : new NamedQueueType[]{NamedQueueType.Queue, NamedQueueType.Deque, NamedQueueType.PagedQueue})
+            {
+            String sName = newQueueName();
+            TestStreamObserver<ProxyResponse> observer = new TestStreamObserver<>();
+            TestStreamObserver<ProxyResponse> peerObserver = new TestStreamObserver<>();
+            StreamObserver<ProxyRequest> channel = openChannel(observer);
+            StreamObserver<ProxyRequest> peer = openChannel(peerObserver);
+            init(channel, observer, serializer, sScope);
+            init(peer, peerObserver, serializer, sScope);
+            try
+                {
+                int oldId = ensureLifecycleQueue(channel, observer, sName, type);
+                int peerId = ensureLifecycleQueue(peer, peerObserver, sName, type);
+                int siblingId = ensureLifecycleQueue(channel, observer, sName + "-sibling", NamedQueueType.Queue);
+                assertThat(ensureLifecycleQueue(channel, observer, sName, type), is(oldId));
+                offerLifecycleQueue(channel, observer, siblingId, "sibling", serializer);
+
+                List<ProxyResponse> destroyed = fRemote
+                        ? lifecycleRequest(peer, peerObserver, peerId, NamedQueueRequestType.Destroy, Empty.getDefaultInstance())
+                        : lifecycleRequest(channel, observer, oldId, NamedQueueRequestType.Destroy, Empty.getDefaultInstance());
+                assertThat(destroyed.stream().anyMatch(ProxyResponse::hasError), is(false));
+                Eventually.assertDeferred(() -> hasQueueDestroyed(observer, oldId), is(true));
+                Eventually.assertDeferred(() -> hasQueueDestroyed(peerObserver, peerId), is(true));
+
+                int freshPeer = ensureLifecycleQueue(peer, peerObserver, sName, type);
+                int freshId = ensureLifecycleQueue(channel, observer, sName, type);
+                assertThat(freshPeer, is(not(peerId)));
+                assertThat(freshId, is(not(oldId)));
+                assertThat(ensureLifecycleQueue(channel, observer, sName, type), is(freshId));
+                offerLifecycleQueue(peer, peerObserver, freshPeer, "fresh", serializer);
+                assertThat(pollLifecycleQueue(channel, observer, freshId, serializer), is("fresh"));
+                assertThat(pollLifecycleQueue(peer, peerObserver, freshPeer, serializer), is(nullValue()));
+                assertThat(pollLifecycleQueue(channel, observer, siblingId, serializer), is("sibling"));
+                assertThat(lifecycleRequest(channel, observer, oldId, NamedQueueRequestType.PollHead,
+                        Empty.getDefaultInstance()).stream().anyMatch(ProxyResponse::hasError), is(true));
+
+                lifecycleRequest(peer, peerObserver, freshPeer, NamedQueueRequestType.Destroy, Empty.getDefaultInstance());
+                lifecycleRequest(channel, observer, siblingId, NamedQueueRequestType.Destroy, Empty.getDefaultInstance());
+                }
+            finally
+                {
+                channel.onCompleted();
+                peer.onCompleted();
+                }
+            }
+        }
+
+    private int ensureLifecycleQueue(StreamObserver<ProxyRequest> channel, TestStreamObserver<ProxyResponse> observer,
+                                     String sName, NamedQueueType type) throws Exception
+        {
+        List<ProxyResponse> replies = lifecycleRequest(channel, observer, 0, NamedQueueRequestType.EnsureQueue,
+                EnsureQueueRequest.newBuilder().setQueue(sName).setType(type).build());
+        assertThat(replies.stream().anyMatch(ProxyResponse::hasError), is(false));
+        return lifecycleResponse(replies).getQueueId();
+        }
+
+    private void offerLifecycleQueue(StreamObserver<ProxyRequest> channel, TestStreamObserver<ProxyResponse> observer,
+                                     int nId, String value, Serializer serializer) throws Exception
+        {
+        NamedQueueResponse response = lifecycleResponse(lifecycleRequest(channel, observer, nId,
+                NamedQueueRequestType.OfferTail, BytesValue.of(toByteString(value, serializer))));
+        assertThat(response.getMessage().unpack(QueueOfferResult.class).getSucceeded(), is(true));
+        }
+
+    private String pollLifecycleQueue(StreamObserver<ProxyRequest> channel, TestStreamObserver<ProxyResponse> observer,
+                                      int nId, Serializer serializer) throws Exception
+        {
+        NamedQueueResponse response = lifecycleResponse(lifecycleRequest(channel, observer, nId,
+                NamedQueueRequestType.PollHead, Empty.getDefaultInstance()));
+        OptionalValue value = response.getMessage().unpack(OptionalValue.class);
+        return value.getPresent() ? fromByteString(value.getValue(), serializer, String.class) : null;
+        }
+
+    private NamedQueueResponse lifecycleResponse(List<ProxyResponse> replies) throws Exception
+        {
+        assertThat(replies.stream().anyMatch(ProxyResponse::hasError), is(false));
+        List<ProxyResponse> messages = replies.stream().filter(ProxyResponse::hasMessage).toList();
+        assertThat(messages.size(), is(1));
+        return messages.get(0).getMessage().unpack(NamedQueueResponse.class);
+        }
+
+    private List<ProxyResponse> lifecycleRequest(StreamObserver<ProxyRequest> channel,
+            TestStreamObserver<ProxyResponse> observer, int nId, NamedQueueRequestType type, Message message)
+        {
+        ProxyRequest request = newRequest(NamedQueueRequest.newBuilder().setQueueId(nId).setType(type)
+                .setMessage(Any.pack(message)).build());
+        channel.onNext(request);
+        Eventually.assertDeferred(() -> observer.values().stream().anyMatch(response -> response.getId() == request.getId()
+                && (response.hasComplete() || response.hasError())), is(true));
+        observer.assertNoErrors();
+        List<ProxyResponse> replies = observer.values().stream().filter(response -> response.getId() == request.getId()).toList();
+        assertThat(replies.stream().filter(response -> response.hasComplete() || response.hasError()).count(), is(1L));
+        return replies;
+        }
+
+    private boolean hasQueueDestroyed(TestStreamObserver<ProxyResponse> observer, int nId)
+        {
+        return observer.values().stream().filter(response -> response.getId() == 0 && response.hasMessage())
+                .map(response -> unpackAny(response, ProxyResponse::getMessage, NamedQueueResponse.class))
+                .anyMatch(response -> response.getQueueId() == nId && response.getType() == NamedQueueResponseType.Destroyed);
+        }
+
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
     public void shouldFailIfQueueNotEnsured(String ignored, Serializer serializer, String sScope) throws Exception
