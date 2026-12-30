@@ -2540,6 +2540,59 @@ public class NamedCacheServiceImplIT
 
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
+    public void shouldFailMutatingInvokeAllWithKeys(String serializerName, Serializer serializer, String sScope) throws Exception
+        {
+        assertMutatingInvokeAllFailure(serializerName, serializer, sScope, true);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldFailMutatingInvokeAllWithFilter(String serializerName, Serializer serializer, String sScope) throws Exception
+        {
+        assertMutatingInvokeAllFailure(serializerName, serializer, sScope, false);
+        }
+
+    private void assertMutatingInvokeAllFailure(String serializerName, Serializer serializer, String sScope,
+                                                boolean fKeys) throws Exception
+        {
+        String                     sName = "invoke-failure-" + System.nanoTime();
+        NamedCache<String, Object> cache = ensureEmptyCache(sScope, sName);
+        cache.put("good", 7);
+        cache.put("bad", "incompatible");
+        try
+            {
+            InvokeAllRequest.Builder builder = InvokeAllRequest.newBuilder()
+                    .setScope(sScope).setCache(sName).setFormat(serializerName)
+                    .setProcessor(BinaryHelper.toByteString(new com.tangosol.util.processor.NumberIncrementor(
+                            (String) null, Integer.valueOf(3), false), serializer));
+            if (fKeys)
+                {
+                builder.addKeys(BinaryHelper.toByteString("good", serializer));
+                builder.addKeys(BinaryHelper.toByteString("bad", serializer));
+                }
+            TestStreamObserver<Entry> observer = new TestStreamObserver<>();
+            createService().invokeAll(builder.build(), observer);
+            assertThat(observer.await(1, TimeUnit.MINUTES), is(true));
+            observer.assertError(io.grpc.StatusRuntimeException.class).assertNotComplete();
+            assertThat(io.grpc.Status.fromThrowable(observer.getError()).getCode(), is(io.grpc.Status.Code.INTERNAL));
+            assertThat(cache.get("bad"), is("incompatible"));
+
+            // an application failure does not retire the cache or service
+            cache.put("bad", 9);
+            TestStreamObserver<Entry> success = new TestStreamObserver<>();
+            createService().invokeAll(builder.build(), success);
+            assertThat(success.await(1, TimeUnit.MINUTES), is(true));
+            success.assertComplete().assertNoErrors().assertValueCount(2);
+            assertThat(cache.get("bad"), is(12));
+            }
+        finally
+            {
+            cache.destroy();
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
     public void shouldCallInvokeAllWithMissingProcessor(String serializerName, Serializer ignored, String sScope) throws Exception
         {
         String sCacheName = "people";
