@@ -974,7 +974,9 @@ public class MultiplexedSocketProvider
                 }
             catch (InterruptedException e)
                 {
-                throw new InterruptedIOException(e.getMessage());
+                InterruptedIOException failed = new InterruptedIOException(e.getMessage());
+                failed.initCause(e);
+                throw failed;
                 }
             }
 

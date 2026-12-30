@@ -293,7 +293,7 @@ public class UpdateSetListMaker
             {
             if (sFunctor.equals(".object."))
                 {
-                throw new RuntimeException(e.getMessage());
+                throw new RuntimeException(e.getMessage(), e);
                 }
 
             ValueExtractor extractor = makeValueExtractor(oResult);

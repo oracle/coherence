@@ -97,7 +97,7 @@ public class SdpSocketProvider
             }
         catch (IOException e)
             {
-            throw new IllegalArgumentException(e.getMessage());
+            throw new IllegalArgumentException(e.getMessage(), e);
             }
         return super.resolveAddress(sAddr);
         }
@@ -178,7 +178,7 @@ public class SdpSocketProvider
                     }
                 catch (IOException e)
                     {
-                    throw new IllegalArgumentException(e.getMessage());
+                    throw new IllegalArgumentException(e.getMessage(), e);
                     }
                 return super.resolveAddress(sAddr);
                 }

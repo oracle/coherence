@@ -40,7 +40,7 @@ class IntArrayPredicate
                 }
             catch (Exception e)
                 {
-                throw new IllegalArgumentException(e.getMessage());
+                throw new IllegalArgumentException(e.getMessage(), e);
                 }
             }
         }
