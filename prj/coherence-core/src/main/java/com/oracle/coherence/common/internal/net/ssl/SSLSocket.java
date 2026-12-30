@@ -94,7 +94,9 @@ public class SSLSocket
             }
         catch (InterruptedException e)
             {
-            throw new SocketTimeoutException(e.getMessage());
+            SocketTimeoutException timeout = new SocketTimeoutException(e.getMessage());
+            timeout.initCause(e);
+            throw timeout;
             }
         finally
             {
