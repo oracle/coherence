@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -99,7 +99,16 @@ public class NamedQueueProxyProtocol
     @Override
     public void close()
         {
-        m_aQueue.clear();
+        f_lock.lock();
+        try
+            {
+            m_aQueue.clear();
+            m_mapQueue.clear();
+            }
+        finally
+            {
+            f_lock.unlock();
+            }
         super.close();
         }
     
@@ -192,10 +201,22 @@ public class NamedQueueProxyProtocol
             String         sName = request.getQueue();
             NamedQueueType type  = request.getType();
 
-            if (m_mapQueue.containsKey(sName))
+            Integer nExistingId = m_mapQueue.get(sName);
+            if (nExistingId != null)
+                {
+                NamedQueue<Binary> queue = m_aQueue.get(nExistingId);
+                if (queue == null || !queue.isActive())
+                    {
+                    // deactivation may precede delivery of the destroy callback
+                    retireQueue(nExistingId);
+                    nExistingId = null;
+                    }
+                }
+
+            if (nExistingId != null)
                 {
                 // we have already ensured the same queue name
-                queueId = m_mapQueue.get(sName);
+                queueId = nExistingId;
                 NamedQueue<Binary> queue = m_aQueue.get(queueId);
                 if (queue instanceof ConverterNamedMapQueue)
                     {
@@ -316,23 +337,45 @@ public class NamedQueueProxyProtocol
     @SuppressWarnings("resource")
     protected void onDestroyQueue(int nId, StreamObserver<NamedQueueResponse> observer)
         {
+        NamedQueue<?> queue;
         f_lock.lock();
         try
             {
-            NamedQueue<?> queue = m_aQueue.remove(nId);
-            if (queue != null)
-                {
-                String sName = queue.getName();
-                queue.destroy();
-                m_mapQueue.remove(sName);
-                }
+            queue = m_aQueue.get(nId);
+            }
+        finally
+            {
+            f_lock.unlock();
+            }
+
+        // destroy can wait for a deactivation callback on another thread
+        if (queue != null)
+            {
+            queue.destroy();
+            }
+        retireQueue(nId);
+        observer.onCompleted();
+        }
+
+    /**
+     * Retire an identifier without removing a replacement queue with the same name.
+     * The name map contains logical request names, which can differ from cache names.
+     *
+     * @param nId  the queue identifier to retire
+     */
+    protected void retireQueue(int nId)
+        {
+        f_lock.lock();
+        try
+            {
+            m_aQueue.remove(nId);
+            m_mapQueue.entrySet().removeIf(entry -> entry.getValue() == nId);
             m_destroyedIds.add(nId);
             }
         finally
             {
             f_lock.unlock();
             }
-        observer.onCompleted();
         }
 
     protected void onIsEmpty(int queueId, StreamObserver<NamedQueueResponse> observer)
@@ -430,17 +473,25 @@ public class NamedQueueProxyProtocol
 
     protected NamedQueue<Binary> assertQueue(int queueId)
         {
-        if (m_destroyedIds.contains(queueId))
+        f_lock.lock();
+        try
             {
-            throw new IllegalStateException("The queue with id " + queueId + " has been explicitly destroyed");
-            }
+            if (m_destroyedIds.contains(queueId))
+                {
+                throw new IllegalStateException("The queue with id " + queueId + " has been explicitly destroyed");
+                }
 
-        NamedQueue<Binary> queue = m_aQueue.get(queueId);
-        if (queue == null)
-            {
-            throw new IllegalStateException("No queue exist for id " + queueId);
+            NamedQueue<Binary> queue = m_aQueue.get(queueId);
+            if (queue == null)
+                {
+                throw new IllegalStateException("No queue exist for id " + queueId);
+                }
+            return queue;
             }
-        return queue;
+        finally
+            {
+            f_lock.unlock();
+            }
         }
 
     protected NamedDeque<Binary> assertDeque(int queueId)
@@ -513,7 +564,8 @@ public class NamedQueueProxyProtocol
         @Override
         public void entryDeleted(MapEvent evt)
             {
-            // Queue destroyed
+            // retire before publishing so an immediate re-ensure cannot reuse this id
+            retireQueue(m_queueId);
             send(NamedQueueResponseType.Destroyed);
             }
 
