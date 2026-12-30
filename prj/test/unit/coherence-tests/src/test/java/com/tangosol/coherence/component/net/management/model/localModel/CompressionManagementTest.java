@@ -62,12 +62,16 @@ public class CompressionManagementTest
         {
         roundTrip(VersionHelper.encodeVersion(27, 1, 0, 0, 0), true);
         roundTrip(VersionHelper.encodeVersion(27, 1, 0), true);
+        // CE members can also advertise the 15.0.0 manifest prefix
+        roundTrip(VersionHelper.encodeVersion(15, 0, 0, 27, 0), true);
         }
 
     @Test public void olderSnapshotsKeepTheirOriginalBoundary() throws Exception
         {
         roundTrip(VersionHelper.encodeVersion(26, 1, 0, 0, 0), false);
         roundTrip(VersionHelper.encodeVersion(26, 10, 0), false);
+        roundTrip(VersionHelper.encodeVersion(15, 0, 0, 26, 32), false);
+        roundTrip(VersionHelper.encodeVersion(15, 1, 1, 0, 7), false);
         }
 
     private void roundTrip(int version, boolean compatible) throws Exception

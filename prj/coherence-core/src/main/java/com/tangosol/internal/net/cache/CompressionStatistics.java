@@ -6,6 +6,8 @@
  */
 package com.tangosol.internal.net.cache;
 
+import com.tangosol.internal.util.VersionHelper;
+
 import java.util.concurrent.atomic.LongAdder;
 
 /**
@@ -76,12 +78,10 @@ public final class CompressionStatistics
     /** First release train with these management snapshot fields. */
     public static boolean isVersionCompatible(int version)
         {
-        boolean calendar = ((version >>> 24) & 0x3f) == 15
-                && ((version >>> 18) & 0x3f) == 1 && ((version >>> 12) & 0x3f) == 1
-                && ((version >>> 6) & 0x3f) >= 20;
-        return com.tangosol.internal.util.VersionHelper.isVersionCompatible(calendar
-                ? com.tangosol.internal.util.VersionHelper.encodeVersion(27, 1, 0)
-                : com.tangosol.internal.util.VersionHelper.encodeVersion(27, 1, 0, 0, 0), version);
+        // Match both the parsed calendar version and the CE manifest prefix.
+        return version >= VersionHelper.encodeVersion(27, 1, 0, 0, 0)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(27, 1, 0), version)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(15, 0, 0, 27, 0), version);
         }
 
     private volatile LongAdder[] m_counts = counters();
