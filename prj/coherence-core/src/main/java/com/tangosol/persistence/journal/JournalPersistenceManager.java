@@ -3445,6 +3445,17 @@ public class JournalPersistenceManager
                             case JournalEntry.TYPE_STORE:
                                 {
                                 ReadBuffer bufValue = op.getValue();
+                                if (m_lExtentId == CachePersistenceHelper.META_EXTENT && !statePrior.isAbsent())
+                                    {
+                                    ReadBuffer previous = statePrior.getKind() == BatchState.KIND_PENDING
+                                            ? listMutation.get(statePrior.getPendingIndex()).getOperation().getValue()
+                                            : m_journal.read(statePrior.getTicket());
+                                    if (bufValue.equals(previous))
+                                        {
+                                        // keep the commit's sync barrier, including retries after failed syncs
+                                        break;
+                                        }
+                                    }
                                 // Select the inner representation before planning physical sizes.
                                 // Future journal protection belongs outside this cache frame.
                                 listAppend.add(bufValue instanceof FramedWrite frame
