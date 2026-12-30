@@ -1312,6 +1312,9 @@ public class NamedTopicSubscriber<V>
         Request firstRequest = queueBatch.peek();
         if (firstRequest instanceof FunctionalRequest)
             {
+            // A seek can wake its caller before this loop has finished the batch. Keep
+            // the trigger closed so a new receive cannot start a second poll.
+            boolean fCompleted = false;
             queueRequest.pause();
             try (Sentry<?> ignored = gate.close())
                 {
@@ -1324,10 +1327,20 @@ public class NamedTopicSubscriber<V>
                         }
                     firstRequest = queueBatch.peek();
                     }
+                fCompleted = true;
                 }
             finally
                 {
-                queueRequest.resume();
+                if (fCompleted)
+                    {
+                    queueRequest.resume();
+                    }
+                else
+                    {
+                    // The loop is exiting on an error. Allow a later request to restart it.
+                    queueRequest.resetTrigger();
+                    }
+                resumeReceiveRecovery();
                 }
             }
 
@@ -1587,35 +1600,23 @@ public class NamedTopicSubscriber<V>
             throw new IllegalStateException("Subscriber is not allocated channels " + listUnallocated);
             }
 
-        try
+        Map<Integer, Position> mapSeek = new HashMap<>();
+        for (Map.Entry<Integer, Position> entry : mapPosition.entrySet())
             {
-            // pause receives while we seek
-            f_queueReceiveOrders.pause();
-
-            Map<Integer, Position> mapSeek = new HashMap<>();
-            for (Map.Entry<Integer, Position> entry : mapPosition.entrySet())
-                {
-                Integer  nChannel = entry.getKey();
-                Position position = entry.getValue();
-                mapSeek.put(nChannel, position);
-                }
-
-            Map<Integer, SeekResult> mapResult = f_connector.seekToPosition(this, mapSeek);
-            Map<Integer, Position>   mapSeeked = new HashMap<>();
-            for (Map.Entry<Integer, SeekResult> entry : mapResult.entrySet())
-                {
-                int        nChannel     = entry.getKey();
-                Position   seekPosition = updateSeekedChannel(nChannel, entry.getValue());
-                mapSeeked.put(nChannel, seekPosition);
-                }
-            return mapSeeked;
+            Integer  nChannel = entry.getKey();
+            Position position = entry.getValue();
+            mapSeek.put(nChannel, position);
             }
-        finally
+
+        Map<Integer, SeekResult> mapResult = f_connector.seekToPosition(this, mapSeek);
+        Map<Integer, Position>   mapSeeked = new HashMap<>();
+        for (Map.Entry<Integer, SeekResult> entry : mapResult.entrySet())
             {
-            // resume receives from the new positions
-            f_queueReceiveOrders.resetTrigger();
-            resumeReceiveRecovery();
+            int        nChannel     = entry.getKey();
+            Position   seekPosition = updateSeekedChannel(nChannel, entry.getValue());
+            mapSeeked.put(nChannel, seekPosition);
             }
+        return mapSeeked;
         }
 
     private Map<Integer, Position> seekInternalToTimestamps(Map<Integer, Instant> mapInstant)
@@ -1631,26 +1632,15 @@ public class NamedTopicSubscriber<V>
             throw new IllegalStateException("Subscriber is not allocated channels " + listUnallocated);
             }
 
-        try
+        Map<Integer, SeekResult> mapResult = f_connector.seekToTimestamp(this, mapInstant);
+        Map<Integer, Position>   mapSeeked = new HashMap<>();
+        for (Map.Entry<Integer, SeekResult> entry : mapResult.entrySet())
             {
-            // pause receives while we seek
-            f_queueReceiveOrders.pause();
-            Map<Integer, SeekResult> mapResult = f_connector.seekToTimestamp(this, mapInstant);
-            Map<Integer, Position>   mapSeeked = new HashMap<>();
-            for (Map.Entry<Integer, SeekResult> entry : mapResult.entrySet())
-                {
-                int        nChannel     = entry.getKey();
-                Position   seekPosition = updateSeekedChannel(nChannel, entry.getValue());
-                mapSeeked.put(nChannel, seekPosition);
-                }
-            return mapSeeked;
+            int        nChannel     = entry.getKey();
+            Position   seekPosition = updateSeekedChannel(nChannel, entry.getValue());
+            mapSeeked.put(nChannel, seekPosition);
             }
-        finally
-            {
-            // resume receives from the new position
-            f_queueReceiveOrders.resetTrigger();
-            resumeReceiveRecovery();
-            }
+        return mapSeeked;
         }
 
     private void ensureActiveAnOwnedChannels(int... anChannel)
