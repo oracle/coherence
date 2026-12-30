@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -14,6 +14,11 @@
     </defaults>
 
     <caching-scheme-mapping>
+        <cache-mapping>
+            <cache-name>java-bulk-*</cache-name>
+            <scheme-name>java-bulk</scheme-name>
+        </cache-mapping>
+
         <cache-mapping>
             <cache-name>store-*</cache-name>
             <scheme-name>store-scheme</scheme-name>
@@ -33,6 +38,15 @@
     </topic-scheme-mapping>
 
     <caching-schemes>
+        <distributed-scheme>
+            <scheme-name>java-bulk</scheme-name>
+            <service-name>JavaBulkService</service-name>
+            <serializer>java</serializer>
+            <local-storage system-property="coherence.distributed.localstorage">true</local-storage>
+            <partition-count system-property="coherence.partition.count">13</partition-count>
+            <backing-map-scheme><local-scheme/></backing-map-scheme>
+        </distributed-scheme>
+
         <distributed-scheme>
             <scheme-name>store-scheme</scheme-name>
             <scheme-ref>server</scheme-ref>
