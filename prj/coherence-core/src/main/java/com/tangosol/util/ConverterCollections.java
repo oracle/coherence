@@ -2048,44 +2048,27 @@ public abstract class ConverterCollections
             m_convValDown = convValDown;
             }
 
-        @SuppressWarnings({"unchecked", "deprecation"})
+        /**
+         * Return the entries whose converted keys belong to the specified set.
+         * Values are read from their original entries rather than looked up using
+         * converted keys, which need not retain Java object identity.
+         *
+         * @param setKeys  the converted keys to include
+         *
+         * @return a map containing the selected converted entries
+         */
         public Map<TK, TV> subMap(Set<TK> setKeys)
             {
-            // we can only get here if the map is not empty, so it should never throw
-            FK fk = m_map.entrySet().stream().findFirst().orElseThrow().getKey();
-
-            boolean fPassThrough = fk instanceof Binary;
-            boolean fDeco        = fPassThrough && ExternalizableHelper.isIntDecorated((Binary) fk);
-
-            Map<FK, FV> map = new HashMap<>(setKeys.size());
-            for (TK key : setKeys)
+            Map<TK, TV> map = new HashMap<>(setKeys.size());
+            for (Entry<FK, FV> entry : m_map.entrySet())
                 {
-                if (fPassThrough)
+                TK key = m_convKeyUp.convert(entry.getKey());
+                if (setKeys.contains(key))
                     {
-                    // pass-through, typically from Extend or gRPC proxy
-                    if (fDeco)
-                        {
-                        // the keys are already decorated, so we can use them directly
-                        map.put((FK) key, m_map.get((FK) key));
-                        }
-                    else
-                        {
-                        // otherwise, we have to remove the decoration in order to look up the value
-                        Binary binKey = (Binary) key;
-                        binKey = ExternalizableHelper.removeIntDecoration(binKey).toBinary();
-                        map.put((FK) binKey, m_map.get((FK) binKey));
-                        }
-                    }
-                else
-                    {
-                    // we are likely on the client or processing non-pass through Extend request,
-                    // so we need to convert the key to Java type in order to look up the value
-                    FK oKey = getConverterKeyDown().convert(key);
-                    map.put(oKey, m_map.get(oKey));
+                    map.put(key, m_convValUp.convert(entry.getValue()));
                     }
                 }
-
-            return instantiateMap(map, m_convKeyUp, m_convKeyDown, m_convValUp, m_convValDown);
+            return map;
             }
         
         // ----- Map interface ----------------------------------------------
