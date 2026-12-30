@@ -10,6 +10,9 @@ import com.tangosol.internal.net.topic.SubscriberConnector.RecoverableReceiveExc
 
 import com.tangosol.internal.net.topic.impl.paged.BatchingOperationsQueue;
 import com.tangosol.internal.net.topic.impl.paged.PagedTopicSubscriberConnector.PagedTopicChannel;
+import com.tangosol.internal.net.topic.impl.paged.agent.SeekProcessor;
+import com.tangosol.internal.net.topic.impl.paged.model.PageElement;
+import com.tangosol.internal.net.topic.impl.paged.model.PagedPosition;
 import com.tangosol.internal.net.topic.impl.paged.model.SubscriberGroupId;
 import com.tangosol.internal.net.topic.impl.paged.model.SubscriberId;
 
@@ -21,15 +24,22 @@ import com.tangosol.net.topic.Position;
 import com.tangosol.net.topic.Subscriber;
 import com.tangosol.net.topic.TopicDependencies;
 
+import com.tangosol.util.Binary;
+import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.ThreadGateLite;
 import com.tangosol.util.UUID;
 
 import org.junit.Test;
 
+import org.mockito.stubbing.Answer;
+
 import java.lang.reflect.Field;
+
+import java.time.Instant;
 
 import java.util.Collections;
 import java.util.LinkedList;
+import java.util.Map;
 import java.util.SortedSet;
 import java.util.TreeSet;
 
@@ -264,6 +274,92 @@ public class NamedTopicSubscriberReceiveRecoveryTest
             {
             latchReceiveRelease.countDown();
             executor.shutdownNow();
+            }
+        }
+
+    @Test(timeout = 60_000)
+    public void shouldSerializeReceivesAfterPositionSeek() throws Exception
+        {
+        assertOrderedReceivesAfterSeek(false);
+        }
+
+    @Test(timeout = 60_000)
+    public void shouldSerializeReceivesAfterTimestampSeek() throws Exception
+        {
+        assertOrderedReceivesAfterSeek(true);
+        }
+
+    private void assertOrderedReceivesAfterSeek(boolean fTimestamp) throws Exception
+        {
+        NamedTopic<String>          topic        = mock(NamedTopic.class);
+        TopicService                service      = mock(TopicService.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
+        SubscriberConnector<String> connector    = mock(SubscriberConnector.class);
+        TopicDependencies           dependencies = mock(TopicDependencies.class);
+        DefaultSerializer           serializer   = new DefaultSerializer();
+        PagedPosition               position     = new PagedPosition(0, 5);
+        SeekResult                  result       = new SeekProcessor.Result(new PagedPosition(0, 6), position);
+
+        when(topic.getName()).thenReturn("seek-test");
+        when(topic.getChannelCount()).thenReturn(1);
+        when(topic.getService()).thenReturn(service);
+        when(topic.getTopicService()).thenReturn(service);
+        when(service.getSerializer()).thenReturn(serializer);
+        when(service.getCluster().getDependencies().getPublisherCloggedCount()).thenReturn(100);
+        when(dependencies.getReconnectTimeoutMillis()).thenReturn(1_000L);
+
+        when(connector.getSubscriberId()).thenReturn(new SubscriberId(1, 1, new UUID()));
+        when(connector.getSubscriberGroupId()).thenReturn(SubscriberGroupId.withName("seek-group"));
+        when(connector.getTopicDependencies()).thenReturn(dependencies);
+        when(connector.getTypeName()).thenReturn("test");
+        when(connector.isActive()).thenReturn(true);
+        when(connector.getConnectionTimestamp()).thenReturn(1L);
+        when(connector.getOwnedChannels(any())).thenReturn(channels(0));
+        when(connector.createChannel(any(), anyInt())).thenReturn(new PagedTopicChannel(0));
+        when(connector.initialize(any(), anyBoolean(), anyBoolean(), anyBoolean()))
+                .thenReturn(new Position[] {Position.EMPTY_POSITION});
+
+        // Hold the poll open until both receive requests are queued.
+        CompletableFuture<ReceiveResult> poll = new CompletableFuture<>();
+        when(connector.receive(any(), anyInt(), any(), anyLong(), any())).thenAnswer(invocation ->
+            {
+            long                               lVersion = invocation.getArgument(3);
+            SubscriberConnector.ReceiveHandler handler  = invocation.getArgument(4);
+            return poll.thenApply(reply ->
+                {
+                handler.onReceive(lVersion, reply, null, null);
+                return reply;
+                });
+            });
+
+        try (TestSubscriber subscriber = new TestSubscriber(topic, connector,
+                new Subscriber.Option[] {Subscriber.Name.of("seek-group")}))
+            {
+            // Queue a receive while the seek owns the batch. Once the seek returns,
+            // its loop is still responsible for this receive until the poll completes.
+            AtomicReference<CompletableFuture<Subscriber.Element<String>>> first = new AtomicReference<>();
+            Answer<Map<Integer, SeekResult>> seek = invocation ->
+                {
+                first.set(subscriber.receive());
+                return Map.of(0, result);
+                };
+            when(connector.seekToPosition(any(), any())).thenAnswer(seek);
+            when(connector.seekToTimestamp(any(), any())).thenAnswer(seek);
+
+            Position actual = fTimestamp ? subscriber.seek(0, Instant.EPOCH) : subscriber.seek(0, position);
+            assertThat(actual, is(position));
+
+            CompletableFuture<Subscriber.Element<String>> second = subscriber.receive();
+            verify(connector, times(1)).receive(any(), anyInt(), any(), anyLong(), any());
+
+            LinkedList<Binary> elements = new LinkedList<>();
+            for (int i = 6; i <= 7; i++)
+                {
+                Binary bin = ExternalizableHelper.toBinary("element-" + i, serializer);
+                elements.add(PageElement.toBinary(0, 0L, i, 0L, bin));
+                }
+            poll.complete(new SimpleReceiveResult(elements, 0, ReceiveResult.Status.Success));
+            assertThat(first.get().get(30, TimeUnit.SECONDS).getValue(), is("element-6"));
+            assertThat(second.get(30, TimeUnit.SECONDS).getValue(), is("element-7"));
             }
         }
 
