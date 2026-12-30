@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.util.aggregator;
@@ -80,7 +80,7 @@ public class DoubleMax<T>
         {
         super.init(fFinal);
 
-        m_dflResult = Double.MIN_VALUE;
+        m_dflResult = -Double.MAX_VALUE;
         }
 
     /**
@@ -90,7 +90,8 @@ public class DoubleMax<T>
         {
         if (o != null)
             {
-            m_dflResult = Math.max(m_dflResult, ((Number) o).doubleValue());
+            double dflValue = ((Number) o).doubleValue();
+            m_dflResult = m_count == 0 ? dflValue : Math.max(m_dflResult, dflValue);
             m_count++;
             }
         }
