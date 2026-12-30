@@ -28,6 +28,7 @@ import com.tangosol.util.Binary;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.PrintWriter;
 import java.io.UncheckedIOException;
 import java.net.BindException;
 import java.net.DatagramSocket;
@@ -35,8 +36,10 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -168,7 +171,12 @@ public class JournalRecoveryCleanupTests
                     }
                 for (Process member : members)
                     {
-                    assertTrue("clean member shutdown timed out", member.waitFor(30, TimeUnit.SECONDS));
+                    boolean exited = member.waitFor(30, TimeUnit.SECONDS);
+                    if (!exited)
+                        {
+                        captureThreadDumps(members, seed);
+                        }
+                    assertTrue("clean member shutdown timed out", exited);
                     assertEquals("clean member shutdown failed", 0, member.exitValue());
                     }
                 members.clear();
@@ -429,6 +437,77 @@ public class JournalRecoveryCleanupTests
                 .redirectErrorStream(true).redirectOutput(dir.resolve(sPhase + '-' + sMember + ".log").toFile())
                 .start();
         members.add(process);
+        }
+
+    /**
+     * Collect the surviving children before forced cleanup, without changing the
+     * shutdown result. All attach commands share one ten-second diagnostic budget.
+     */
+    private static void captureThreadDumps(List<Process> members, Path dir)
+        {
+        Map<Process, Process> commands = new LinkedHashMap<>();
+        boolean interrupted = false;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        Path output = dir.resolve("shutdown-thread-dumps");
+        try
+            {
+            Files.createDirectories(output);
+            System.err.println("Shutdown timed out; collecting child thread dumps in " + output);
+            try (PrintWriter report = new PrintWriter(Files.newBufferedWriter(output.resolve("collection.txt"))))
+                {
+                report.println("started=" + Instant.now());
+                String tool = Path.of(System.getProperty("java.home"), "bin",
+                        File.separatorChar == '\\' ? "jcmd.exe" : "jcmd").toString();
+                for (Process member : members)
+                    {
+                    report.printf("pid=%d alive=%s info=%s%n", member.pid(), member.isAlive(), member.info());
+                    report.flush();
+                    if (member.isAlive())
+                        {
+                        try
+                            {
+                            Process command = new ProcessBuilder(tool, Long.toString(member.pid()), "Thread.print", "-l")
+                                    .redirectErrorStream(true)
+                                    .redirectOutput(output.resolve("jvm-" + member.pid() + ".txt").toFile())
+                                    .start();
+                            commands.put(member, command);
+                            }
+                        catch (IOException | RuntimeException e)
+                            {
+                            report.printf("pid=%d attach failed: %s%n", member.pid(), e);
+                            }
+                        }
+                    }
+                for (Map.Entry<Process, Process> entry : commands.entrySet())
+                    {
+                    Process command = entry.getValue();
+                    long remaining = Math.max(0, deadline - System.nanoTime());
+                    boolean finished = command.waitFor(remaining, TimeUnit.NANOSECONDS);
+                    report.printf("pid=%d attach=%s childAlive=%s%n", entry.getKey().pid(),
+                            finished ? "exit " + command.exitValue() : "timed out", entry.getKey().isAlive());
+                    report.flush();
+                    }
+                report.println("finished=" + Instant.now());
+                }
+            }
+        catch (InterruptedException e)
+            {
+            interrupted = true;
+            System.err.println("Interrupted while collecting shutdown thread dumps: " + e);
+            }
+        catch (IOException | RuntimeException e)
+            {
+            // diagnostics must not replace the original timeout assertion
+            System.err.println("Could not collect shutdown thread dumps: " + e);
+            }
+        finally
+            {
+            commands.values().forEach(Process::destroyForcibly);
+            if (interrupted)
+                {
+                Thread.currentThread().interrupt();
+                }
+            }
         }
 
     private static void stop(List<Process> members) throws InterruptedException
