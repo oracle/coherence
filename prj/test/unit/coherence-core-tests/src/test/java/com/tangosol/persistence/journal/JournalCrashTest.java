@@ -60,9 +60,16 @@ public class JournalCrashTest
         var cases = new ArrayList<Object[]>();
         for (boolean checkpoint : new boolean[]{false, true})
             {
-            for (String point : new String[]{"metadata-temporary-after", "metadata-sync-before", "metadata-sync-after",
+            if (!System.getProperty("os.name").startsWith("Windows"))
+                for (String point : new String[]{"metadata-temporary-after", "metadata-sync-before", "metadata-sync-after",
                     "metadata-publish-before", "metadata-publish-after",
                     "metadata-directory-before", "metadata-directory-after"})
+                {
+                cases.add(new Object[]{"first", point, "none", checkpoint});
+                }
+            for (String point : new String[]{"metadata-append-open-before", "metadata-append-open-after",
+                    "metadata-append-write-before", "metadata-append-write-after",
+                    "metadata-append-force-before", "metadata-append-force-after", "metadata-append-close-after"})
                 {
                 cases.add(new Object[]{"first", point, "none", checkpoint});
                 }
@@ -103,7 +110,9 @@ public class JournalCrashTest
         Path log = root.resolve("child.log");
         String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
         Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java").toString(),
-                "-Xmx192m", "-javaagent:" + agent, "-Dcoherence.cluster=journal-crash-" + root.getFileName(),
+                "-Xmx192m", "-javaagent:" + agent,
+                "-Dtest.journal.windows.metadata=" + f_point.startsWith("metadata-append-"),
+                "-Dcoherence.cluster=journal-crash-" + root.getFileName(),
                 "-Dcoherence.localhost=127.0.0.1", "-Dcoherence.wka=127.0.0.1",
                 "-cp", classpath, JournalCrashProcess.class.getName(), root.toString(),
                 f_operation, f_point, f_cut, Boolean.toString(f_checkpoint))
@@ -127,6 +136,10 @@ public class JournalCrashTest
         boolean incomplete = f_point.equals("append-prefix") && !f_cut.equals("complete");
         boolean first = f_operation.startsWith("first");
         boolean published = !first || !(f_point.startsWith("metadata-temporary") || f_point.startsWith("metadata-sync") || f_point.equals("metadata-publish-before"));
+        if (f_point.startsWith("metadata-append-"))
+            {
+            published = !(f_point.startsWith("metadata-append-open") || f_point.equals("metadata-append-write-before"));
+            }
         assertEquals("reader metadata publication", published,
                 JournalFormat.requiresCodec(CachePersistenceHelper.readMetadata(active.resolve(STORE).toFile())));
         Map<String, byte[]> before = contents(active);

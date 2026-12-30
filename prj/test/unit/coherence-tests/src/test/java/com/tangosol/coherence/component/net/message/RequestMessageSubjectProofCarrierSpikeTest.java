@@ -175,6 +175,102 @@ public class RequestMessageSubjectProofCarrierSpikeTest
         }
 
     @Test
+    public void shouldLeaveExtensionAfterStreamingGetFlag() throws Exception
+        {
+        TestPartitionedCache service = new TestPartitionedCache();
+        PartitionedCache.GetRequest request = new PartitionedCache.GetRequest(null, service, true);
+        request.setCacheId(1L);
+        request.setKey(new Binary(new byte[] {7}));
+        request.setReadBufferRequested(true);
+        PartitionedCache.GetRequest result = new PartitionedCache.GetRequest(null, service, true);
+        assertRoundTripCarriesProof(service, request, result);
+        assertTrue(result.isReadBufferRequested());
+        }
+
+    @Test
+    public void shouldLeaveExtensionAfterOrdinaryAndProducerPuts() throws Exception
+        {
+        for (int kind = 0; kind <= 2; kind++)
+            {
+            TestPartitionedCache service = new TestPartitionedCache();
+            PartitionedCache.PutRequest request = put(service, kind);
+            PartitionedCache.PutRequest result = new PartitionedCache.PutRequest(null, service, true);
+            assertRoundTripCarriesProof(service, request, result);
+            assertEquals(request.getValue(), result.getValue());
+            assertEquals(request.getWritePolicy(), result.getWritePolicy());
+            assertEquals(request.isCompressedWrite(), result.isCompressedWrite());
+            }
+        }
+
+    @Test
+    public void shouldRoundTripCompressionFieldsWithoutExtensions() throws Exception
+        {
+        TestPartitionedCache service = new TestPartitionedCache();
+        for (boolean streaming : new boolean[] {false, true})
+            {
+            PartitionedCache.GetRequest request = new PartitionedCache.GetRequest(null, service, true);
+            request.setCacheId(1L);
+            request.setKey(new Binary(new byte[] {7}));
+            request.setReadBufferRequested(streaming);
+            configure(request, service, false);
+            PartitionedCache.GetRequest result = new PartitionedCache.GetRequest(null, service, true);
+            configureIncoming(result, service);
+            ReadBuffer.BufferInput input = writeMessageBody(request).getBufferInput();
+            result.read(input);
+            assertEquals(0, input.available());
+            assertEquals(streaming, result.isReadBufferRequested());
+            }
+        for (int kind = 0; kind <= 2; kind++)
+            {
+            PartitionedCache.PutRequest request = put(service, kind);
+            configure(request, service, false);
+            PartitionedCache.PutRequest result = new PartitionedCache.PutRequest(null, service, true);
+            configureIncoming(result, service);
+            ReadBuffer.BufferInput input = writeMessageBody(request).getBufferInput();
+            result.read(input);
+            assertEquals(0, input.available());
+            assertEquals(request.getWritePolicy(), result.getWritePolicy());
+            assertEquals(request.isCompressedWrite(), result.isCompressedWrite());
+            }
+        }
+
+    @Test
+    public void shouldStillRejectUnknownProducerValueKind() throws Exception
+        {
+        TestPartitionedCache service = new TestPartitionedCache();
+        PartitionedCache.PutRequest request = put(service, 0);
+        configure(request, service, false);
+        ByteArrayWriteBuffer buffer = new ByteArrayWriteBuffer(1024);
+        WriteBuffer.BufferOutput output = buffer.getBufferOutput();
+        request.write(output);
+        output.writeByte(3);
+        PartitionedCache.PutRequest result = new PartitionedCache.PutRequest(null, service, true);
+        configureIncoming(result, service);
+        try
+            {
+            result.read(buffer.toBinary().getBufferInput());
+            fail("unknown producer kind accepted");
+            }
+        catch (IOException expected)
+            {
+            assertTrue(expected.getMessage().contains("Unknown producer value kind"));
+            }
+        }
+
+    private static PartitionedCache.PutRequest put(TestPartitionedCache service, int kind)
+        {
+        PartitionedCache.PutRequest request = new PartitionedCache.PutRequest(null, service, true);
+        request.setCacheId(1L);
+        request.setKey(new Binary(new byte[] {7}));
+        request.setValue(new Binary(new byte[] {8, 9}));
+        if (kind != 0)
+            {
+            request.setWritePolicy("2048:64:1250:67108864", kind == 2);
+            }
+        return request;
+        }
+
+    @Test
     public void shouldLeaveExtensionAfterNonTracingRequestMessage()
             throws Exception
         {

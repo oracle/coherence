@@ -624,6 +624,20 @@ public class MetricsSupportTests
 
         assertMetricsWithoutAfterGC(adapter.getMetrics(),
                                     mapTags,
+                                    "Coherence.StorageManager.CompressionCount",
+                                    "Coherence.StorageManager.CompressionAcceptedCount",
+                                    "Coherence.StorageManager.CompressionRejectedCount",
+                                    "Coherence.StorageManager.CompressionSkippedCount",
+                                    "Coherence.StorageManager.CompressionDeferredCount",
+                                    "Coherence.StorageManager.CompressionFailureCount",
+                                    "Coherence.StorageManager.CompressionInputBytes",
+                                    "Coherence.StorageManager.CompressionOutputBytes",
+                                    "Coherence.StorageManager.CompressionSavings",
+                                    "Coherence.StorageManager.CompressionReceivedCount",
+                                    "Coherence.StorageManager.CompressionValidationFailureCount",
+                                    "Coherence.StorageManager.DecompressionCount",
+                                    "Coherence.StorageManager.DecompressionBlockCount",
+                                    "Coherence.StorageManager.DecompressionFailureCount",
                                     "Coherence.StorageManager.ContinuousAggregationRegistrationCount",
                                     "Coherence.StorageManager.ContinuousAggregationReadyPartitionCount",
                                     "Coherence.StorageManager.ContinuousAggregationBuildingPartitionCount",
@@ -665,6 +679,12 @@ public class MetricsSupportTests
                                     "Coherence.StorageManager.QueryContentionCount",
                                     "Coherence.StorageManager.ClearCount",
                                     "Coherence.StorageManager.RemoveCount");
+
+        adapter.getMetrics().stream()
+                .filter(metric -> metric.getName().startsWith("Coherence.StorageManager.Compression")
+                        || metric.getName().startsWith("Coherence.StorageManager.Decompression"))
+                .forEach(metric -> assertThat("Disabled compression metric " + metric.getName(),
+                        ((Number) metric.getValue()).longValue(), is(0L)));
 
         adapter.getMetrics().stream()
                 .filter(metric -> metric.getName().startsWith("Coherence.StorageManager.MaterializationCache"))

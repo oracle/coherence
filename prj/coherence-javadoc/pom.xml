@@ -37,6 +37,11 @@
   </properties>
 
   <dependencies>
+    <!-- Javadoc consumes the unshaded ValueCompression source. -->
+    <dependency>
+      <groupId>at.yawk.lz4</groupId>
+      <artifactId>lz4-java</artifactId>
+    </dependency>
     <!-- module dependencies -->
     <dependency>
       <groupId>${coherence.group.id}</groupId>

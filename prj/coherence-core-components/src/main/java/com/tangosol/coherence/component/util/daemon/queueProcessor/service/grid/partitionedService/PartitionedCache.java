@@ -6229,6 +6229,29 @@ public class PartitionedCache
             }
         }
     
+    /**
+     * Ordinary GETs and PUTs omit their optional compression fields. The request
+     * extension record layer can follow the message body with or without those
+     * fields. Leave its header and payload for the normal extension reader.
+     */
+    private static boolean isRequestExtensionPending(com.tangosol.io.ReadBuffer.BufferInput input)
+            throws java.io.IOException
+        {
+        if (input.available() < Integer.BYTES)
+            {
+            return false;
+            }
+        input.mark(Integer.BYTES);
+        try
+            {
+            return input.readInt() == REQUEST_EXTENSION_MAGIC;
+            }
+        finally
+            {
+            input.reset();
+            }
+        }
+
     /** Explicit compressed GET capability; absent on older and decoder-free peers. */
     public static final String STREAMING_READS = "value-compression-read/lz4-v1";
 
@@ -25660,7 +25683,8 @@ public class PartitionedCache
                 }
 
             readTracing(input);
-            if (input.available() > 0)
+            setReadBufferRequested(false);
+            if (input.available() > 0 && !isRequestExtensionPending(input))
                 {
                 setReadBufferRequested(input.readBoolean());
                 }
@@ -38417,7 +38441,8 @@ public class PartitionedCache
             setExpiryDelay(com.tangosol.util.ExternalizableHelper.readLong(input));
             
             readTracing(input);
-            if (input.available() > 0)
+            setWritePolicy(null, false);
+            if (input.available() > 0 && !isRequestExtensionPending(input))
                 {
                 int kind = input.readUnsignedByte();
                 if (kind != 1 && kind != 2)

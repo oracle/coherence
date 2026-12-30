@@ -9,10 +9,13 @@ package com.tangosol.persistence.journal;
 import com.tangosol.internal.net.cache.ValueCompression;
 import com.tangosol.persistence.CachePersistenceHelper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,6 +61,11 @@ final class JournalFormat
         setReaderRequirements(metadata);
 
         Path dir = directory.toPath();
+        if (isWindows())
+            {
+            appendRequirements(dir.resolve(CachePersistenceHelper.META_FILENAME), metadata);
+            return;
+            }
         Path tmp = Files.createTempFile(dir, "journal-reader-", ".tmp");
         try
             {
@@ -77,6 +85,38 @@ final class JournalFormat
             {
             Files.deleteIfExists(tmp);
             }
+        }
+
+    /**
+     * Windows does not support opening a directory through FileChannel. Append
+     * to the existing metadata file instead of replacing its directory entry.
+     * SYNC includes file metadata (WRITE_THROUGH on Windows); force is an
+     * additional explicit barrier before the first framed journal append.
+     *
+     * Properties readers use the last occurrence of each key, including older
+     * readers which must reject the new implementation version. An interrupted
+     * append may leave raw-compatible or incompatible metadata, but cannot
+     * precede a compressed record: no caller is admitted until this completes.
+     * The store lock excludes concurrent writers. Never create or truncate the
+     * file here, and propagate every open, write, force and close failure.
+     */
+    static void appendRequirements(Path path, Properties metadata) throws IOException
+        {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        bytes.write('\n');
+        metadata.store(bytes, null);
+        try (FileChannel channel = FileChannel.open(path,
+                StandardOpenOption.WRITE, StandardOpenOption.APPEND, StandardOpenOption.SYNC))
+            {
+            OutputStream out = Channels.newOutputStream(channel);
+            out.write(bytes.toByteArray());
+            channel.force(true);
+            }
+        }
+
+    private static boolean isWindows()
+        {
+        return System.getProperty("os.name").startsWith("Windows");
         }
 
     static void setReaderRequirements(Properties metadata)

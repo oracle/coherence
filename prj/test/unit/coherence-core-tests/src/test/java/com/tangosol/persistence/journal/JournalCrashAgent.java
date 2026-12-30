@@ -42,8 +42,14 @@ public class JournalCrashAgent
         s_point = point;
         }
 
-    public static void hit(String point)
+    public static void hit(String point) throws IOException
         {
+        if ("metadata-append-force-error".equals(s_point) && "metadata-append-force-before".equals(point))
+            {
+            Files.writeString(s_evidence, "force-error\n", java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+            throw new IOException("injected metadata force failure");
+            }
         if (point.equals(s_point))
             {
             halt(point);
@@ -144,6 +150,12 @@ public class JournalCrashAgent
                         @Override
                         public void visitMethodInsn(int opcode, String owner, String called, String desc, boolean itf)
                             {
+                            if (simple.equals("JournalFormat") && called.equals("isWindows")
+                                    && Boolean.getBoolean("test.journal.windows.metadata"))
+                                {
+                                super.visitInsn(Opcodes.ICONST_1);
+                                return;
+                                }
                             if (simple.startsWith("PartitionJournal") && owner.equals("java/io/DataOutput")
                                     && called.equals("write") && desc.equals("([BII)V"))
                                 {
@@ -154,7 +166,13 @@ public class JournalCrashAgent
                             String point = null;
                             if (simple.equals("JournalFormat"))
                                 {
-                                point = owner.equals("java/nio/file/Files") && called.equals("createTempFile") ? "metadata-temporary"
+                                point = method.equals("appendRequirements")
+                                        ? owner.equals("java/nio/channels/FileChannel") && called.equals("open") ? "metadata-append-open"
+                                            : owner.equals("java/io/OutputStream") && called.equals("write") ? "metadata-append-write"
+                                            : owner.equals("java/nio/channels/FileChannel") && called.equals("force") ? "metadata-append-force"
+                                            : owner.equals("java/nio/channels/FileChannel") && called.equals("close") ? "metadata-append-close"
+                                            : null
+                                        : owner.equals("java/nio/file/Files") && called.equals("createTempFile") ? "metadata-temporary"
                                         : owner.equals("java/io/FileDescriptor") && called.equals("sync") ? "metadata-sync"
                                         : owner.equals("java/nio/file/Files") && called.equals("move") ? "metadata-publish"
                                         : owner.equals("java/nio/channels/FileChannel") && called.equals("force") ? "metadata-directory"

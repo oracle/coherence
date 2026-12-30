@@ -86,6 +86,32 @@ public class JournalCrashProcess
             };
         Files.writeString(root.resolve("shape"), frame.binary().length() + " " + recordLength + "\n");
         JournalCrashAgent.arm(point, bytes, root.resolve("hit"));
+        if (operation.equals("first-force-failure"))
+            {
+            for (int attempt = 0; attempt < 2; attempt++)
+                {
+                try
+                    {
+                    store.store(1, CHANGE, JournalPersistenceManager.forStore(store, frame), null);
+                    throw new AssertionError("metadata force failure was ignored");
+                    }
+                catch (com.oracle.coherence.persistence.PersistenceException expected)
+                    {
+                    if (!expected.toString().contains("Could not publish journal reader requirements"))
+                        throw expected;
+                    }
+                if (!OLD.equals(store.load(1, CHANGE)))
+                    throw new AssertionError("failed activation appended a compressed record");
+                }
+            JournalCrashAgent.arm("", 0, root.resolve("hit"));
+            store.store(1, CHANGE, JournalPersistenceManager.forStore(store, frame), null);
+            manager.close(STORE);
+            store = manager.open(STORE, null);
+            if (!VALUE.equals(store.load(1, CHANGE)))
+                throw new AssertionError("successful retry did not survive restart");
+            manager.release();
+            return;
+            }
         switch (operation)
             {
             case "compact" -> new JournalCompactor(journal, live.getTree()).evacuateFile(1, 0);

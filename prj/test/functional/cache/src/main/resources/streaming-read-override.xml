@@ -5,7 +5,7 @@
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
   -->
-<coherence><cluster-config><persistence-environments>
+<coherence xml-override="common/tangosol-coherence-override.xml"><cluster-config><persistence-environments>
  <persistence-environment id="read-journal">
   <persistence-mode>active-backup</persistence-mode><persistence-type>journal</persistence-type>
   <active-directory system-property="reads.active"/>

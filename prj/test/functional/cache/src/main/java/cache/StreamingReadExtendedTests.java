@@ -8,10 +8,11 @@ package cache;
 
 import com.oracle.coherence.testing.AbstractFunctionalTest;
 import com.tangosol.net.NamedCache;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
-import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -21,12 +22,20 @@ public class StreamingReadExtendedTests extends AbstractFunctionalTest
     {
     public StreamingReadExtendedTests() {super(CONFIG);}
     @BeforeClass
-    public static void startMembers() throws Exception
+    public static void _startup()
         {
         System.setProperty("coherence.distributed.localstorage", "false");
         System.setProperty("coherence.override", "streaming-read-override.xml");
         AbstractFunctionalTest._startup();
-        Path root = Files.createTempDirectory("gh211-reads-journal-");
+        Path root;
+        try
+            {
+            root = Files.createTempDirectory("gh211-reads-journal-");
+            }
+        catch (IOException e)
+            {
+            throw new UncheckedIOException(e);
+            }
         for (int i = 1; i <= 2; i++)
             {
             Properties p = new Properties();
@@ -38,8 +47,6 @@ public class StreamingReadExtendedTests extends AbstractFunctionalTest
             startCacheServer("StreamingReadExtended-" + i, "cache", CONFIG, p);
             }
         }
-    @AfterClass public static void stopMembers()
-        {stopCacheServer("StreamingReadExtended-2"); stopCacheServer("StreamingReadExtended-1");}
     @Test public void directJournal() {exercise("journal");}
     @Test public void ordinaryStorage() {exercise("raw");}
     @Test public void readThroughFallback()
