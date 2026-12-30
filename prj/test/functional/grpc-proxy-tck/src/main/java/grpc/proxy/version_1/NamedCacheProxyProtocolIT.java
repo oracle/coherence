@@ -2893,6 +2893,59 @@ public class NamedCacheProxyProtocolIT
 
     // ----- PutAll ---------------------------------------------------------
 
+    protected static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> bulkKeySerializers()
+        {
+        return serializers().filter(args -> args.get()[1] instanceof com.tangosol.io.pof.PofContext);
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("bulkKeySerializers")
+    public void shouldPutAllPreservingBinaryAndArrayKeys(String ignored, Serializer serializer, String sScope) throws Exception
+        {
+        Object[] keys = {new Binary(new byte[] {0, -1}), Binary.NO_BINARY, new byte[] {0, -1}, new int[] {1, 2}};
+        for (String prefix : new String[] {"java-bulk-", "pof-bulk-"})
+            {
+            for (Object key : keys)
+                {
+                for (boolean reversed : new boolean[] {false, true})
+                    {
+                    for (boolean explicitZero : new boolean[] {false, true})
+                        {
+                        String sName = ensureUniqueName(prefix);
+                        NamedCache<Object, Integer> cache = ensureEmptyCache(sScope, sName);
+                        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+                        StreamObserver<ProxyRequest> channel = openChannel(observer);
+                        init(channel, observer, serializer, sScope);
+                        int cacheId = ensureCache(channel, observer, sName);
+                        Object first = reversed ? "one" : key;
+                        Object second = reversed ? key : "one";
+                        PutAllRequest.Builder request = PutAllRequest.newBuilder()
+                                .addEntries(BinaryKeyAndValue.newBuilder().setKey(toByteString(first, serializer))
+                                        .setValue(toByteString(11, serializer)))
+                                .addEntries(BinaryKeyAndValue.newBuilder().setKey(toByteString(second, serializer))
+                                        .setValue(toByteString(12, serializer)));
+                        if (explicitZero)
+                            {
+                            request.setTtl(0);
+                            }
+                        sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.PutAll, request.build());
+                        assertThat(cache.size(), is(2));
+                        assertThat(cache.get(first), is(11));
+                        assertThat(cache.get(second), is(12));
+                        Map<Binary, Binary> expected = new HashMap<>();
+                        Serializer storageSerializer = cache.getCacheService().getSerializer();
+                        expected.put(ExternalizableHelper.toBinary(first, storageSerializer), ExternalizableHelper.toBinary(11, storageSerializer));
+                        expected.put(ExternalizableHelper.toBinary(second, storageSerializer), ExternalizableHelper.toBinary(12, storageSerializer));
+                        assertThat(new HashMap<>(ensurePassThruCache(sScope, sName)), is(expected));
+                        channel.onCompleted();
+                        cache.destroy();
+                        }
+                    }
+                }
+            }
+        }
+
+
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
     public void shouldPutAll(String ignored, Serializer serializer, String sScope) throws Exception
