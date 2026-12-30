@@ -10,7 +10,6 @@ package com.tangosol.util.aggregator;
 import com.tangosol.util.InvocableMap;
 import com.tangosol.util.LiteMap;
 import com.tangosol.util.MapTrigger;
-import com.tangosol.util.NullImplementation;
 import com.tangosol.util.ValueExtractor;
 
 import com.tangosol.net.cache.CacheMap;
@@ -208,7 +207,8 @@ public class ReducerAggregator<K, V, T, E>
 
         if (map == null)
             {
-            return fFinal ? NullImplementation.getMap() : null;
+            // Use the same JSON-serializable representation as a nonempty result.
+            return fFinal ? new LiteMap<>() : null;
             }
 
         if (fFinal)
