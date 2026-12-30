@@ -94,7 +94,7 @@ public class DefaultRootResource
         catch (Exception e)
             {
             CacheFactory.log(e.getMessage(), CacheFactory.LOG_ERR);
-            throw new NotFoundException(e.getMessage());
+            throw new NotFoundException(e.getMessage(), e);
             }
         }
 
