@@ -267,6 +267,20 @@ public class DefaultConfigurableCacheFactory
         return m_xmlConfig;
         }
 
+    /** Reject a policy this legacy factory cannot realize instead of silently ignoring it. */
+    private static void rejectValueCompression(XmlElement element)
+        {
+        if ("value-compression".equals(element.getName()))
+            {
+            throw new ConfigurationException("value-compression requires ExtensibleConfigurableCacheFactory",
+                    "Use the default extensible cache factory to configure value compression.");
+            }
+        for (Object child : element.getElementList())
+            {
+            rejectValueCompression((XmlElement) child);
+            }
+        }
+
     /**
     * Specify the factory configuration XML.
     *
@@ -274,6 +288,7 @@ public class DefaultConfigurableCacheFactory
     */
     public void setConfig(XmlElement xmlConfig)
         {
+        rejectValueCompression(xmlConfig.getSafeElement("caching-schemes"));
         xmlConfig = (XmlElement) xmlConfig.clone();
         XmlHelper.replaceSystemProperties(xmlConfig, "system-property");
 

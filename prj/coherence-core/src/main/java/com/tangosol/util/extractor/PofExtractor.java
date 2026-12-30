@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -7,6 +7,9 @@
 
 package com.tangosol.util.extractor;
 
+
+import com.tangosol.internal.net.cache.ReadBufferEntry;
+import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.io.pof.PofContext;
 import com.tangosol.io.pof.PofHelper;
@@ -245,18 +248,20 @@ public class PofExtractor<T, E>
                     + sReason);
             }
 
-        Binary binTarget;
+        ReadBuffer binTarget;
         switch (nTarget)
             {
             default:
             case VALUE:
-                binTarget = binEntry.getBinaryValue();
+                binTarget = binEntry instanceof ReadBufferEntry buffers
+                        ? buffers.getValueReadBuffer() : binEntry.getBinaryValue();
                 break;
             case KEY:
                 binTarget = binEntry.getBinaryKey();
                 break;
             case -1: // internal target type; see extractOriginalFromEntry()
-                binTarget = binEntry.getOriginalBinaryValue();
+                binTarget = binEntry instanceof ReadBufferEntry buffers
+                        ? buffers.getOriginalValueReadBuffer() : binEntry.getOriginalBinaryValue();
                 break;
             }
 

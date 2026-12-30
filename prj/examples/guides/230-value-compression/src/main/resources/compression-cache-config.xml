@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config"
+              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>compressed</cache-name>
+      <scheme-name>values</scheme-name>
+      <init-params>
+        <init-param><param-name>compress-values</param-name><param-value>true</param-value></init-param>
+      </init-params>
+    </cache-mapping>
+    <cache-mapping>
+      <cache-name>raw</cache-name>
+      <scheme-name>values</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>values</scheme-name>
+      <service-name>CompressionExample</service-name>
+      <serializer>pof</serializer>
+      <partition-count>257</partition-count>
+      <!-- one backup is configured, but this single-member demonstration cannot assign it -->
+      <backup-count>1</backup-count>
+      <!-- tag::policy[] -->
+      <backing-map-scheme>
+        <partitioned system-property="example.partitioned">false</partitioned>
+        <value-compression>
+          <enabled>{compress-values false}</enabled>
+          <codec>lz4</codec>
+          <minimum-size>1KB</minimum-size>
+          <minimum-saving>64B</minimum-saving>
+          <minimum-saving-percent>12.5</minimum-saving-percent>
+          <streaming-writes system-property="example.streaming">false</streaming-writes>
+        </value-compression>
+        <local-scheme>
+          <unit-calculator>BINARY</unit-calculator>
+        </local-scheme>
+      </backing-map-scheme>
+      <!-- end::policy[] -->
+      <autostart>true</autostart>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>

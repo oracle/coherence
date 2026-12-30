@@ -98,6 +98,48 @@ public class JournalPersistenceEnvironment
         }
 
 
+    /**
+     * A cold start must enforce the existing reader floor before joining or
+     * opening stores, even with compression disabled. Only inspect manifests.
+     */
+    public boolean requiresJournalReader()
+        {
+        return requiresReader(getPersistenceActiveDirectory()) || requiresReader(getPersistenceBackupDirectory());
+        }
+
+    private boolean requiresReader(File root)
+        {
+        if (root != null)
+            {
+            for (File dir : listPersistenceDirectory(root))
+                {
+                if (!dir.isDirectory() || CachePersistenceHelper.DEFAULT_LOCK_DIR.equals(dir.getName()))
+                    {
+                    continue;
+                    }
+
+                try
+                    {
+                    Properties props = CachePersistenceHelper.readMetadata(dir);
+                    if ("JOURNAL".equalsIgnoreCase(props.getProperty(CachePersistenceHelper.META_STORAGE_FORMAT))
+                            && JournalFormat.requiresCodec(props))
+                        {
+                        return true;
+                        }
+                    }
+                catch (IOException e)
+                    {
+                    if (!Files.notExists(new File(dir, CachePersistenceHelper.META_FILENAME).toPath(),
+                            LinkOption.NOFOLLOW_LINKS))
+                        {
+                        throw ensurePersistenceException(e, "unable to read persistence metadata in " + dir);
+                        }
+                    }
+                }
+            }
+        return false;
+        }
+
     // ----- accessors ------------------------------------------------------
 
     /**

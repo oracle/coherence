@@ -7,6 +7,7 @@
 
 package com.tangosol.persistence.journal;
 
+import com.tangosol.internal.net.cache.ValueCompression;
 import com.tangosol.net.Cluster;
 import com.tangosol.net.MemberEvent;
 import com.tangosol.net.MemberListener;
@@ -220,6 +221,33 @@ public class JournalRecoveryReadinessTest
                 }
             }
 
+        void addCompressedPair(boolean rawBackup, boolean conflict) throws Exception
+            {
+            for (boolean backup : new boolean[] { false, true })
+                {
+                var manager = new JournalPersistenceManager(
+                        root.resolve(backup ? "second-backup" : "first-active").toFile(), null, null);
+                try
+                    {
+                    var store = manager.open(backup ? "0-6-b-2" : "0-5-a-1", null);
+                    var names = new SparseArray<String>();
+                    names.set(1L, "orders");
+                    CachePersistenceHelper.storeCacheNames(store, names);
+                    store.ensureExtent(1L);
+                    Binary value = new Binary(new byte[backup && conflict ? 4097 : 4096]);
+                    var stored = ValueCompression.ENABLED.store(value);
+                    org.junit.Assert.assertTrue(stored.isCompressed());
+                    store.store(1L, Binary.TRUE, backup && rawBackup ? value
+                            : JournalPersistenceManager.forStore(store, stored), null);
+                    manager.close(store.getId());
+                    }
+                finally
+                    {
+                    manager.release();
+                    }
+                }
+            }
+
         void addMetadata(String name, Binary value) throws Exception
             {
             var manager = new JournalPersistenceManager(root.resolve("first-active").toFile(), null, null);
@@ -412,6 +440,11 @@ public class JournalRecoveryReadinessTest
                         return Set.of(f.first, f.second);
                         });
                     }) },
+                new Object[] { "matching-compressed-stores", false, (Case) (f -> f.addCompressedPair(false, false)) },
+                new Object[] { "compressed-primary-raw-backup", false, (Case) (f -> f.addCompressedPair(true, false)) },
+                new Object[] { "conflicting-compressed-stores", true, (Case) (f -> f.addCompressedPair(false, true)) },
+                new Object[] { "nonempty-manager-lock", true, (Case) (f -> Files.writeString(
+                        f.root.resolve("first-active/.lock").resolve(JournalDirectoryLock.FILE_NAME), "unknown")) },
                 new Object[] { "populated-primary-and-backup-with-index", false, (Case) (f ->
                     {
                     for (boolean backup : new boolean[] { false, true })

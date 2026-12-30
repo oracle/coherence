@@ -14,6 +14,7 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache.Storage;
 
 import com.tangosol.internal.net.ContinuousAggregationSupport;
+import com.tangosol.internal.net.cache.CompressionStatistics;
 import com.tangosol.internal.util.VersionHelper;
 
 import com.tangosol.net.NamedCache;
@@ -1018,8 +1019,109 @@ public class StorageManagerModel
             mapSnapshot.put("MaterializationCacheCopyFailures", enabled ? ExternalizableHelper.readLong(in) : 0L);
             mapSnapshot.put("MaterializationCachePrivateConversions", enabled ? ExternalizableHelper.readLong(in) : 0L);
             }
+
+        boolean compression = ExternalizableHelper.isVersionCompatible(in, CompressionStatistics::isVersionCompatible);
+        mapSnapshot.put("CompressionState", compression ? ExternalizableHelper.readUTF(in) : "Unavailable");
+        for (CompressionStatistics.Counter counter : CompressionStatistics.Counter.values())
+            {
+            mapSnapshot.put(counter.name(), compression ? ExternalizableHelper.readLong(in) : 0L);
+            }
+        mapSnapshot.put("CompressionSavings", compression ? in.readDouble() : 0.0);
         }
     
+    /** Per-cache primary policy state. Reading it cannot open an activation gate. */
+    public String getCompressionState()
+        {
+        Storage storage = get_Storage();
+        return storage == null ? "Unavailable" : storage.getCompressionState();
+        }
+
+    public double getCompressionSavings()
+        {
+        Storage storage = get_Storage();
+        CompressionStatistics stats = storage == null ? null : storage.getCompressionStatistics();
+        long[] values = stats == null ? null : stats.snapshot();
+        return savings(values);
+        }
+
+    private static double savings(long[] values)
+        {
+        long input = values == null ? 0L : values[CompressionStatistics.Counter.CompressionInputBytes.ordinal()];
+        return input == 0L ? 0.0 : 1.0 - (double) values[CompressionStatistics.Counter.CompressionOutputBytes.ordinal()] / input;
+        }
+
+    private long compressionCounter(CompressionStatistics.Counter counter)
+        {
+        Storage storage = get_Storage();
+        CompressionStatistics stats = storage == null ? null : storage.getCompressionStatistics();
+        return stats == null ? 0L : stats.get(counter);
+        }
+
+    public long getCompressionCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionCount);
+        }
+
+    public long getCompressionAcceptedCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionAcceptedCount);
+        }
+
+    public long getCompressionRejectedCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionRejectedCount);
+        }
+
+    public long getCompressionSkippedCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionSkippedCount);
+        }
+
+    public long getCompressionDeferredCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionDeferredCount);
+        }
+
+    public long getCompressionInputBytes()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionInputBytes);
+        }
+
+    public long getCompressionOutputBytes()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionOutputBytes);
+        }
+
+    public long getCompressionReceivedCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionReceivedCount);
+        }
+
+    public long getDecompressionCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.DecompressionCount);
+        }
+
+    public long getDecompressionBlockCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.DecompressionBlockCount);
+        }
+
+    public long getCompressionFailureCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionFailureCount);
+        }
+
+    public long getDecompressionFailureCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.DecompressionFailureCount);
+        }
+
+    public long getCompressionValidationFailureCount()
+        {
+        return compressionCounter(CompressionStatistics.Counter.CompressionValidationFailureCount);
+        }
+
     public void resetStatistics()
         {
         checkReadOnly("resetStatistics");
@@ -1272,6 +1374,19 @@ public class StorageManagerModel
                 ExternalizableHelper.writeLong(out, getMaterializationCacheCopyFailures());
                 ExternalizableHelper.writeLong(out, getMaterializationCachePrivateConversions());
                 }
+            }
+
+        if (ExternalizableHelper.isVersionCompatible(out, CompressionStatistics::isVersionCompatible))
+            {
+            ExternalizableHelper.writeUTF(out, getCompressionState());
+            Storage storage = get_Storage();
+            CompressionStatistics stats = storage == null ? null : storage.getCompressionStatistics();
+            long[] values = stats == null ? null : stats.snapshot();
+            for (CompressionStatistics.Counter counter : CompressionStatistics.Counter.values())
+                {
+                ExternalizableHelper.writeLong(out, values == null ? 0L : values[counter.ordinal()]);
+                }
+            out.writeDouble(savings(values));
             }
         }
     }

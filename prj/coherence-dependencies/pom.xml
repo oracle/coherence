@@ -276,6 +276,7 @@
 
     <!-- lucene -->
     <lucene.version>10.2.2</lucene.version>
+    <lz4.version>1.16.0</lz4.version>
 
     <!-- native coh-web session management -->
     <tomcat.ee9.version>10.0.27</tomcat.ee9.version>
@@ -699,6 +700,13 @@
         <groupId>org.apache.httpcomponents.client5</groupId>
         <artifactId>httpclient5</artifactId>
         <version>${httpclient5.version}</version>
+      </dependency>
+
+      <!-- LZ4 -->
+      <dependency>
+        <groupId>at.yawk.lz4</groupId>
+        <artifactId>lz4-java</artifactId>
+        <version>${lz4.version}</version>
       </dependency>
 
       <!-- Lucene -->

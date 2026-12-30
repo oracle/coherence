@@ -1174,7 +1174,13 @@ public class ViewMap
     // From interface: com.tangosol.net.NamedCache
     public Object get(Object oKey)
         {
-        return ensureConverterMap().get(oKey);
+        if (isPassThrough())
+            {
+            return ensureConverterMap().get(oKey);
+            }
+        ensureConverterMap();
+        return getFromBinaryConverter().convert(getBinaryMap().getReadBuffer(
+                getKeyToBinaryConverter().convert(oKey)));
         }
 
     // From interface: com.tangosol.net.NamedCache
@@ -1951,13 +1957,25 @@ public class ViewMap
     // From interface: com.tangosol.net.NamedCache
     public Object put(Object oKey, Object oValue)
         {
-        return ensureConverterMap().put(oKey, oValue);
+        return put(oKey, oValue, 0L);
         }
 
     // From interface: com.tangosol.net.NamedCache
     public Object put(Object oKey, Object oValue, long cMillis)
         {
-        return ensureConverterMap().put(oKey, oValue, cMillis);
+        if (isPassThrough())
+            {
+            return ensureConverterMap().put(oKey, oValue, cMillis);
+            }
+        ensureConverterMap();
+        if (!(getValueToBinaryConverter() instanceof PartitionedCache.ConverterValueToBinary converter)
+                || !converter.canStream())
+            {
+            return getConverterMap().put(oKey, oValue, cMillis);
+            }
+        return getFromBinaryConverter().convert(getBinaryMap().putObject(
+                getKeyToBinaryConverter().convert(oKey), oValue, cMillis,
+                converter.getSerializer()));
         }
 
     // From interface: com.tangosol.net.NamedCache
@@ -2176,7 +2194,7 @@ public class ViewMap
             java.util.Map.Entry entry = (java.util.Map.Entry) iter.next();
 
             Binary binKey   = (Binary) entry.getKey();
-            Binary binValue = (Binary) entry.getValue();
+            Binary binValue = com.tangosol.internal.net.cache.StoredValueTransfer.logical(entry.getValue());
 
             sb.append('\n')
                     .append(getFromBinaryConverter().convert(binKey))

@@ -1,0 +1,339 @@
+///////////////////////////////////////////////////////////////////////////////
+    Copyright (c) 2026, Oracle and/or its affiliates.
+
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+///////////////////////////////////////////////////////////////////////////////
+= Compressing Cache Values
+:description: Configure, monitor, upgrade, and downgrade compressed cache storage
+:keywords: coherence, compression, LZ4, persistence, management
+:toc: left
+:sectnums:
+
+Value compression reduces the serialized bytes retained by a partitioned
+cache. Enable it for selected caches containing large, compressible values.
+Coherence keeps keys and the configured serializer unchanged. Application
+reads, entry processors, cache stores, and listeners continue to see logical
+values. Compatible backups and partition transfers can reuse the stored
+representation without decompressing it.
+
+This guide describes the development implementation targeting commercial
+27.1 and CE 27.01. Use a build containing the value-compression feature;
+these instructions do not establish availability in a released distribution.
+The runnable example requires Java 21 or later. The assembled Coherence JAR
+includes the Java LZ4 codec; no additional codec JAR or native library is needed.
+
+Start with the <<examples/guides/230-value-compression/README.adoc,Value Compression example>>
+to compare compressed and raw caches and inspect their management counters.
+
+== Choose a Workload
+
+Compression trades CPU and temporary allocation for smaller retained values.
+Large, repetitive payloads are good candidates. Already compressed, encrypted,
+or random payloads often fail the savings thresholds and remain uncompressed.
+Values smaller than the size threshold are skipped before encoding.
+
+Measure a representative workload with compression disabled and enabled.
+Include full reads, queries, indexes, listeners, cache stores, and updates.
+Indexes and application objects still consume memory. Reading a deferred event
+or queued store value may allocate its logical representation. A reduction in
+stored bytes is not a prediction of the reduction in total heap or disk usage.
+Small or frequently read values can cost more with compression enabled.
+
+== Configure a Cache
+
+Place `value-compression` inside a distributed scheme's `backing-map-scheme`,
+after any `partitioned` setting and before its storage scheme. The following
+configuration is included from the runnable example.
+
+[source,xml]
+----
+include::../../examples/guides/230-value-compression/src/main/resources/compression-cache-config.xml[tag=policy]
+----
+
+The example maps `compressed` and `raw` to the same scheme. Only `compressed`
+supplies the `compress-values=true` initialization parameter. Each mapping gets
+its own policy and counters. The example-specific system properties select a
+partitioned backing map and streaming writes; they are not global Coherence
+compression properties.
+
+[cols="2,1,4",options="header"]
+|===
+|Element |Default |Meaning
+|`enabled` |`false` |Enable compression for new values in this mapping.
+|`codec` |`lz4` |The supported codec. Other names are rejected.
+|`minimum-size` |`1KB` |Minimum serialized payload size, excluding service decorations. Valid range: 1 byte through 64 MiB.
+|`minimum-saving` |`64B` |Minimum nonnegative byte saving after including the frame overhead.
+|`minimum-saving-percent` |`12.5` |Minimum percentage saving after framing; 0 through 100, with at most two decimal places. Omit a percent sign.
+|`streaming-writes` |`false` |Allow the negotiated POF object-put optimization described below.
+|===
+
+Both savings thresholds must be satisfied. The format has a fixed 64 MiB
+maximum decoded payload; larger values stay raw. The limit is not an application
+value-size limit. Changing a threshold affects subsequent writes, not existing
+entries. Compression does not scan and rewrite the cache when enabled.
+
+The values are resolved when the cache mapping is realized. Changing a system
+property on a running member does not reconfigure an existing cache. Deploy a
+consistent configuration through the normal service lifecycle. Do not destroy
+a cache simply to change its policy: destroying it removes its data.
+
+== Supported Storage Layouts
+
+Use the default `ExtensibleConfigurableCacheFactory`. The legacy
+`DefaultConfigurableCacheFactory` rejects the `value-compression` element.
+
+The policy applies to binary values in distributed caches. A near cache can
+use it on its distributed back cache; the front cache retains its normal
+logical values.
+
+[cols="2,4",options="header"]
+|===
+|Primary layout |Requirements
+|Shared heap `local-scheme` |Use the built-in map. Heap or Unified Persistence Journal backups are supported.
+|Partitioned heap `local-scheme` |Set `partitioned` to `true`. The partition leaves share the mapping's policy and counters.
+|`read-write-backing-map-scheme` |Use a built-in `local-scheme` as its internal cache. Configure loaders and stores on the read-write scheme, not directly on `local-scheme`. Read-through, store-modified values, write-behind, and pending erases retain their normal logical contracts.
+|Direct `journal-scheme` |Use active Unified Persistence Journal persistence. Leave explicit partition splitting off; this map manages its own partitions. Heap or Unified Persistence Journal backups are supported.
+|Heap with active Unified Persistence Journal persistence |The in-memory and durable copies can share compressed values. The durable activation and downgrade rules below apply.
+|===
+
+See <<docs/core/01_unified_persistence.adoc,Unified Persistence>>
+for complete persistence-environment, active-directory, backup-directory, and
+journal backing-map configuration. Give every member its own persistent roots.
+
+Do not combine `value-compression` and `materialization-cache` in the same
+scheme, including when compression is disabled for journal writes. A disabled
+journal policy still installs a compression-aware reader. This combination is
+not supported.
+
+Explicit compression is rejected for unsupported layouts. These include
+federated caches, `local-map`, custom
+backing maps or builders, custom read-write map implementations, a cache store
+directly on `local-scheme`, partition splitting around a direct `journal-scheme`,
+and backup types other than heap or Unified Persistence Journal. Elastic Data
+Journal maps (`ramjournal-scheme` and `flashjournal-scheme`) are different
+storage implementations and are not supported by this policy.
+
+The service's existing `compressor` setting still controls delta backups.
+Custom delta compressors receive logical bytes and retain their existing
+contract; that fallback can require decompression. Compression does not change
+backup count, durability, expiry, or write-behind acknowledgment guarantees.
+
+=== Streaming Writes and Reads
+
+With `streaming-writes=false`, the storage owner evaluates the final serialized
+value for compression. This remains the fallback for loaders, entry processors,
+modified values, and operations outside the streaming-write scope.
+
+With `streaming-writes=true`, a capable producer can compress a POF object
+`NamedCache.put` while serializing it, after negotiating the actual owner's
+policy. The current optimization covers built-in shared and partitioned heap
+maps with compatible stored-value backups. It does not cover read-write stores,
+persistent primaries, journal backups, direct journals, custom delta compressors,
+non-POF serializers, decoration-aware objects, binary views, bulk operations,
+or asynchronous operations. Those paths retain ordinary serialization and
+owner-side compression where the storage policy allows it.
+
+A serializer that seeks, backpatches, or exposes mutable output falls back to
+ordinary output without a second invocation of user serialization. A changed
+owner, policy, or value can also require logical bytes. The returned previous
+value retains normal `put` semantics and may need decompression.
+
+Eligible reads decompress blocks during deserialization. Built-in POF extraction
+can skip blocks that the requested fields do not need. Full reads still consume
+the requested logical data, and POF updates may need to reconstruct and encode
+the result. Binary consumers and incompatible peers use safe logical-byte
+fallbacks. There is no separate public switch for streaming reads.
+
+== Monitor Compression
+
+Use the `StorageManager` MBean for each cache on each storage member. For the
+example, the JMX query is
+`Coherence:type=StorageManager,service=CompressionExample,cache=compressed,*`.
+Use the actual scoped service name in your deployment. These read-only
+attributes are also available through the management surfaces that expose
+StorageManager attributes. Numeric attributes have the standard metrics
+metadata.
+
+[cols="2,4",options="header"]
+|===
+|Attribute |Interpretation
+|`CompressionState` |`NotConfigured`: no typed compression policy. `Disabled`: a reader policy is retained but new compression is disabled. `Waiting`: writer agreement is pending. `Active`: the local write gate is open. `Unavailable`: no current storage view, including an older owner's management snapshot.
+|`CompressionCount` |Local attempts, including accepted, rejected, and failed attempts.
+|`CompressionAcceptedCount` |Local attempts that retained a compressed frame.
+|`CompressionRejectedCount` |Local attempts that retained raw bytes because savings were insufficient.
+|`CompressionSkippedCount` |Values excluded before encoding by enablement, size, or savings limits.
+|`CompressionDeferredCount` |Writes retained raw while journal writer agreement is pending.
+|`CompressionInputBytes` |Logical payload bytes of completed accepted or rejected local attempts.
+|`CompressionOutputBytes` |Retained frame bytes for accepted attempts, or original payload bytes for rejected attempts. Outer service decorations are excluded.
+|`CompressionSavings` |`1 - output/input`, or zero when input is zero. For a cluster ratio, sum input and output across members first; do not average member ratios.
+|`CompressionReceivedCount` |Validated compressed producer PUT frames accepted by the owner. Replicated backups are excluded.
+|`DecompressionCount` |Full serialized-binary projections requested from compressed versions, including deferred consumers.
+|`DecompressionBlockCount` |Block materializations for streaming and full reads, including literal blocks. A read from an already materialized scratch page does not add another count.
+|`CompressionFailureCount` |Failed local encoding attempts.
+|`DecompressionFailureCount` |Failed block materializations.
+|`CompressionValidationFailureCount` |Invalid frames rejected by an attributed policy or lazy reader. Rejection before cache attribution is excluded.
+|===
+
+These are cumulative *work counters*, not resident-size gauges. A replacement
+counts again and a removal does not subtract bytes. They exclude client-side
+codec work and raw backup views. With streaming writes, inspect
+`CompressionReceivedCount` as well as `CompressionCount`: a receiving owner can
+accept a compressed value without encoding it locally. A low
+`DecompressionCount` can coexist with substantial streaming reads; inspect
+`DecompressionBlockCount` too.
+
+Snapshots are approximate during concurrent operations. Counters are local to
+the cache incarnation, are not persisted, and do not transfer with partitions.
+The existing `resetStatistics` operation resets them along with the other
+StorageManager statistics. Reset does not rewrite or remove stored values.
+Later reads of retained event or write-behind versions count in the new epoch.
+
+Collecting and resetting these attributes reads only counters and policy state;
+it does not traverse cache entries or materialize their logical values. An
+`Active` state is not an HA or durability indicator. Check service ownership,
+backup redundancy, and persistence health separately.
+
+== Perform a Rolling Upgrade
+
+Prepare cache configuration accepted by each binary before its startup. An
+older release must not receive the new `value-compression` XML element.
+Preserve cache names, service names, partition counts, serializers, and persistent
+roots. Upgrade one storage member at a time, waiting for redistribution and the
+required backup redundancy between replacements.
+
+For heap-only caches, incompatible owners and transfer paths use logical bytes.
+During the mixed-version interval, compatibility conversions can cost additional
+CPU and allocation. Upgrading a client is not required merely to read logical
+values. Do not assume that every client or proxy supports producer streaming.
+
+=== Activate Durable Compression
+
+For services using compressed Unified Persistence Journal storage:
+
+. Upgrade readers before allowing compressed writes. Keep all required original
+  replicas and a recoverable backup of the service.
+. Configure the same enabled policy on every storage owner. Owners must agree
+  on the format, reader limit, minimum size, and both savings thresholds.
+  An unknown or pending owner holds up activation. Storage-disabled clients
+  do not participate in this agreement.
+. Observe the cache's state on every owner. `Waiting` and deferred writes are
+  expected until reader capability and policy agreement complete. New values
+  remain raw while the write gate is closed.
+. After agreement, new eligible writes can be compressed. Previously stored
+  raw values are not converted eagerly. Membership changes can close the
+  write gate until agreement is restored.
+. Keep an upgraded reader available for these stores and their snapshots.
+  Before the first compressed append, the store durably records its minimum
+  reader requirement. Incompatible storage members are then refused.
+
+The reader requirement survives cache destruction, disabling compression,
+erasing the last compressed entry, and cluster restart. An aborted first write
+can leave a stricter reader requirement even without a compressed value.
+Do not edit the manifests to remove it.
+
+Journal backup confirmation remains a separate policy. Enabling compression
+does not weaken it. A write requiring confirmed journal backups can report
+`Journal backup commit was not confirmed` when the required backups are absent,
+even if the primary applied the value. Restore redundancy and reconcile the
+operation according to the application's retry semantics; do not disable
+confirmation to hide the failure.
+
+== Disable New Compression
+
+On upgraded members, set `enabled` to `false` through the normal configuration
+rollout. Existing framed values remain readable by upgraded readers. New writes
+use raw bytes once the changed policy is active. For durable stores this does
+*not* make an older reader safe. Use the offline conversion below for that step.
+
+== Downgrade a Unified Persistence Journal Offline
+
+Downgrade requires a planned service outage and sufficient space for fresh,
+uncompressed output directories. The exporter runs from the upgraded Coherence
+JAR. It converts a consistent stopped set of stores, preserving GUIDs, keys,
+logical values, decorations, and absolute expiry. It does not repair damaged
+stores or decide which divergent replica is authoritative.
+
+=== Choose the Target Build
+
+Use a target build containing the journal recovery guard, persisted ownership
+evidence, and the stale-backup retirement fix for Bug 40510669. Qualification
+used CE 26.10.1 and commercial 26.1.0.0.1 development builds containing those
+fixes. Verify their inclusion in the actual distribution you plan to run;
+a version label alone is insufficient.
+
+Do not use the original CE 26.10 release as the downgrade target. It can select
+stale data. Supplying all replicas does not replace the required recovery fixes.
+
+=== Convert and Restart
+
+. Fence producers, drain pending writes, and wait for backups to converge.
+  Record expected keys, values, erases, and expiry deadlines. Stop every member
+  using the service. Preserve a complete copy of all original directories
+  together with their matching upgraded binary.
+. Identify each member's active and backup *service directory*: the directory
+  containing store GUIDs and `.lock`. Use one consistent stopped set. Do not
+  combine directories from different points in time. Repeat for every service
+  being downgraded.
+. Run the following command once for *each* service directory. Set the three
+  shell variables to the upgraded JAR, one stopped source directory, and a fresh
+  destination. The destination must be absent; its parent must exist outside
+  the source. Keep every old and new reader stopped while exporting.
++
+[source,shell]
+----
+java --module-path "$coherence_jar" \
+  --module com.oracle.coherence/com.tangosol.persistence.journal.JournalDowngrade \
+  "$stopped_service_directory" "$new_service_directory"
+----
+
+. Require every export to succeed. Each output directory is published atomically;
+  the complete set is switched by the operator. If one export fails, investigate
+  and retry into a fresh destination. An interrupted export can leave a private
+  `.journal-downgrade-*` staging directory. Never use staging or a partial output
+  set for recovery.
+. Restore configuration accepted by the target release, removing
+  `value-compression`. Keep the cluster and service names, partition count,
+  serializers, and persistence layout. Point each target member at its own
+  newly exported active and backup roots.
+. Before starting any target member, set the recovery quorum to the *full number
+  of restored storage members* on every member. For three members, use the
+  following fragment inside the distributed scheme after its persistence element.
+  Preserve other quorum rules.
++
+[source,xml]
+----
+<partitioned-quorum-policy-scheme>
+  <recover-quorum>3</recover-quorum>
+</partitioned-quorum-policy-scheme>
+----
+
+. Start exactly those restored members. Do not substitute empty directories or
+  new disks to satisfy quorum. Wait for ownership and backups to stabilize, then
+  verify values, erases, and expiry before resuming traffic.
+
+The exporter validates and reopens each output, but cannot impose the target's
+cluster recovery policy. Full quorum makes all restored inventories visible;
+the target's recovery guard checks disputed copies. Never delete copies to
+bypass a recovery refusal. The legacy journal importer is not a downgrade tool
+for compressed stores.
+
+After cutover, reverting to the original directories would discard writes made
+on the target. Keep archived snapshots with an upgraded reader: this command
+does not convert archives. The qualified target supports a failed member
+rejoining with its original journal directories and a subsequent full cluster
+restart; the retirement fix does not resolve copies that were already ambiguous
+at cold startup.
+
+== Diagnose Unexpected Results
+
+[cols="2,4",options="header"]
+|===
+|Observation |Check
+|Configuration is rejected |Element order, supported layout, codec name, size range, and percentage precision. Keep new XML off older binaries.
+|State stays `Waiting` |Every owner is present, can read the format, and has a matching enabled journal policy. Check pending ownership changes and service logs.
+|State is `Active` but little compression occurs |Payload sizes, accepted/rejected/skipped counters, and producer-received counts. The selected workload may not meet both savings thresholds.
+|GETs are expensive with few full decompressions |Block-decompression counts, queries and indexes, returned previous values, deferred listeners, and store consumers.
+|An older reader refuses a store |Use its matching upgraded reader, or perform the complete supported offline conversion. Disabling writes does not remove the reader requirement.
+|Recovery refuses conflicting copies |Preserve every copy and investigate ownership and recovery evidence. Compression does not choose a winner or repair corruption.
+|===

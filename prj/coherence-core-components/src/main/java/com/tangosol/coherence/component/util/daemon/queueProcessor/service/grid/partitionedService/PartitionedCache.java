@@ -49,6 +49,11 @@ import com.oracle.coherence.persistence.PersistentStore;
 import com.tangosol.coherence.config.Config;
 import com.tangosol.coherence.config.ResolvableParameterList;
 import com.tangosol.config.expression.Parameter;
+import com.tangosol.internal.net.cache.CompressedLocalCache;
+import com.tangosol.internal.net.cache.StoredValueTransfer;
+import com.tangosol.internal.net.cache.StoredValueTransfer.ExpiryDelta;
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+import com.tangosol.persistence.journal.JournalPersistenceManager;
 import com.tangosol.internal.net.service.grid.DefaultPartitionedCacheDependencies;
 import com.tangosol.internal.net.service.grid.PartitionedCacheDependencies;
 import com.tangosol.internal.tracing.Span;
@@ -934,6 +939,22 @@ public class PartitionedCache
             }
         }
     
+    /** Apply a deadline only to the current ordered base, never to a missing key. */
+    private Object applyExpiryDelta(Storage storage, Binary key, ExpiryDelta delta, int nPartition,
+            java.util.function.Consumer<Runnable> completed)
+        {
+        storage.checkStoredValue(delta);
+        Object updated = delta.applyExpiry(storage.getBackupMap().get(key));
+        if (updated == null)
+            {
+            _trace("Missing expiry base for cache " + storage.getCacheName()
+                    + ", partition " + nPartition + ". Discarding backup ownership.", 2);
+            // worker writes must leave ownership changes to the service thread
+            completed.accept(() -> getPartitionControl(nPartition).invalidateBackup());
+            }
+        return updated;
+        }
+
     // Declared at the super level
     /**
      * Assign the specified orphaned partition to this member. This can only be
@@ -1605,8 +1626,8 @@ public class PartitionedCache
             {
             java.util.Map.Entry   entry       = (java.util.Map.Entry) iter.next();
             Binary  binKey      = (Binary) entry.getKey();
-            Binary  binValue    = (Binary) entry.getValue();
-            Binary  binValueOld = null;
+            Object  binValue    = entry.getValue();
+            Object  binValueOld = null;
             Object  oEvent      = null;
             boolean fRemove     = Binary.EMPTY.equals(binValue);
             boolean fBlind      = fPreferPutAll;
@@ -1627,10 +1648,12 @@ public class PartitionedCache
                     fBlind &= !PartitionedCache.MapEvent.isCompressedOldValue(oEvent);
                     }
         
+                Binary binResult = mapResults == null ? null : (Binary) mapResults.get(binKey);
+                fBlind &= !Binary.EMPTY.equals(binResult);
                 if (binValue == null)
                     {
                     // null indicates no-diff (see prepareBackupAllRequest)
-                    binValue = binValueOld = (Binary) mapBackup.get(binKey);
+                    binValue = binValueOld = mapBackup.get(binKey);
                     }
                 else if (fRemove)
                     {
@@ -1651,7 +1674,22 @@ public class PartitionedCache
                 else
                     {
                     // a "normal" update
-                    binValue = applyDelta(mapBackup, binKey, binValue);
+                    if (binValue instanceof ExpiryDelta delta)
+                        {
+                        binValue = applyExpiryDelta(storage, binKey, delta, nPartition, completed);
+                        if (binValue == null)
+                            {
+                            continue;
+                            }
+                        }
+                    else if (binValue instanceof StoredValue)
+                        {
+                        storage.checkStoredValue(binValue);
+                        }
+                    else
+                        {
+                        binValue = applyDelta(mapBackup, binKey, (Binary) binValue);
+                        }
                     if (binValue == null)
                         {
                         // delta application failed; return immediately
@@ -1678,17 +1716,12 @@ public class PartitionedCache
                     persistBackup(nPartition, lCacheId, binKey, binValue, fRemove);
                     }
         
-                if (mapResults != null)
+                if (binResult != null)
                     {
-                    // "decompress" the results
-                    Binary binResult = (Binary) mapResults.get(binKey);
-                    if (binResult != null)
-                        {
-                        mapResults.put(binKey, Storage.decompressResult(binResult, binValueOld, binValue));
-                        }
+                    mapResults.put(binKey, Storage.decompressResult(binResult, binValueOld));
                     }
 
-                Object event = PartitionedCache.MapEvent.decompressEventHolder(
+                Object event = PartitionedCache.MapEvent.resolveEventHolder(
                         oEvent, lCacheId, binKey, binValueOld, binValue);
                 if (event != null)
                     {
@@ -1731,13 +1764,13 @@ public class PartitionedCache
     * 
     * @return the previous value associated with binKey, or null
      */
-    protected com.tangosol.util.Binary doBackupPut(java.util.Map mapBackup, com.tangosol.util.Binary binKey, com.tangosol.util.Binary binValue)
+    protected Object doBackupPut(java.util.Map mapBackup, com.tangosol.util.Binary binKey, Object binValue)
         {
         // import com.tangosol.util.Binary;
         
         try
             {
-            return (Binary) mapBackup.put(binKey, binValue);
+            return mapBackup.put(binKey, binValue);
             }
         catch (IllegalStateException e)
             {
@@ -1811,13 +1844,13 @@ public class PartitionedCache
     * 
     * @return the previous value associated with binKey, or null
      */
-    protected com.tangosol.util.Binary doBackupRemove(java.util.Map mapBackup, com.tangosol.util.Binary binKey)
+    protected Object doBackupRemove(java.util.Map mapBackup, com.tangosol.util.Binary binKey)
         {
         // import com.tangosol.util.Binary;
         
         try
             {
-            return (Binary) mapBackup.remove(binKey);
+            return mapBackup.remove(binKey);
             }
         catch (IllegalStateException e)
             {
@@ -2674,6 +2707,12 @@ public class PartitionedCache
     public com.tangosol.io.ReadBuffer extractDelta(com.tangosol.io.ReadBuffer bufOld, com.tangosol.io.ReadBuffer bufNew)
         {
         return getBackupDeltaCompressor().extractDelta(bufOld, bufNew);
+        }
+
+    /** Extract an ordinary delta using only the proof captured by this entry. */
+    public com.tangosol.io.ReadBuffer extractDelta(Storage.EntryStatus status)
+        {
+        return extractDelta(status.getOldValue(), status.getMergedNewValue(), status.isBackupValueUnchanged());
         }
 
     /**
@@ -5464,7 +5503,11 @@ public class PartitionedCache
             Storage storage     = getKnownStorage(lCacheId);
             Object   oEvent      = msgRequest.getEventHolder();
             Binary   binKey      = msgRequest.getKey();
-            Binary   binValue    = com.tangosol.util.ExternalizableHelper.asBinary(msgRequest.getValue());
+            Object   binValue    = msgRequest.getValue();
+            if (binValue instanceof ReadBuffer buf)
+                {
+                binValue = ExternalizableHelper.asBinary(buf);
+                }
             boolean  fRemove     = Binary.EMPTY.equals(binValue);
             com.tangosol.coherence.component.net.Member   memberOwner = msgRequest.getOriginatingMember();
             com.tangosol.coherence.component.net.RequestContext  ctx         = msgRequest.getRequestContext();
@@ -5490,14 +5533,14 @@ public class PartitionedCache
                 Map     mapBackup   = storage.getBackupMap();
                 boolean fResult     = msgRequest.getResult() != null;
                 boolean fEvent      = oEvent != null;
-                Binary  binValueOld = null;
+                Object  binValueOld = null;
 
                 // intern the binary key
                 binKey = storage.getCanonicalKey(binKey);
                 if (binValue == null)
                     {
                     // null indicates no-diff (see prepareBackupSingleRequest)
-                    binValue = binValueOld = (Binary) mapBackup.get(binKey);
+                    binValue = binValueOld = mapBackup.get(binKey);
                     }
                 else if (fRemove)
                     {
@@ -5507,7 +5550,18 @@ public class PartitionedCache
                 else
                     {
                     // a "normal" update
-                    binValue = applyDelta(mapBackup, binKey, binValue);
+                    if (binValue instanceof ExpiryDelta delta)
+                        {
+                        binValue = applyExpiryDelta(storage, binKey, delta, iPartition, completed);
+                        }
+                    else if (binValue instanceof StoredValue)
+                        {
+                        storage.checkStoredValue(binValue);
+                        }
+                    else
+                        {
+                        binValue = applyDelta(mapBackup, binKey, (Binary) binValue);
+                        }
                     if (binValue == null)
                         {
                         // delta application failed; return immediately
@@ -5532,18 +5586,17 @@ public class PartitionedCache
                     }
 
                 Binary key = binKey;
-                Binary value = binValue;
-                Binary previous = binValueOld;
+                Object value = binValue;
+                Object previous = binValueOld;
                 completed.accept(() ->
                     {
                     // register the result for the key
-                    registerSingleResult(ctx, key,
-                        Storage.decompressResult(msgRequest.getResult(), previous, value));
+                    registerBackupResult(ctx, key, msgRequest.getResult(), previous);
 
                     if (fEvent)
                         {
                         // register the events
-                        registerEvent(PartitionedCache.MapEvent.decompressEventHolder(
+                        registerEvent(PartitionedCache.MapEvent.resolveEventHolder(
                             oEvent, lCacheId, key, previous, value), memberOwner);
                         }
 
@@ -6176,9 +6229,32 @@ public class PartitionedCache
             }
         }
     
-    /**
-     * Called on the service or a daemon pool thread.
-     */
+    /** Explicit compressed GET capability; absent on older and decoder-free peers. */
+    public static final String STREAMING_READS = "value-compression-read/lz4-v1";
+
+    /** Per-cache producer policy, absent on legacy owners and unsupported storage. */
+    public static final String STREAMING_WRITES = "value-compression-write/lz4-v1-";
+
+    /** Obtain the policy for the actual destination, never a cached former owner. */
+    public String getWritePolicy(com.tangosol.net.Member member, long cacheId)
+        {
+        Map config = member == null ? null : getServiceMemberSet().getMemberConfigMap(member.getId());
+        Object policy = config == null ? null : config.get(STREAMING_WRITES + cacheId);
+        return policy instanceof String ? (String) policy : null;
+        }
+
+    /** Negotiate each actual recipient, including a replacement after retry. */
+    public boolean supportsStreamingReads(com.tangosol.net.Member member)
+        {
+        if (member == null)
+            {
+            return false;
+            }
+        Map config = getServiceMemberSet().getMemberConfigMap(member.getId());
+        return config != null && Boolean.TRUE.equals(config.get(STREAMING_READS));
+        }
+
+    /** Called on the service or a daemon pool thread. */
     public void onGetRequest(PartitionedCache.GetRequest msgRequest)
         {
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
@@ -6211,7 +6287,7 @@ public class PartitionedCache
             //       a mutation as it can cause a read-through insertion
             status = fBackup || !fMayWriteOnRead ? null : ctxInvoke.lockEntry(storage, binKey, isConcurrent());
         
-            Binary binValue = Binary.NO_BINARY;
+            Object binValue = Binary.NO_BINARY;
         
             while (binValue == Binary.NO_BINARY ||
                    status == null && !fBackup && fMayWriteOnRead)
@@ -6243,7 +6319,9 @@ public class PartitionedCache
 
                     try
                         {
-                        binValue = storage.getDirect(binKey);
+                        binValue = msgRequest.isReadBufferRequested() && supportsStreamingReads(msgRequest.getFromMember())
+                                && storage.getAccessAuthorizer() == null
+                                ? storage.getDirectReadResponse(binKey) : storage.getDirect(binKey);
                         }
                     finally
                         {
@@ -6260,7 +6338,7 @@ public class PartitionedCache
             com.tangosol.net.security.StorageAccessAuthorizer authorizer = storage.getAccessAuthorizer();
             if (authorizer != null)
                 {
-                authorizer.checkRead(storage.instantiateBinaryEntry(binKey, binValue, true),
+                authorizer.checkRead(storage.instantiateBinaryEntry(binKey, (Binary) binValue, true),
                     getStorageAccessSubject(context, storage), com.tangosol.net.security.StorageAccessAuthorizer.REASON_GET);
                 }
         
@@ -9110,7 +9188,15 @@ public class PartitionedCache
                             getStorageAccessSubject(context, storage), com.tangosol.net.security.StorageAccessAuthorizer.REASON_PUT);
                         }
 
-                    storage.put(ctxInvoke, status, binValue, msgRequest.getExpiryDelay(), !fReturn);
+                    if (msgRequest.getWritePolicy() == null)
+                        {
+                        storage.put(ctxInvoke, status, binValue, msgRequest.getExpiryDelay(), !fReturn);
+                        }
+                    else
+                        {
+                        storage.putStored(ctxInvoke, status, binValue, msgRequest.getWritePolicy(),
+                                msgRequest.isCompressedWrite(), msgRequest.getExpiryDelay(), !fReturn);
+                        }
 
                     Binary binResult = status.getResult();
                     msgResponse.setValue(fReturn ? binResult : null);
@@ -10503,18 +10589,19 @@ public class PartitionedCache
                         {
                         long lCacheIdCur = alCacheIds[i];
             
+                        Map mapPending;
                         Set setKeys;
             
-                        com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache.Storage storage = getStorage(lCacheIdCur);
+                        Storage storage = getStorage(lCacheIdCur);
                         Map mapResource = storage.getBackingInternalCache();
-                        com.tangosol.net.cache.ConfigurableCacheMap mapCCM = storage.getConfigurableCacheMap(iPart);
             
+                        com.tangosol.net.cache.ConfigurableCacheMap mapCCM = storage.getConfigurableCacheMap(iPart);
                         boolean fFull;
                         synchronized (laPendingBackups)
                             {
-                            Map pending = (Map) laPendingBackups.remove(lCacheIdCur);
-                            setKeys = pending == null ? new java.util.HashSet()
-                                    : new java.util.HashSet(pending.keySet());
+                            mapPending = (Map) laPendingBackups.remove(lCacheIdCur);
+                            setKeys = mapPending == null ? new java.util.HashSet()
+                                    : new java.util.HashSet(mapPending.keySet());
                             Map sizes = (Map) ctrlPart.getPendingBackupTotalSize();
                             Long size = sizes == null ? null : (Long) sizes.get(Long.valueOf(lCacheIdCur));
                             fFull = size != null && size.longValue() == Long.MAX_VALUE;
@@ -10556,10 +10643,18 @@ public class PartitionedCache
                                 }
                             }
             
+                        boolean fStored = storage.canTransferStoredValues(listMembers);
+                        // A full refresh must rebuild the entire partition, even for
+                        // keys whose most recent pending change was only a touch.
+                        boolean fExpiry = !fFull && fStored && mapPending != null
+                                && storage.canTransferExpiry(listMembers, iPart);
                         for (Iterator iterKeys = setKeys.iterator(); iterKeys.hasNext(); )
                             {
                             Binary binKey   = (Binary) iterKeys.next();
-                            Binary binValue = getScheduledBackupValue(mapResource, mapCCM, binKey);
+                            Object binValue = mapCCM instanceof CompressedLocalCache
+                                    ? storage.getTransferValue(binKey, false, fStored,
+                                            fExpiry && mapPending.get(binKey) instanceof StoredValue base ? base : null)
+                                    : getScheduledBackupValue(mapResource, mapCCM, binKey);
             
                             mapData.put(binKey, binValue == null
                                     ? Binary.EMPTY   // remove operation
@@ -10625,6 +10720,16 @@ public class PartitionedCache
             setStorageGraveyard(new LocalCache(LocalCache.DEFAULT_UNITS, (int) cExpiry));
             }
          
+        try
+            {
+            com.tangosol.internal.net.cache.ValueCompression.requireDecoder();
+            getThisMemberConfigMap().put(STREAMING_READS, Boolean.TRUE);
+            }
+        catch (IllegalStateException unavailable)
+            {
+            // an installation without the optional decoder retains logical reads
+            }
+
         // call super.onServiceStarted() last as it will finalizeStartup
         // and possibly transition the service into AcceptingClients and
         // AcceptingOthers
@@ -11049,7 +11154,7 @@ public class PartitionedCache
     /**
      * Perform persistence of backup data.
      */
-    protected void persistBackup(int nPartition, long lCacheId, com.tangosol.util.Binary binKey, com.tangosol.util.Binary binValue, boolean fRemove)
+    protected void persistBackup(int nPartition, long lCacheId, com.tangosol.util.Binary binKey, Object binValue, boolean fRemove)
         {
         if (binValue == null)
             {
@@ -11083,7 +11188,7 @@ public class PartitionedCache
                     else
                         {
                         // update or insert
-                        store.store(lCacheId, (ReadBuffer) binKey, (ReadBuffer) binValue, oToken);
+                        store.store(lCacheId, binKey, JournalPersistenceManager.forStore(store, binValue), oToken);
                         }
         
                     store.commit(oToken);
@@ -11130,9 +11235,9 @@ public class PartitionedCache
                         for (Iterator keyIter = setPartKeys.iterator(); keyIter.hasNext();)
                             {
                             Binary binKey   = (Binary) keyIter.next();
-                            Binary binValue = (Binary) mapEntries.get(binKey);
+                            Object binValue = mapEntries.get(binKey);
         
-                            store.store(lCacheId, (ReadBuffer) binKey, (ReadBuffer) binValue, oToken);
+                            store.store(lCacheId, binKey, JournalPersistenceManager.forStore(store, binValue), oToken);
                             }
         
                         store.commit(oToken);
@@ -11274,7 +11379,7 @@ public class PartitionedCache
                         {
                         long       lExtentId = storage.getCacheId();
                         ReadBuffer bufKey    = status.getKey();
-                        ReadBuffer bufValue  = status.getMergedNewValue();
+                        ReadBuffer bufValue  = status.getPersistenceValue(store);
 
                         ctrlPartition.ensurePersistentExtent(lExtentId);
 
@@ -11329,8 +11434,7 @@ public class PartitionedCache
             {
             long       lExtentId = status.getStorage().getCacheId();
             ReadBuffer bufKey    = status.getKey();
-            ReadBuffer bufValue  = status.getMergedNewValue();
-        
+
             // flush the send queue (containing the backup message), as we are
             // about to go into I/O, to encourage a latency overlap
             flush();
@@ -11338,6 +11442,7 @@ public class PartitionedCache
             PartitionedCache.PartitionControl ctrl        = (PartitionedCache.PartitionControl) getPartitionControl(status.getPartition());
             PersistentStore   store       = ctrl.ensureOpenPersistentStore(/*storeFrom*/ null, /*fSeal*/ true);
             PersistentStore   storeEvents = ctrl.getPersistentEventsStore();
+            ReadBuffer        bufValue    = status.getPersistenceValue(store);
         
             boolean fPersistEvents = storeEvents != null && status.getMapEventsRaw() != null;
         
@@ -11593,8 +11698,9 @@ public class PartitionedCache
     * @param ctx            request context
     * @param msg          the message to add the content to (could be null)
     * @param colStatus  a Collection<$EntryStatus> of the keys to backup
+    * @param listBackups  the complete chain, including transitional owners
      */
-    protected PartitionedCache.BackupAllRequest prepareBackupAllRequest(com.tangosol.coherence.component.net.RequestContext ctx, PartitionedCache.BackupAllRequest msg, java.util.Collection colStatus)
+    protected PartitionedCache.BackupAllRequest prepareBackupAllRequest(com.tangosol.coherence.component.net.RequestContext ctx, PartitionedCache.BackupAllRequest msg, java.util.Collection colStatus, java.util.List listBackups)
         {
         // import com.tangosol.io.ReadBuffer;
         // import com.tangosol.net.partition.DefaultVersionedPartitions;
@@ -11648,8 +11754,6 @@ public class PartitionedCache
             {
             Storage.EntryStatus status      = (Storage.EntryStatus) iterStatus.next();
             Binary       binKey      = status.getKey();
-            Binary       binValueOld = status.getOldValue();
-            ReadBuffer   bufValueNew = status.getMergedNewValue();
             long         lCacheIdCur = status.getStorage().getCacheId();
             int          nPartition  = status.getPartition();
         
@@ -11719,12 +11823,16 @@ public class PartitionedCache
             // 1) no action; included here to carry the result only (see COH-6931)
             // 2) remove operation
             // 3) update operation
-            mapCacheData.put(binKey,
-                status.isAnyAction()
-                    ? bufValueNew == null
-                        ? Binary.EMPTY   // remove operation
-                        : extractDelta(binValueOld, bufValueNew, status.isBackupValueUnchanged())
-                    : null);
+            Object value = null;
+            if (status.isValueRemoved())
+                {
+                value = Binary.EMPTY;
+                }
+            else if (status.isValueUpdated())
+                {
+                value = status.getBackupValue(listBackups);
+                }
+            mapCacheData.put(binKey, value);
         
             Object oHolder = status.getMapEventHolder();
             if (oHolder != null)
@@ -11762,7 +11870,7 @@ public class PartitionedCache
                     mapResults = new HashMap();
                     }
         
-                mapResults.put(binKey, Storage.compressResult(binResult, binValueOld, bufValueNew));
+                mapResults.put(binKey, status.getBackupResult());
                 }
         
             versionsCache.setPartitionVersion(nPartition,
@@ -11843,7 +11951,7 @@ public class PartitionedCache
                 boolean           fNew          = msgBackup == null;
                 long              lVersion      = ((Long) mapVersions.get(NPartition)).longValue();
         
-                msgBackup = prepareBackupAllRequest(ctx, msgBackup, colPartStatus);
+                msgBackup = prepareBackupAllRequest(ctx, msgBackup, colPartStatus, listBackups);
                 msgBackup.getPartitionVersions().setPrimitive(nPartition, lVersion);
                 if (fRequire)
                     {
@@ -12016,8 +12124,6 @@ public class PartitionedCache
         if (!listBackups.isEmpty())
             {
             boolean    fSyncBackup = getPartitionControl(nPartition).initiateBackup();
-            Binary     binValueOld = status.getOldValue();
-            ReadBuffer bufValueNew = status.getMergedNewValue();
             Storage   storage     = status.getStorage();
         
             if (status.isExpiryOnly() && !fRequire)
@@ -12057,13 +12163,13 @@ public class PartitionedCache
             else if (status.isValueUpdated())
                 {
                 // Note: the extracted delta could be null for "no-diff"
-                msg.setValue(extractDelta(binValueOld, bufValueNew, status.isBackupValueUnchanged()));
+                msg.setValue(status.getBackupValue(listBackups));
                 }
         
             if (ctx != null)
                 {
                 // only send the result if there is a request-context
-                msg.setResult(Storage.compressResult(status.getResult(), binValueOld, bufValueNew));
+                msg.setResult(status.getBackupResult());
                 }
             }
         
@@ -12086,7 +12192,7 @@ public class PartitionedCache
             scheduleBackup(
                 status.getPartition(),
                 status.getStorage().getCacheId(),
-                status.getKey());
+                status.getKey(), status.getExpiryBase());
         
             return null;
             }
@@ -13011,6 +13117,10 @@ public class PartitionedCache
                     }
                 else
                     {
+                    for (java.util.Map.Entry entry : msgTransfer.getResource())
+                        {
+                        storage.checkStoredValue(entry.getValue());
+                        }
                     if (iBackup == 0)
                         {
                         storage.insertPrimaryTransfer        (iPartition, msgTransfer.getResource());
@@ -13205,8 +13315,19 @@ public class PartitionedCache
             try (RemoteInstallGate.TopicReplayScope ignored = RemoteInstallGate.beginTopicReplayPass())
                 {
                 boolean fJournalMaterialized =
-                        com.tangosol.persistence.journal.JournalPersistenceManager.tryIterateRecoveryMaterialized(
-                                storeFrom, visitorPersistence);
+                        JournalPersistenceManager.tryIterateRecoveryMaterialized(storeFrom,
+                                new JournalPersistenceManager.StoredVisitor()
+                                    {
+                                    public boolean visit(long extent, ReadBuffer key, ReadBuffer value)
+                                        {
+                                        return visitorPersistence.visit(extent, key, value);
+                                        }
+
+                                    public boolean visitStored(long extent, Binary key, StoredValue value)
+                                        {
+                                        return visitor.visitStored(extent, key, value);
+                                        }
+                                    });
                 if (!fJournalMaterialized)
                     {
                     storeFrom.iterate(visitorPersistence);
@@ -13471,6 +13592,21 @@ public class PartitionedCache
             }
         }
     
+    /**
+     * Keep an immutable old-value snapshot until a retry or transfer needs it.
+     * The result marker is resolved now, before the backup can change again.
+     */
+    protected void registerBackupResult(com.tangosol.coherence.component.net.RequestContext ctx,
+            Binary key, Binary result, Object previous)
+        {
+        if (ctx != null)
+            {
+            Object value = Binary.EMPTY.equals(result) && previous instanceof StoredValue
+                    ? previous : Storage.decompressResult(result, previous);
+            ensureResultInfo(ctx).mergeResults(getKeyPartition(key), Collections.singletonMap(key, value));
+            }
+        }
+
     /**
      * This method is only called on the service thread and only when the
     * service is stopping or has stopped.
@@ -13856,6 +13992,11 @@ public class PartitionedCache
      */
     public void scheduleBackup(int nPartition, long lCacheId, com.tangosol.util.Binary binKey)
         {
+        scheduleBackup(nPartition, lCacheId, binKey, null);
+        }
+
+    private void scheduleBackup(int nPartition, long lCacheId, Binary binKey, StoredValue expiryBase)
+        {
         // import Component.Util.DaemonPool as com.tangosol.coherence.component.util.DaemonPool;
         // import com.tangosol.net.cache.ConfigurableCacheMap as com.tangosol.net.cache.ConfigurableCacheMap;
         // import com.tangosol.net.cache.ConfigurableCacheMap$Entry as com.tangosol.net.cache.ConfigurableCacheMap.Entry;
@@ -13887,7 +14028,15 @@ public class PartitionedCache
                 {
                 laPending.set(lCacheId, map = new ConcurrentHashMap());
                 }
-            map.put(binKey, binKey);
+            // A later expiry update cannot supersede a pending replacement or deletion.
+            if (expiryBase == null)
+                {
+                map.put(binKey, binKey);
+                }
+            else
+                {
+                map.putIfAbsent(binKey, expiryBase);
+                }
             Long size = (Long) mapSizes.get(Long.valueOf(lCacheId));
             long cPending = size == null ? 0L : size.longValue();
             if (cPending != Long.MAX_VALUE)
@@ -13939,7 +14088,7 @@ public class PartitionedCache
             scheduleBackup(
                 status.getPartition(),
                 status.getStorage().getCacheId(),
-                status.getKey());
+                status.getKey(), status.getExpiryBase());
             }
         }
 
@@ -15003,24 +15152,26 @@ public class PartitionedCache
                         mapCCM.setEvictionApprover(com.tangosol.net.cache.ConfigurableCacheMap.EvictionApprover.DISAPPROVER);
                         }
         
+                    boolean fStored = storage.canTransferStoredValues(control.getToMember());
                     for (Iterator iterResource = storage.collectKeySet(iPartition).iterator();
                          iterResource.hasNext();)
                         {
                         Binary     binKey   = (Binary) iterResource.next();
-                        ReadBuffer bufValue = storage.getValueForTransfer(binKey, /*fRemove*/ false);
+                        Object     bufValue = storage.getTransferValue(binKey, false, fStored);
         
                         // decorate the value to notify the new primary that the backups are
                         // out of sync
                         if (mapPendingBackups.containsKey(binKey))
                             {
-                            bufValue = com.tangosol.util.ExternalizableHelper.decorate(
-                                bufValue == null ? Binary.EMPTY : bufValue,
-                                com.tangosol.util.ExternalizableHelper.DECO_BACKUP, Binary.TRUE);
+                            bufValue = bufValue instanceof StoredValue stored ? stored.withPendingBackup()
+                                    : ExternalizableHelper.decorate(bufValue == null ? Binary.EMPTY : (ReadBuffer) bufValue,
+                                            ExternalizableHelper.DECO_BACKUP, Binary.TRUE);
                             }
         
                         if (bufValue != null)
                             {
-                            cbResource += binKey.length() + bufValue.length();
+                            cbResource += binKey.length() + (bufValue instanceof StoredValue stored
+                                    ? StoredValueTransfer.size(stored) : ((ReadBuffer) bufValue).length());
                             listResource.add(new SimpleMapEntry(binKey, bufValue));
                             }
                         }
@@ -17101,14 +17252,14 @@ public class PartitionedCache
                 {
                 java.util.Map.Entry      entry  = (java.util.Map.Entry) iter.next();
                 Binary     binKey = (Binary) entry.getKey();
-                ReadBuffer binVal = (ReadBuffer) entry.getValue();
+                Object     binVal = entry.getValue();
             
                 if (binKey != null)
                     {
                     cb += binKey.length() + BIN_SIZE;
                     }
             
-                cb += binVal == null ? BYTE_SIZE : binVal.length() + BIN_SIZE;
+                cb += StoredValueTransfer.size(binVal);
             
                 if (cEvents > 0)
                     {
@@ -17474,9 +17625,8 @@ public class PartitionedCache
             
             for (int i = 0; i < cEntries; i++)
                 {
-                // both key and value are Binary objects
                 Object binKey = ExternalizableHelper.readObject(input);
-                Object binVal = ExternalizableHelper.readObject(input);
+                Object binVal = StoredValueTransfer.read(input, true);
             
                 mapEntries.put(binKey, binVal);
                 if (cEvents > 0)
@@ -17740,7 +17890,7 @@ public class PartitionedCache
                 Object binKey = entry.getKey();
             
                 ExternalizableHelper.writeObject(output, binKey);
-                ExternalizableHelper.writeObject(output, entry.getValue());
+                StoredValueTransfer.write(output, entry.getValue());
             
                 if (cEvents > 0)
                     {
@@ -19679,9 +19829,9 @@ public class PartitionedCache
         /**
          * Property Value
          *
-         * The updated value, or null if the entry is removed.
+         * A delta, a full stored copy, Binary.EMPTY for removal or null for no change.
          */
-        private com.tangosol.io.ReadBuffer __m_Value;
+        private Object __m_Value;
         private static com.tangosol.util.ListMap __mapChildren;
         
         // Static initializer
@@ -19970,8 +20120,8 @@ public class PartitionedCache
             
             cb += getKey().length() + BIN_SIZE;
             
-            ReadBuffer binVal = (ReadBuffer) getValue();
-            cb += binVal == null ? BYTE_SIZE : binVal.length() + BIN_SIZE;
+            Object binVal = getValue();
+            cb += StoredValueTransfer.size(binVal);
             
             Binary binResult = getResult();
             cb += binResult == null ? BYTE_SIZE : binResult.length() + BIN_SIZE;
@@ -20079,9 +20229,9 @@ public class PartitionedCache
         // Accessor for the property "Value"
         /**
          * Getter for property Value.<p>
-        * The updated value, or null if the entry is removed.
+        * A delta, a full stored copy, Binary.EMPTY for removal or null for no change.
          */
-        public com.tangosol.io.ReadBuffer getValue()
+        public Object getValue()
             {
             return __m_Value;
             }
@@ -20169,7 +20319,7 @@ public class PartitionedCache
             setCacheId(com.tangosol.util.ExternalizableHelper.readLong(input));
             setKey((Binary) com.tangosol.util.ExternalizableHelper.readObject(input));
             setEventHolder(MapEventMessage.readSupplemental(input, getService()));
-            setValue((Binary) com.tangosol.util.ExternalizableHelper.readObject(input));
+            setValue(StoredValueTransfer.read(input, true));
             setResult((Binary) com.tangosol.util.ExternalizableHelper.readObject(input));
             
             readTracing(input);
@@ -20350,9 +20500,9 @@ public class PartitionedCache
         // Accessor for the property "Value"
         /**
          * Setter for property Value.<p>
-        * The updated value, or null if the entry is removed.
+        * A delta, a full stored copy, Binary.EMPTY for removal or null for no change.
          */
-        public void setValue(com.tangosol.io.ReadBuffer bufValue)
+        public void setValue(Object bufValue)
             {
             __m_Value = bufValue;
             }
@@ -20374,7 +20524,7 @@ public class PartitionedCache
                 {
                 com.tangosol.util.ExternalizableHelper.writeObject(output, getKey());
                 MapEventMessage.writeSupplemental(output, getEventHolder());
-                com.tangosol.util.ExternalizableHelper.writeObject(output, getValue());
+                StoredValueTransfer.write(output, getValue());
                 com.tangosol.util.ExternalizableHelper.writeObject(output, getResult());
                 }
             
@@ -22712,7 +22862,7 @@ public class PartitionedCache
             // import com.tangosol.util.ExternalizableHelper;
             
             return o == null ? null :
-                ExternalizableHelper.fromBinary((Binary) o, getSerializer());
+                ExternalizableHelper.fromReadBuffer((com.tangosol.io.ReadBuffer) o, getSerializer());
             }
         }
 
@@ -22847,6 +22997,12 @@ public class PartitionedCache
             return ExternalizableHelper.toBinary(o, getSerializer(), buf);
             }
         
+        /** An explicit caller-owned buffer must retain the ordinary converter contract. */
+        public boolean canStream()
+            {
+            return getSerializer() instanceof com.tangosol.io.pof.PofContext && getWriteBuffer().get() == null;
+            }
+
         // Accessor for the property "WriteBuffer"
         /**
          * Getter for property WriteBuffer.<p>
@@ -25296,6 +25452,19 @@ public class PartitionedCache
             extends    com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheKeyRequest
         {
         // ---- Fields declarations ----
+
+        public boolean isReadBufferRequested()
+            {
+            return m_fReadBuffer;
+            }
+
+        public void setReadBufferRequested(boolean readBuffer)
+            {
+            m_fReadBuffer = readBuffer;
+            }
+
+        private boolean m_fReadBuffer;
+
         
         /**
          * Property AllowBackupRead
@@ -25433,6 +25602,7 @@ public class PartitionedCache
             PartitionedCache.GetRequest msg = (PartitionedCache.GetRequest) super.cloneMessage();
             
             msg.setAllowBackupRead(isAllowBackupRead());
+            msg.setReadBufferRequested(isReadBufferRequested());
             
             return msg;
             }
@@ -25490,6 +25660,10 @@ public class PartitionedCache
                 }
 
             readTracing(input);
+            if (input.available() > 0)
+                {
+                setReadBufferRequested(input.readBoolean());
+                }
             }
         
         // Declared at the super level
@@ -25537,6 +25711,10 @@ public class PartitionedCache
             output.writeBoolean(isAllowBackupRead());
 
             writeTracing(output);
+            if (isReadBufferRequested())
+                {
+                output.writeBoolean(true);
+                }
             }
 
         // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache$GetRequest$Poll
@@ -32239,7 +32417,7 @@ public class PartitionedCache
                 Map mapLookup = getLookupMap();
                 if (mapLookup != null)
                     {
-                    setBinary(bin = (Binary) mapLookup.get(getLookupKey()));
+                    setBinary(bin = StoredValueTransfer.logical(mapLookup.get(getLookupKey())));
                     }
                 }
             return bin;
@@ -37086,12 +37264,17 @@ public class PartitionedCache
             // From interface: com.tangosol.persistence.CachePersistenceHelper$Visitor
             public boolean visitCacheEntry(long lOldCacheId, com.tangosol.util.Binary binKey, com.tangosol.util.Binary binValue)
                 {
+                return visitStored(lOldCacheId, binKey, StoredValue.raw(binValue));
+                }
+
+            public boolean visitStored(long lOldCacheId, Binary binKey, StoredValue value)
+                {
                 Storage storage = getStorage(lOldCacheId);
                 if (storage != null)
                     {
                     getPartitionControl().ensurePersistentExtent(storage.getCacheId());
                     // recover to primary storage
-                    storage.putPrimaryResource(binKey, binValue);
+                    storage.recoverValue(getPartition(), binKey, value);
                 
                     setStatsEntriesRecovered(getStatsEntriesRecovered() + 1);
                     }
@@ -38016,6 +38199,24 @@ public class PartitionedCache
          * The resource value.
          */
         private com.tangosol.util.Binary __m_Value;
+        private String m_writePolicy;
+        private boolean m_compressedWrite;
+
+        public String getWritePolicy()
+            {
+            return m_writePolicy;
+            }
+
+        public boolean isCompressedWrite()
+            {
+            return m_compressedWrite;
+            }
+
+        public void setWritePolicy(String policy, boolean compressed)
+            {
+            m_writePolicy = policy;
+            m_compressedWrite = compressed;
+            }
         private static com.tangosol.util.ListMap __mapChildren;
         
         // Static initializer
@@ -38154,6 +38355,7 @@ public class PartitionedCache
             msg.setReturnRequired(isReturnRequired());
             msg.setExpiryDelay(getExpiryDelay());
             msg.setValue(getValue());
+            msg.setWritePolicy(getWritePolicy(), isCompressedWrite());
             
             return msg;
             }
@@ -38215,6 +38417,15 @@ public class PartitionedCache
             setExpiryDelay(com.tangosol.util.ExternalizableHelper.readLong(input));
             
             readTracing(input);
+            if (input.available() > 0)
+                {
+                int kind = input.readUnsignedByte();
+                if (kind != 1 && kind != 2)
+                    {
+                    throw new java.io.IOException("Unknown producer value kind: " + kind);
+                    }
+                setWritePolicy(input.readUTF(), kind == 2);
+                }
             }
         
         // Declared at the super level
@@ -38287,6 +38498,11 @@ public class PartitionedCache
             com.tangosol.util.ExternalizableHelper.writeLong(output, getExpiryDelay());
             
             writeTracing(output);
+            if (m_writePolicy != null)
+                {
+                output.writeByte(m_compressedWrite ? 2 : 1);
+                output.writeUTF(m_writePolicy);
+                }
             }
 
         // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache$PutRequest$Poll
@@ -43106,21 +43322,39 @@ public class PartitionedCache
             if (event != null)
                 {
                 int           nEventType  = event.getId();
-                Binary        binValueOld = (Binary) event.getOldValue();
-                Binary        binValueNew = (Binary) event.getNewValue();
+                CompressedLocalCache.StoredEvent stored = event instanceof CompressedLocalCache.StoredEvent e ? e : null;
+                boolean       fDeadline   = stored != null && stored.isExpiryUpdate();
                 PartitionedCache.EventsHelper evtHelper   = service.getEventsHelper();
                 boolean       fKeyIndex   = true;
                 boolean       fExpiryOnly = false;
-                boolean       fIndex      = storage.isIndexed();
+                boolean       fIndex      = !fDeadline && storage.isIndexed();
                 boolean       fContinuous = storage.hasContinuousAggregations(status.getPartition());
                 boolean       fEvents     = storage.hasListeners();
                 boolean       fIncptrs    = storage.hasInterceptors() ||
                                             evtHelper.hasServiceInterceptors(com.tangosol.net.events.partition.TransactionEvent.Type.COMMITTED) ||
                                             evtHelper.hasServiceInterceptors(com.tangosol.net.events.partition.UnsolicitedCommitEvent.Type.COMMITTED);
             
+                // retain the original version lazily for blind writes and removals
+                // A deadline event cannot change the indexed value. Keep the
+                // ordinary version and notification rules for explicit expiry.
+                // custom delta codecs require logical inputs; reuse the event's
+                // live write input instead of decoding the just-stored version
+                boolean fLogicalDelta = stored != null && nEventType != com.tangosol.util.MapEvent.ENTRY_DELETED
+                        && service.getBackupCount() > 0 && !service.isScheduledBackups()
+                        && service.getBackupDeltaCompressor().getClass()
+                            != com.tangosol.io.DecorationOnlyDeltaCompressor.class;
+                boolean fDeferred = !fLogicalDelta && fDeadline && status.getMapEventHolder() == null
+                        && (!evtHolder.isVersionSubmitted() || !fContinuous && !fIncptrs
+                            && (!fEvents || !service.isPersistEvents() && !storage.requiresEventValues(binKey)));
+                StoredValue storedOld = stored != null && !fLogicalDelta && (fDeferred || !fIndex && !fContinuous && !fEvents && !fIncptrs)
+                        ? stored.getStoredOldValue() : null;
+                boolean fStoredOnly = stored != null && !fLogicalDelta && !fIndex && !fContinuous && !fEvents && !fIncptrs;
+                Binary binValueNew = fDeferred || fStoredOnly ? null : (Binary) event.getNewValue();
+                Binary binValueOld = storedOld == null ? (Binary) event.getOldValue() : null;
+
                 if (nEventType == com.tangosol.util.MapEvent.ENTRY_UPDATED)
                     {
-                    if (binValueOld != null && binValueNew != null)
+                    if (fDeferred || fStoredOnly || (binValueOld != null || storedOld != null) && binValueNew != null)
                         {
                         PartitionedCache.InvocationContext ctxInvoke = service.getInvocationContext();
             
@@ -43136,7 +43370,7 @@ public class PartitionedCache
                             }
             
                         // check for a decoration-only update
-                        if ((fIndex || fContinuous || fEvents || fIncptrs) &&
+                        if (!fDeferred && !fStoredOnly && (fIndex || fContinuous || fEvents || fIncptrs) &&
                             (com.tangosol.util.ExternalizableHelper.isDecorated(binValueOld) || com.tangosol.util.ExternalizableHelper.isDecorated(binValueNew)) &&
                             com.tangosol.util.ExternalizableHelper.getUndecorated(binValueOld).equals(com.tangosol.util.ExternalizableHelper.getUndecorated(binValueNew)))
                             {
@@ -43174,7 +43408,14 @@ public class PartitionedCache
                     status.setSuppressEvents(true);
                     }
 
-                if (fIndex || fContinuous || fEvents || fIncptrs)
+                if (fDeferred && fEvents)
+                    {
+                    // Lite listeners need the event flags and key only.
+                    entry = status.getReadOnlyEntry();
+                    entry.setSynthetic(stored.isSynthetic());
+                    status.setSuppressEvents(false);
+                    }
+                else if (fIndex || fContinuous || fEvents || fIncptrs)
                     {
                     fSynthetic = event instanceof CacheEvent &&
                                 ((CacheEvent) event).isSynthetic();
@@ -43268,6 +43509,7 @@ public class PartitionedCache
                 status.setPending(true);
                 try
                     {
+                    status.mergeExpiry(fDeadline ? stored : null);
                     if (status.isAnyAction())
                         {
                         if (!fExpiryOnly)
@@ -43279,11 +43521,30 @@ public class PartitionedCache
                         {
                         // this is the first event processed for this Storage.EntryStatus
                         status.setAnyAction(true);
-                        status.setOldValue(binValueOld);
+                        status.setOldValue(storedOld == null ? binValueOld : storedOld);
                         status.setExpiryOnly(fExpiryOnly);
                         }
             
-                    status.setMergedNewValue(binValueNew);
+                    if (fDeferred)
+                        {
+                        status.setStoredExpiry(stored);
+                        }
+                    else if (fStoredOnly)
+                        {
+                        status.setMergedStoredValue(stored.getStoredNewValue(), stored.getValueExpiryMillis());
+                        }
+                    else
+                        {
+                        if (stored != null && stored.getValueExpiryMillis() >= 0L && binValueNew != null)
+                            {
+                            long lExpiry = stored.getValueExpiryMillis();
+                            binValueNew = ExternalizableHelper.encodeExpiry(binValueNew, lExpiry == 0L
+                                    ? com.tangosol.net.cache.CacheMap.EXPIRY_NEVER
+                                    : service.getClusterService().calcTimestamp(lExpiry)).toBinary();
+                            }
+                        status.setMergedNewValue(binValueNew);
+                        status.setStoredNewValue(stored == null ? null : stored.getStoredNewValue());
+                        }
             
                     if (oHolder != null)
                         {
@@ -43663,11 +43924,11 @@ public class PartitionedCache
         /**
          * Property PartitionResultMap
          *
-         * Map invocation results (in Binary format) keyed by the associated
+         * Map invocation results (Binary or immutable StoredValue) keyed by the associated
          * partition (or PartitionSet).
          * 
          * More formally, this is a Map<Integer | PartitionSet , Map<Binary,
-         * Binary>>.
+         * Binary | StoredValue>>.
          * 
          * Note: the Map<Binary, Binary> result-map could be quite inefficient
          * for key-lookup (see registerSingleResult/registerMultiResult calls
@@ -43819,7 +44080,7 @@ public class PartitionedCache
                     int nPartition = ((Integer) oKey).intValue();
                     if (partMask.contains(nPartition))
                         {
-                        mapCollect.putAll(mapResults);
+                        mapResults.forEach((key, value) -> mapCollect.put(key, logicalResult(value)));
                         }
                     }
                 else // oKey instanceof PartitionSet
@@ -43834,7 +44095,7 @@ public class PartitionedCache
             
                             if (partMask.contains(service.getKeyPartition(binKey)))
                                 {
-                                mapCollect.put(binKey, entry.getValue());
+                                mapCollect.put(binKey, logicalResult(entry.getValue()));
                                 }
                             }
                         }
@@ -43844,6 +44105,12 @@ public class PartitionedCache
             return mapCollect;
             }
         
+        /** Materialize only at the retry/transfer boundary; the retained snapshot stays unchanged. */
+        private static Object logicalResult(Object result)
+            {
+            return result instanceof StoredValue stored ? stored.logical() : result;
+            }
+
         public synchronized com.tangosol.net.partition.PartitionSet ensurePartitions()
             {
             // import com.tangosol.net.partition.PartitionSet;
@@ -43939,11 +44206,11 @@ public class PartitionedCache
         // Accessor for the property "PartitionResultMap"
         /**
          * Getter for property PartitionResultMap.<p>
-        * Map invocation results (in Binary format) keyed by the associated
+        * Map invocation results (Binary or immutable StoredValue) keyed by the associated
         * partition (or PartitionSet).
         * 
         * More formally, this is a Map<Integer | PartitionSet , Map<Binary,
-        * Binary>>.
+        * Binary | StoredValue>>.
         * 
         * Note: the Map<Binary, Binary> result-map could be quite inefficient
         * for key-lookup (see registerSingleResult/registerMultiResult calls by
@@ -44008,11 +44275,11 @@ public class PartitionedCache
         // Accessor for the property "PartitionResultMap"
         /**
          * Setter for property PartitionResultMap.<p>
-        * Map invocation results (in Binary format) keyed by the associated
+        * Map invocation results (Binary or immutable StoredValue) keyed by the associated
         * partition (or PartitionSet).
         * 
         * More formally, this is a Map<Integer | PartitionSet , Map<Binary,
-        * Binary>>.
+        * Binary | StoredValue>>.
         * 
         * Note: the Map<Binary, Binary> result-map could be quite inefficient
         * for key-lookup (see registerSingleResult/registerMultiResult calls by
@@ -47020,7 +47287,7 @@ public class PartitionedCache
                 for (int i = 0; i < cResources; i++)
                     {
                     Object binKey   = readBinary(input, "resource key", false);
-                    Object binValue = readReadBuffer(input, "resource value", false);
+                    Object binValue = StoredValueTransfer.read(input, false);
                   
                     aResource[i] = new SimpleMapEntry(binKey, binValue);
                     }
@@ -47593,7 +47860,7 @@ public class PartitionedCache
                     java.util.Map.Entry entry = aResource[i];
             
                     com.tangosol.util.ExternalizableHelper.writeObject(output, entry.getKey());
-                    com.tangosol.util.ExternalizableHelper.writeObject(output, entry.getValue());
+                    StoredValueTransfer.write(output, entry.getValue());
             
                     aResource[i] = null; // cleanup
                     }

@@ -10,6 +10,8 @@
 
 package com.tangosol.coherence.component.net.message;
 
+import com.tangosol.internal.net.cache.ValueCompression.EventValue;
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
 import com.tangosol.io.ReadBuffer;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
@@ -192,7 +194,7 @@ public class MapEventMessage
      *
      * The new value (could be null for lite events).
      */
-    private com.tangosol.util.Binary __m_NewValue;
+    private Object __m_NewValue; // Binary, stored snapshot or lazy replay value
     
     /**
      * Property OldestPendingEventSUID
@@ -207,7 +209,7 @@ public class MapEventMessage
      *
      * The old value (could be null for lite events).
      */
-    private com.tangosol.util.Binary __m_OldValue;
+    private Object __m_OldValue; // Binary, stored snapshot or lazy replay value
     
     /**
      * Property Partition
@@ -393,10 +395,12 @@ public class MapEventMessage
         msgClone.setFilterId(alFilter == null ? null : alFilter.clone());
         msgClone.setFromMember(getFromMember());
         msgClone.setKey(getKey());
-        msgClone.setNewValue(getNewValue());
+        // A local recipient can discard a duplicate before reading either
+        // field. Carry immutable references until delivery or serialization.
+        msgClone.__m_NewValue = __m_NewValue;
         msgClone.setNotifyDelivery(isNotifyDelivery());
         msgClone.setOldestPendingEventSUID(getOldestPendingEventSUID());
-        msgClone.setOldValue(getOldValue());
+        msgClone.__m_OldValue = __m_OldValue;
         msgClone.setPartition(getPartition());
         msgClone.setToMemberSet(getToMemberSet());
         msgClone.setToPollId(getToPollId());
@@ -412,9 +416,16 @@ public class MapEventMessage
      */
     public static Object decompressEventHolder(Object oEvent, long lCacheId, com.tangosol.util.Binary binKey, com.tangosol.util.Binary binValueOld, com.tangosol.util.Binary binValueNew)
         {
-        // import com.tangosol.util.Binary;
-        // import java.util.Iterator;
-        // import java.util.List;
+        return resolveEventHolder(oEvent, lCacheId, binKey, binValueOld, binValueNew);
+        }
+
+    /**
+     * Bind a pending backup event to its exact versions. Both arguments
+     * can be Binary or StoredValue. Most events are acknowledged without
+     * a resend, so keep the snapshots until a logical accessor is used.
+     */
+    public static Object resolveEventHolder(Object oEvent, long lCacheId, Binary binKey, Object valueOld, Object valueNew)
+        {
         
         if (oEvent instanceof MapEventMessage)
             {
@@ -427,11 +438,11 @@ public class MapEventMessage
             switch (nType & (EVT_OPT_OLD_SKIP | EVT_OPT_OLD_SWAP))
                 {
                 case EVT_OPT_OLD_SKIP:
-                    msgEvent.setOldValue(binValueOld);
+                    msgEvent.__m_OldValue = valueOld;
                     nType &= ~EVT_OPT_OLD_SKIP;
                     break;
                 case EVT_OPT_OLD_SWAP:
-                    msgEvent.setOldValue(binValueNew);
+                    msgEvent.__m_OldValue = valueNew;
                     nType &= ~EVT_OPT_OLD_SWAP;
                     break;
                 }
@@ -439,11 +450,11 @@ public class MapEventMessage
             switch (nType & (EVT_OPT_NEW_SKIP | EVT_OPT_NEW_SWAP))
                 {
                 case EVT_OPT_NEW_SKIP:
-                    msgEvent.setNewValue(binValueNew);
+                    msgEvent.__m_NewValue = valueNew;
                     nType &= ~EVT_OPT_NEW_SKIP;
                     break;
                 case EVT_OPT_NEW_SWAP:
-                    msgEvent.setNewValue(binValueOld);
+                    msgEvent.__m_NewValue = valueOld;
                     nType &= ~EVT_OPT_NEW_SWAP;
                     break;
                 }
@@ -453,7 +464,7 @@ public class MapEventMessage
             {
             for (Iterator iter = ((List) oEvent).iterator(); iter.hasNext();)
                 {
-                decompressEventHolder(iter.next(), lCacheId, binKey, binValueOld, binValueNew);
+                resolveEventHolder(iter.next(), lCacheId, binKey, valueOld, valueNew);
                 }
             }
         
@@ -552,6 +563,40 @@ public class MapEventMessage
         return __m_Key;
         }
     
+    /**
+     * The event refers to the value before the service attached its backup
+     * deadline. An expiry change can supply both fields from one decode.
+     * Compare the complete stored binaries apart from that deadline, so
+     * other decorations and the distinction between raw and framed survive.
+     */
+    private synchronized Object prepareEventValue(boolean fOld)
+        {
+        Object value = fOld ? __m_OldValue : __m_NewValue;
+        if (!(value instanceof StoredValue stored))
+            {
+            return value;
+            }
+
+        // wait until replay to allocate a projection or compare the two payloads
+        StoredValue payload = stored.withoutTransferMetadata(false);
+        Object projected = payload.isCompressed() ? new EventValue(payload) : payload.binary();
+        Object other = fOld ? __m_NewValue : __m_OldValue;
+        if (other instanceof StoredValue copy && copy.isCompressed() == payload.isCompressed()
+                && payload.binary().equals(copy.withoutTransferMetadata(false).binary()))
+            {
+            __m_OldValue = __m_NewValue = projected;
+            }
+        else if (fOld)
+            {
+            __m_OldValue = projected;
+            }
+        else
+            {
+            __m_NewValue = projected;
+            }
+        return projected;
+        }
+
     // Accessor for the property "NewValue"
     /**
      * Getter for property NewValue.<p>
@@ -559,7 +604,12 @@ public class MapEventMessage
      */
     public com.tangosol.util.Binary getNewValue()
         {
-        return __m_NewValue;
+        Object value = __m_NewValue;
+        if (value instanceof StoredValue)
+            {
+            value = prepareEventValue(false);
+            }
+        return value instanceof EventValue event ? event.logical() : (Binary) value;
         }
     
     // Accessor for the property "OldestPendingEventSUID"
@@ -580,7 +630,12 @@ public class MapEventMessage
      */
     public com.tangosol.util.Binary getOldValue()
         {
-        return __m_OldValue;
+        Object value = __m_OldValue;
+        if (value instanceof StoredValue)
+            {
+            value = prepareEventValue(true);
+            }
+        return value instanceof EventValue event ? event.logical() : (Binary) value;
         }
     
     // Accessor for the property "Partition"
@@ -620,7 +675,8 @@ public class MapEventMessage
             MapEventMessage msgEvent = (MapEventMessage) oEventHolder;
             int             nType    = msgEvent.getEventType();
         
-            return (nType & (EVT_OPT_NEW_SKIP | EVT_OPT_NEW_SWAP)) != 0;
+            // the old event field can also refer to the new value
+            return (nType & (EVT_OPT_NEW_SKIP | EVT_OPT_OLD_SWAP)) != 0;
             }
         
         for (Iterator iter = ((List) oEventHolder).iterator(); iter.hasNext();)
@@ -652,7 +708,8 @@ public class MapEventMessage
             MapEventMessage msgEvent = (MapEventMessage) oEventHolder;
             int             nType    = msgEvent.getEventType();
         
-            return (nType & (EVT_OPT_OLD_SKIP | EVT_OPT_OLD_SWAP)) != 0;
+            // the new event field can also refer to the old value
+            return (nType & (EVT_OPT_OLD_SKIP | EVT_OPT_NEW_SWAP)) != 0;
             }
         
         for (Iterator iter = ((List) oEventHolder).iterator(); iter.hasNext();)

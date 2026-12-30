@@ -8,6 +8,9 @@ package com.tangosol.io.journal2;
 
 import com.oracle.coherence.common.base.Logger;
 
+import com.tangosol.internal.net.cache.ValueCompression;
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+
 import com.tangosol.persistence.PersistenceRecoveryMetrics;
 import com.tangosol.util.Binary;
 import com.tangosol.util.BinaryLongMap;
@@ -32,6 +35,228 @@ import java.util.Set;
  */
 public final class JournalRecovery
     {
+    /**
+     * Check every physical record before admitting a compressed store, including
+     * obsolete records and the prefix covered by a checkpoint. Keep the live
+     * tickets so lazy activation need not scan the same files again.
+     *
+     * @param directory  a declared cache data extent
+     * @return the validated recovery index
+     * @throws IOException if validation fails
+     */
+    public static ValidatedIndex validateRecords(File directory) throws IOException
+        {
+        return scanValidated(directory, null, null);
+        }
+
+    /** Observe a verified mutation with temporary access to its record bytes. */
+    interface MutationObserver
+        {
+        void accept(JournalEntry entry, byte[] bytes, int start) throws IOException;
+        }
+
+    /**
+     * Reuse the validated checkpoint and replay decisions for a read-only observer.
+     * Before the checkpoint only matching live tickets are emitted. After it every
+     * mutation is emitted, including both forms of erase. Never retain the buffer.
+     */
+    static ValidatedIndex scanValidated(File directory, Runnable heartbeat, MutationObserver observer)
+            throws IOException
+        {
+        long start = System.nanoTime();
+        if (!directory.isDirectory())
+            {
+            throw new IOException("Missing declared journal extent " + directory);
+            }
+
+        Map<Binary, Position> entries = new HashMap<>();
+        File checkpoint = new File(directory, CHECKPOINT_FILE);
+        boolean useCheckpoint = checkpoint.exists() && !isCheckpointIgnored();
+        int fileNo = Integer.MIN_VALUE;
+        long offset = 0L;
+        if (!useCheckpoint && heartbeat != null && checkpoint.exists())
+            {
+            // Even when replay ignores it, the guard must reject a corrupt checkpoint.
+            CheckpointFile.read(checkpoint, (key, ticket) -> heartbeat.run());
+            }
+        if (useCheckpoint)
+            {
+            // A compacted prefix can have missing tombstones. Only the checkpoint
+            // determines which prefix records are live.
+            try
+                {
+                var header = CheckpointFile.read(checkpoint, (key, ticket) ->
+                    {
+                    if (heartbeat != null)
+                        {
+                        heartbeat.run();
+                        }
+                    entries.put(key, new Position(ticket, 0));
+                    });
+                fileNo = header.getFileNo();
+                offset = header.getOffset();
+                if (fileNo < 1 || fileNo > PersistentTicket.MAX_FILE_ID || offset < 0)
+                    {
+                    throw new IOException("Invalid journal checkpoint position in " + checkpoint);
+                    }
+                }
+            catch (RuntimeException e)
+                {
+                throw new IOException("Invalid journal checkpoint " + checkpoint, e);
+                }
+            }
+
+        long checkpointNanos = useCheckpoint ? System.nanoTime() - start : 0L;
+        List<Integer> files = JournalUtils.discoverFileIds(directory);
+        ReplayCounters counters = new ReplayCounters();
+        for (int id : files)
+            {
+            File file = JournalUtils.toJournalFile(directory, id);
+            long from = id < fileNo ? Long.MAX_VALUE : id == fileNo ? offset : 0L;
+            if (id == fileNo && from > file.length())
+                {
+                throw new IOException("Checkpoint past end of " + file);
+                }
+            long[] incomplete = {-1L};
+            JournalUtils.scanFile(file, id, 0L, false, true, (fileId, at, entry, bytes, startOfEntry) ->
+                {
+                if (heartbeat != null)
+                    {
+                    heartbeat.run();
+                    }
+                if (!entry.isValid())
+                    {
+                    throw new JournalUtils.InvalidRecordException("Truncated record in " + file + " at offset " + at);
+                    }
+                if (at < from && entry.getEntryLen() > from - at)
+                    {
+                    incomplete[0] = at;
+                    return false;
+                    }
+                Binary key = entry.getKey();
+                if (at < from)
+                    {
+                    if (JournalEntry.isStore(entry.getType()))
+                        {
+                        Position position = entries.get(key);
+                        if (position != null && position.ticket() == PersistentTicket.encode(fileId, at, key.length()))
+                            {
+                            entries.put(key, new Position(position.ticket(), entry.getEntryLen()));
+                            if (observer != null)
+                                {
+                                observer.accept(entry, bytes, startOfEntry);
+                                }
+                            }
+                        }
+                    return true;
+                    }
+
+                long apply = System.nanoTime();
+                switch (entry.getType())
+                    {
+                    case JournalEntry.TYPE_STORE_COMPRESSED:
+                    case JournalEntry.TYPE_STORE:
+                        entries.put(key, new Position(PersistentTicket.encode(fileId, at, key.length()), entry.getEntryLen()));
+                        break;
+
+                    case JournalEntry.TYPE_ERASE:
+                        entries.remove(key);
+                        break;
+
+                    case JournalEntry.TYPE_ERASE_EXTENT:
+                        entries.clear();
+                        break;
+
+                    default:
+                        throw new IllegalStateException("Unexpected validated record type " + entry.getType());
+                    }
+                if (observer != null)
+                    {
+                    observer.accept(entry, bytes, startOfEntry);
+                    }
+                counters.m_cApplied++;
+                counters.m_cNanosApply += System.nanoTime() - apply;
+                return true;
+                });
+            if (incomplete[0] >= 0)
+                {
+                throw new IOException("Truncated record or invalid checkpoint boundary in " + file + " at offset " + incomplete[0]);
+                }
+            }
+
+        // A checkpoint ticket may have been superseded by a later store or
+        // erase. Every surviving ticket must match a verified STORE and key.
+        Map<Integer, Long> live = new HashMap<>();
+        for (int id : files)
+            {
+            live.put(id, 0L);
+            }
+        for (Position position : entries.values())
+            {
+            if (position.length() == 0L)
+                {
+                throw new IOException("Missing live checkpoint record " + PersistentTicket.format(position.ticket())
+                        + " in " + directory);
+                }
+            live.merge(PersistentTicket.extractFileId(position.ticket()), position.length(), Long::sum);
+            }
+        long elapsed = System.nanoTime() - start;
+        RecoveryTimings timings = new RecoveryTimings(useCheckpoint, files.size(), entries.size(),
+                useCheckpoint ? checkpoint.length() : 0L, checkpointNanos, elapsed - checkpointNanos,
+                counters.m_cNanosApply, counters.m_cApplied, counters.m_cApplied, elapsed);
+        return new ValidatedIndex(entries, live, fileNo, offset, timings);
+        }
+
+    private record Position(long ticket, long length) {}
+
+    /**
+     * Immutable metadata from a successful open. No file handles or values
+     * are retained. The store discards this index when the extent becomes mutable.
+     */
+    public static final class ValidatedIndex
+        {
+        private ValidatedIndex(Map<Binary, Position> entries, Map<Integer, Long> live,
+                int fileNo, long offset, RecoveryTimings timings)
+            {
+            f_entries = entries;
+            f_live = live;
+            f_fileNo = fileNo;
+            f_offset = offset;
+            f_timings = timings;
+            }
+
+        /** Initialize the same radix tree and file accounting as ordinary replay. */
+        public RecoveryResult install(PartitionJournal journal, BinaryRadixTree tree, long extent)
+            {
+            f_entries.forEach((key, position) -> tree.put(key, position.ticket()));
+            f_live.forEach(journal::setFileLiveBytes);
+            return new RecoveryResult(f_entries.size(), 0, Map.of(extent, f_entries.keySet()), f_timings,
+                    f_fileNo, f_offset);
+            }
+
+        /** Read only live values in file order for a recovery visitor. */
+        public void iterate(File directory, RecoveredEntryVisitor visitor) throws IOException
+            {
+            Map<Binary, Object> tickets = new HashMap<>(f_entries.size());
+            f_entries.forEach((key, position) -> tickets.put(key, position.ticket()));
+            long start = System.nanoTime();
+            MaterializedEmitTimings emit = emitMaterializedEntries(directory, tickets, visitor);
+            if (PersistenceRecoveryMetrics.isEnabled())
+                {
+                PersistenceRecoveryMetrics.recordSummary(1L, tickets.size(), f_timings.getCheckpointBytes(),
+                        f_timings.getTotalNanos() + System.nanoTime() - start, f_timings.getCheckpointLoadNanos(),
+                        0L, f_timings.getJournalScanNanos(), emit.getReadValueNanos() + emit.getVisitNanos());
+                }
+            }
+
+        private final Map<Binary, Position> f_entries;
+        private final Map<Integer, Long> f_live;
+        private final int f_fileNo;
+        private final long f_offset;
+        private final RecoveryTimings f_timings;
+        }
+
+
     // ----- inner interface: RecoveredEntryVisitor ------------------------
 
     /**
@@ -48,6 +273,12 @@ public final class JournalRecovery
          * @return {@code true} to continue, {@code false} to stop
          */
         boolean visit(Binary binKey, Binary binValue);
+
+        /** Callers that can install frames override this method. */
+        default boolean visitStored(Binary key, StoredValue value)
+            {
+            return visit(key, value.logical());
+            }
         }
 
     // ----- constructors ---------------------------------------------------
@@ -369,6 +600,7 @@ public final class JournalRecovery
 
                 switch (entry.getType())
                     {
+                    case JournalEntry.TYPE_STORE_COMPRESSED:
                     case JournalEntry.TYPE_STORE:
                         {
                         Binary binKey     = entry.getKey();
@@ -509,6 +741,7 @@ public final class JournalRecovery
 
                 switch (entry.getType())
                     {
+                    case JournalEntry.TYPE_STORE_COMPRESSED:
                     case JournalEntry.TYPE_STORE:
                         {
                         Binary binValue = entry.getValue();
@@ -525,7 +758,8 @@ public final class JournalRecovery
                             }
                         else
                             {
-                            mapEntries.put(entry.getKey(), binValue);
+                            mapEntries.put(entry.getKey(), entry.getType() == JournalEntry.TYPE_STORE
+                                    ? binValue : ValueCompression.ENABLED.readCompressed(binValue));
                             }
                         break;
                         }
@@ -571,10 +805,11 @@ public final class JournalRecovery
         for (Map.Entry<Binary, Object> entry : mapEntries.entrySet())
             {
             Object oValue = entry.getValue();
-            if (oValue instanceof Binary)
+            if (oValue instanceof Binary || oValue instanceof StoredValue)
                 {
                 long ldtVisit = System.nanoTime();
-                boolean fContinue = visitor.visit(entry.getKey(), (Binary) oValue);
+                boolean fContinue = oValue instanceof StoredValue stored
+                        ? visitor.visitStored(entry.getKey(), stored) : visitor.visit(entry.getKey(), (Binary) oValue);
                 cNanosVisit += System.nanoTime() - ldtVisit;
                 if (!fContinue)
                     {
@@ -620,11 +855,11 @@ public final class JournalRecovery
                 for (Map.Entry<Binary, Object> entry : listEntries)
                     {
                     long ldtReadValue = System.nanoTime();
-                    Binary binValue = reader.readValue(((Long) entry.getValue()).longValue());
+                    StoredValue value = reader.readStored(((Long) entry.getValue()).longValue());
                     cNanosReadValue += System.nanoTime() - ldtReadValue;
 
                     long ldtVisit = System.nanoTime();
-                    boolean fContinue = visitor.visit(entry.getKey(), binValue);
+                    boolean fContinue = visitor.visitStored(entry.getKey(), value);
                     cNanosVisit += System.nanoTime() - ldtVisit;
                     if (!fContinue)
                         {

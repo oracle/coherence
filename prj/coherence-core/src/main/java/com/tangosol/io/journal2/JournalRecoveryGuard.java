@@ -13,6 +13,7 @@ import com.tangosol.io.WriteBuffer;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.persistence.GUIDHelper;
+import com.tangosol.persistence.journal.JournalPersistenceManager;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 
@@ -59,6 +60,25 @@ public final class JournalRecoveryGuard
     public static List<Candidate> collect(File root, PersistentStoreInfo[] stores,
             PartitionSet parts, boolean backup, Runnable heartbeat)
         {
+        return collect(root, stores, parts, backup, heartbeat, null);
+        }
+
+    /**
+     * Collect evidence for an explicitly negotiated stored-value comparison.
+     * Disagreement requires a fresh logical round before deciding whether
+     * representations differ or the values really conflict.
+     *
+     * @param root       manager data directory
+     * @param stores     unpruned inventory
+     * @param parts      requested orphaned partitions
+     * @param backup     whether this is a backup inventory
+     * @param heartbeat  guardian heartbeat
+     * @param logical    partitions requiring logical comparison, or null for all
+     * @return unpruned evidence including unverifiable candidates
+     */
+    public static List<Candidate> collect(File root, PersistentStoreInfo[] stores,
+            PartitionSet parts, boolean backup, Runnable heartbeat, PartitionSet logical)
+        {
         List<Candidate> result = new ArrayList<>();
         for (PersistentStoreInfo store : stores)
             {
@@ -77,7 +97,8 @@ public final class JournalRecoveryGuard
                         heartbeat.run();
                         continue;
                         }
-                    Fingerprints contents = fingerprints(path, heartbeat);
+                    boolean stored = logical != null && !logical.contains(GUIDHelper.getPartition(guid));
+                    Fingerprints contents = fingerprints(path, heartbeat, stored);
                     fingerprint = contents.replicated();
                     registrations = contents.registrations();
                     }
@@ -112,6 +133,30 @@ public final class JournalRecoveryGuard
      */
     public static String refusal(Map<Integer, List<Candidate>> inventories, int[] members, PartitionSet parts)
         {
+        return refusal(inventories, members, parts, null);
+        }
+
+    /**
+     * Identify only replicated-data disagreements for a fresh logical poll.
+     * Missing evidence and conflicting authoritative registrations cannot
+     * be resolved by expanding a different representation.
+     *
+     * @param inventories  evidence by responding storage member
+     * @param members      current storage members
+     * @param parts        requested orphan partitions
+     * @return partitions requiring logical comparison
+     */
+    public static PartitionSet logicalComparisons(Map<Integer, List<Candidate>> inventories, int[] members,
+            PartitionSet parts)
+        {
+        PartitionSet logical = new PartitionSet(parts.getPartitionCount());
+        refusal(inventories, members, parts, logical);
+        return logical;
+        }
+
+    private static String refusal(Map<Integer, List<Candidate>> inventories, int[] members,
+            PartitionSet parts, PartitionSet logical)
+        {
         Map<Integer, List<Candidate>> newest = new TreeMap<>();
         for (int member : members)
             {
@@ -144,6 +189,10 @@ public final class JournalRecoveryGuard
             Binary first = copies.getFirst().fingerprint();
             if (first == null || copies.stream().anyMatch(c -> !first.equals(c.fingerprint())))
                 {
+                if (logical != null && copies.stream().allMatch(c -> c.fingerprint() != null))
+                    {
+                    logical.add(entry.getKey());
+                    }
                 conflicts.put(entry.getKey(), copies.stream().map(Candidate::guid).toList());
                 continue;
                 }
@@ -283,6 +332,11 @@ public final class JournalRecoveryGuard
      */
     public static Fingerprints fingerprints(Path store, Runnable heartbeat) throws IOException
         {
+        return fingerprints(store, heartbeat, false);
+        }
+
+    private static Fingerprints fingerprints(Path store, Runnable heartbeat, boolean stored) throws IOException
+        {
         Set<Long> extents = readExtents(store);
         Map<Binary, Binary> metadata = readSealedMetadata(store, heartbeat);
         Map<String, Long> caches = new TreeMap<>();
@@ -317,8 +371,12 @@ public final class JournalRecoveryGuard
                 {
                 long cacheId = cache.getValue();
                 Binary name = new Binary(cache.getKey().getBytes(StandardCharsets.UTF_8));
-                Map<Binary, Binary> values = extents.remove(cacheId)
-                        ? readDigests(store, cacheId, heartbeat) : Map.of();
+                Map<Binary, Binary> values = Map.of();
+                if (extents.remove(cacheId))
+                    {
+                    values = stored ? storedDigests(store, cacheId, heartbeat)
+                                    : readDigests(store, cacheId, heartbeat);
+                    }
                 // empty named extents and lazily unallocated caches are equivalent
                 writeExtent(data, name, -1, values);
                 for (int kind = 0; kind < CachePersistenceHelper.RESERVED_META_EXTENTS; kind++)
@@ -401,7 +459,9 @@ public final class JournalRecoveryGuard
         Set<Long> extents = readExtents(store);
         readSealedMetadata(store, heartbeat);
         for (long id : extents)
-            if (id != 0)
+            if (id > 0)
+                JournalRecovery.scanValidated(extentDirectory(store, id), heartbeat, null);
+            else if (id < 0)
                 validateExtent(store, id, heartbeat);
         }
 
@@ -414,9 +474,9 @@ public final class JournalRecoveryGuard
             properties.load(in);
             }
         if (!"JOURNAL".equals(properties.getProperty("storage.format"))
-                || !"0".equals(properties.getProperty("storage.version"))
-                || !"0".equals(properties.getProperty("implementation.version")))
+                || !"0".equals(properties.getProperty("storage.version")))
             throw new IOException("unsupported journal format");
+        JournalPersistenceManager.checkReaderRequirements(properties);
         Set<Long> extents = new java.util.TreeSet<>();
         try (var in = new DataInputStream(Files.newInputStream(store.resolve("extents.coh"))))
             {
@@ -473,6 +533,47 @@ public final class JournalRecoveryGuard
             throw new InvalidRecoverySourceException("missing journal store file: meta.properties");
         }
 
+    /**
+     * Hash live values while checking every physical record, even obsolete
+     * checkpoint records. The borrowed input never escapes the scan. A raw
+     * value may contain exactly the same bytes as an encoded frame. Keep the
+     * existing 32-byte raw digest and use a distinct length for a typed frame.
+     */
+    private static Map<Binary, Binary> storedDigests(Path store, long id, Runnable heartbeat) throws IOException
+        {
+        Map<Binary, Binary> values = new TreeMap<>();
+        MessageDigest digest = digest();
+        try
+            {
+            JournalRecovery.scanValidated(extentDirectory(store, id), heartbeat, (entry, bytes, start) ->
+                {
+                Binary key = entry.getKey();
+                switch (entry.getType())
+                    {
+                    case JournalEntry.TYPE_STORE, JournalEntry.TYPE_STORE_COMPRESSED ->
+                        {
+                        digest.update(bytes, start + JournalEntry.computeValueOffset(key.length()), entry.getValueLength());
+                        byte[] hash = digest.digest();
+                        if (entry.getType() == JournalEntry.TYPE_STORE_COMPRESSED)
+                            {
+                            hash = Arrays.copyOf(hash, hash.length + 1);
+                            hash[hash.length - 1] = JournalEntry.TYPE_STORE_COMPRESSED;
+                            }
+                        values.put(key, new Binary(hash));
+                        }
+                    case JournalEntry.TYPE_ERASE -> values.remove(key);
+                    case JournalEntry.TYPE_ERASE_EXTENT -> values.clear();
+                    default -> throw new IOException("unknown journal mutation");
+                    }
+                });
+            return values;
+            }
+        catch (JournalUtils.InvalidRecordException e)
+            {
+            throw new InvalidRecoverySourceException(e.getMessage());
+            }
+        }
+
     private static Map<Binary, Binary> readDigests(Path store, long id, Runnable heartbeat) throws IOException
         {
         return readExtent(store, id, heartbeat, true);
@@ -487,6 +588,7 @@ public final class JournalRecoveryGuard
         {
         File extent = validateExtent(store, id, heartbeat);
         Map<Binary, Binary> values = new TreeMap<>();
+        // compare logical bytes even if one copy stored the value without compression
         JournalRecovery.iterateRecoveredEntries(extent, id, false, (key, value) ->
             {
             heartbeat.run();
@@ -496,7 +598,7 @@ public final class JournalRecoveryGuard
         return values;
         }
 
-    private static File validateExtent(Path store, long id, Runnable heartbeat) throws IOException
+    private static File extentDirectory(Path store, long id) throws IOException
         {
         File extent = store.resolve("extents").resolve(String.format("%016d", id)).toFile();
         if (!extent.isDirectory())
@@ -508,6 +610,12 @@ public final class JournalRecoveryGuard
                 throw new InvalidRecoverySourceException("missing journal extent");
             throw new IOException("unreadable journal extent");
             }
+        return extent;
+        }
+
+    private static File validateExtent(Path store, long id, Runnable heartbeat) throws IOException
+        {
+        File extent = extentDirectory(store, id);
         File checkpoint = new File(extent, "checkpoint.coh");
         if (checkpoint.exists())
             CheckpointFile.read(checkpoint, (key, ticket) -> heartbeat.run());

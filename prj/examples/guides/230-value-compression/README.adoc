@@ -1,0 +1,163 @@
+///////////////////////////////////////////////////////////////////////////////
+    Copyright (c) 2026, Oracle and/or its affiliates.
+
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+///////////////////////////////////////////////////////////////////////////////
+= Value Compression
+:description: Run compressed and raw caches and inspect their management counters
+:keywords: coherence, java, compression, LZ4, management
+:toc:
+
+== Value Compression
+
+Run two caches with identical values and compare their compression counters.
+One cache enables LZ4; the other uses the same scheme without compression.
+The example checks exact values before and after resetting statistics and
+closes its Coherence instance when it finishes.
+
+This is a loopback-only, single-storage-member demonstration. One backup is configured, but no
+second owner is running to hold it.
+It does not demonstrate failure recovery or provide redundancy. For production
+layouts, rolling upgrades, and offline downgrade, see the
+<<docs/core/09_value_compression.adoc,Compressing Cache Values guide>>.
+
+== Prerequisites
+
+* Java 21 or later and Maven 3.9 or later, or the supplied Gradle wrapper.
+* A Coherence development build containing value compression, targeting
+  commercial 27.1 or CE 27.01. Until that feature is published, use the built
+  feature artifact; an older stock artifact cannot run this example.
+* Set `JAVA_HOME` to the JDK used for the run.
+
+The project defaults to the commercial main snapshot. Override `coherence.version`
+(Maven) or `coherenceVersion` (Gradle) with the exact Maven artifact version you
+have installed. For CE, also set `coherence.group.id=com.oracle.coherence.ce`
+or `coherenceGroupId=com.oracle.coherence.ce`, respectively.
+No separate LZ4 dependency is required.
+
+== Run with Maven
+
+From this example directory, set the version to your feature artifact, then run:
+
+[source,shell]
+----
+export COHERENCE_VERSION=27.1.0-0-0-SNAPSHOT
+mvn -nsu -Dcoherence.version="$COHERENCE_VERSION" clean verify exec:exec
+----
+
+The four tests cover shared and partitioned heap maps with streaming writes off
+and on. The final `exec:exec` runs the default shared heap example. It prints
+compressed-cache counters, raw-cache counters, the compressed counters after
+reset, and:
+
+[source,text]
+----
+Verified 18 values in each cache before and after reset.
+----
+
+Select a partitioned heap and streaming writes for the demonstration:
+
+[source,shell]
+----
+mvn -nsu -Dcoherence.version="$COHERENCE_VERSION" \
+  -Dexample.partitioned=true -Dexample.streaming=true compile exec:exec
+----
+
+== Run with Gradle
+
+Use the same `COHERENCE_VERSION` value as above:
+
+[source,shell]
+----
+./gradlew --no-daemon -PcoherenceVersion="$COHERENCE_VERSION" clean test run
+./gradlew --no-daemon -PcoherenceVersion="$COHERENCE_VERSION" \
+  -PexamplePartitioned=true -PexampleStreaming=true run
+----
+
+Each run chooses a unique cluster name and binds discovery and local traffic to
+loopback. It closes its application and shared system sessions. Run the example as
+its own process; its bootstrap sets process-wide Coherence properties.
+
+== Configure the Two Caches
+
+The `compressed` mapping supplies `compress-values=true`. The `raw` mapping
+omits it and uses the false default. The backing-map policy is:
+
+[source,xml]
+----
+include::src/main/resources/compression-cache-config.xml[tag=policy]
+----
+
+Only the built-in heap layout is exercised here. Compression must save both
+64 bytes and 12.5 percent after framing. The default minimum size is 1 KiB;
+the 128-byte value is skipped. The deterministic random value is large enough
+to try but does not save enough. Sixteen repeated-byte values are compressible.
+
+The optional streaming-write path negotiates POF object puts with the owner.
+POF already supports integer keys and byte arrays, so this example needs no
+custom serializer, application type registration, or executable allowlist.
+The `Result` record remains local and never crosses a wire boundary.
+
+== Start a Session and Check Values
+
+The example owns and closes its Coherence instance. Startup completes before
+it obtains the named session:
+
+[source,java]
+----
+include::src/main/java/com/oracle/coherence/guides/compression/ValueCompressionExample.java[tag=bootstrap]
+----
+
+The same typed cache operations work with compression enabled or disabled:
+
+[source,java]
+----
+include::src/main/java/com/oracle/coherence/guides/compression/ValueCompressionExample.java[tag=values]
+----
+
+`verify` checks the entry count and every byte returned by each cache. A built-in
+identity extractor also reads values on the storage owner. Ordinary negotiated
+GETs can decode on the client, outside the owner counters; the extraction
+demonstrates attributed server-side decoding. The
+complete source includes imports and lifecycle setup.
+
+== Interpret the Counters
+
+With ordinary storage-side compression, the compressed cache should report:
+
+* `CompressionState=Active`.
+* 16 accepted values, one rejected random value, and at least one skipped value.
+* Positive `CompressionSavings` for the accepted/rejected local work.
+* Positive `DecompressionBlockCount` from the owner-side identity extraction.
+
+With streaming writes enabled, the sixteen successful producer decisions appear
+in `CompressionReceivedCount` instead of local `CompressionAcceptedCount`.
+Input/output bytes and savings describe local encoding attempts, so they are
+not an aggregate compression ratio for producer-side work. A full object read
+may stream blocks without increasing the full-binary `DecompressionCount`.
+
+The raw cache reports `NotConfigured` and zero compression counters. Collection
+is performed through the public management proxy:
+
+[source,java]
+----
+include::src/main/java/com/oracle/coherence/guides/compression/ValueCompressionExample.java[tag=metrics]
+----
+
+`resetStatistics` also resets other StorageManager statistics. It leaves stored
+values and policy state intact. The example reads the values again after reset
+to verify this. The reported counters are cumulative work, not retained heap,
+network bytes, or disk size. This demonstration is a correctness example, not a
+performance benchmark.
+
+== Troubleshooting
+
+* Unknown XML elements or missing compression attributes usually mean the wrong
+  Coherence artifact was selected. Check the startup banner and build version.
+* A missing snapshot dependency means the selected artifact must be built and
+  installed locally or made available in your approved artifact repository.
+* A management-registration timeout means the expected StorageManager MBean did
+  not appear. Preserve the log and check the service startup error first.
+* Do not point this example at production data or remove persistent directories
+  to investigate compression. It uses only its two in-memory demonstration caches.

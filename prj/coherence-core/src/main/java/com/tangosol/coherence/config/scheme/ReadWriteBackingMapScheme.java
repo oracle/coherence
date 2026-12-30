@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -62,6 +62,12 @@ public class ReadWriteBackingMapScheme
     @Override
     public ReadWriteBackingMap realizeMap(ParameterResolver resolver, Dependencies dependencies)
         {
+        return realizeMap(resolver, dependencies, getInternalMap());
+        }
+
+    /** Build a partitioned cache without retaining the cache-specific map on this shared scheme. */
+    public ReadWriteBackingMap realizeMap(ParameterResolver resolver, Dependencies dependencies, ObservableMap mapInternal)
+        {
         validate(resolver);
 
         ReadWriteBackingMap                       rwbm            = null;
@@ -69,7 +75,6 @@ public class ReadWriteBackingMapScheme
         CacheStoreScheme                          bldrCacheStore  = getCacheStoreScheme();
         MapBuilder                                bldrInternalMap = getInternalScheme();
         LocalScheme                               bldrMissCache   = getMissCacheScheme();
-        ObservableMap                             mapInternal     = getInternalMap();
         BackingMapManagerContext                  contextBmm      = dependencies.getBackingMapManagerContext();
         ParameterizedBuilder<ReadWriteBackingMap> bldrCustom      = getCustomBuilder();
         boolean                                   fReadOnly       = isReadOnly(resolver);

@@ -145,6 +145,7 @@ public class JournalCompactor
                     {
                     switch (entry.getType())
                         {
+                        case JournalEntry.TYPE_STORE_COMPRESSED:
                         case JournalEntry.TYPE_STORE:
                             handleStore(nScannedFileId, ofEntry, entry);
                             break;
@@ -213,8 +214,8 @@ public class JournalCompactor
             return;
             }
 
-        ReadBuffer bufValue   = f_journal.read(lExpectedTicket);
-        long       lNewTicket = f_journal.append(JournalEntry.TYPE_STORE, binKey, bufValue);
+        ReadBuffer bufValue   = f_journal.readStored(lExpectedTicket).binary();
+        long       lNewTicket = f_journal.append(entry.getType(), binKey, bufValue);
 
         if (f_tree.replace(binKey, lExpectedTicket, lNewTicket))
             {

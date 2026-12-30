@@ -6,6 +6,10 @@
  */
 package com.tangosol.io.journal2;
 
+import com.tangosol.internal.net.cache.ValueCompression;
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+
+import com.tangosol.io.ByteArrayReadBuffer;
 import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.util.Binary;
@@ -172,6 +176,23 @@ final class JournalUtils
     static void scanFile(File file, int nFileId, long ofStart, boolean fIncludeValue,
             boolean fRejectInvalid, JournalEntryVisitor visitor) throws IOException
         {
+        if (visitor == null)
+            {
+            throw new IllegalArgumentException("visitor cannot be null");
+            }
+        scanFile(file, nFileId, ofStart, fIncludeValue, fRejectInvalid,
+                (id, at, entry, bytes, start) -> visitor.visit(id, at, entry));
+        }
+
+    /** Borrow the scan buffer only for the duration of the callback. */
+    interface RecordVisitor
+        {
+        boolean visit(int fileId, long offset, JournalEntry entry, byte[] bytes, int start) throws IOException;
+        }
+
+    static void scanFile(File file, int nFileId, long ofStart, boolean fIncludeValue,
+            boolean fRejectInvalid, RecordVisitor visitor) throws IOException
+        {
         if (file == null)
             {
             throw new IllegalArgumentException("file cannot be null");
@@ -204,7 +225,7 @@ final class JournalUtils
                 if (cbBuffer < JournalEntry.ENTRY_LEN_SIZE)
                     {
                     visitor.visit(nFileId, of,
-                            new JournalEntry((byte) 0, null, null, cbFile - of, -1, -1, false));
+                            new JournalEntry((byte) 0, null, null, cbFile - of, -1, -1, false), null, 0);
                     break;
                     }
                 long lEntryLen = readIntBE(abBuffer, ofBuffer) & 0xFFFFFFFFL;
@@ -216,7 +237,7 @@ final class JournalUtils
                 if (lEntryLen <= 0L || lEntryLen > Integer.MAX_VALUE)
                     {
                     visitor.visit(nFileId, of,
-                            new JournalEntry((byte) 0, null, null, 0L, -1, -1, false));
+                            new JournalEntry((byte) 0, null, null, 0L, -1, -1, false), null, 0);
                     break;
                     }
 
@@ -225,11 +246,13 @@ final class JournalUtils
                 if (ofEntryEnd > cbFile)
                     {
                     visitor.visit(nFileId, of,
-                            new JournalEntry((byte) 0, null, null, cbFile - of, -1, -1, false));
+                            new JournalEntry((byte) 0, null, null, cbFile - of, -1, -1, false), null, 0);
                     break;
                     }
 
                 JournalEntry entry;
+                byte[] bytes = abBuffer;
+                int start = ofBuffer;
                 if (cbEntry <= cbBuffer - ofBuffer)
                     {
                     entry = parseBufferedEntry(abBuffer, ofBuffer, cbEntry, fIncludeValue, crc);
@@ -243,10 +266,11 @@ final class JournalUtils
                     if (cbBuffer < cbEntry)
                         {
                         visitor.visit(nFileId, of,
-                                new JournalEntry((byte) 0, null, null, cbFile - of, -1, -1, false));
+                                new JournalEntry((byte) 0, null, null, cbFile - of, -1, -1, false), null, 0);
                         break;
                         }
 
+                    start = 0;
                     entry = parseBufferedEntry(abBuffer, 0, cbEntry, fIncludeValue, crc);
                     ofBuffer = cbEntry;
                     }
@@ -257,16 +281,18 @@ final class JournalUtils
 
                     System.arraycopy(abBuffer, ofBuffer, abLarge, 0, cbTail);
                     raf.readFully(abLarge, cbTail, cbEntry - cbTail);
+                    start = 0;
+                    bytes = abLarge;
                     entry = parseBufferedEntry(abLarge, 0, cbEntry, fIncludeValue, crc);
                     ofBuffer = 0;
                     cbBuffer = 0;
                     }
 
-                if (fRejectInvalid && !entry.isValid())
+                if ((fRejectInvalid || entry.getType() == JournalEntry.TYPE_STORE_COMPRESSED) && !entry.isValid())
                     {
                     throw new InvalidRecordException("invalid journal entry at file " + nFileId + " offset " + of);
                     }
-                if (!visitor.visit(nFileId, of, entry))
+                if (!visitor.visit(nFileId, of, entry, bytes, start))
                     {
                     break;
                     }
@@ -351,7 +377,7 @@ final class JournalUtils
      * @return parsed journal entry
      */
     private static JournalEntry parseBufferedEntry(byte[] abEntry, int ofEntry, int cbEntry, boolean fIncludeValue,
-            CRC32 crc)
+            CRC32 crc) throws IOException
         {
         byte    bType         = abEntry[ofEntry + JournalEntry.OFFSET_TYPE];
         Binary  binKey        = null;
@@ -363,6 +389,7 @@ final class JournalUtils
 
         switch (bType)
             {
+            case JournalEntry.TYPE_STORE_COMPRESSED:
             case JournalEntry.TYPE_STORE:
                 {
                 if (cbEntry < JournalEntry.STORE_HEADER_SIZE + JournalEntry.CRC_SIZE)
@@ -379,7 +406,7 @@ final class JournalUtils
 
                 int ofKey   = ofEntry + JournalEntry.STORE_HEADER_SIZE;
                 int ofValue = ofKey + cbKey;
-                if ((long) ofValue + cbValue + JournalEntry.CRC_SIZE > ofEntry + cbEntry)
+                if ((long) ofKey + cbKey + cbValue + JournalEntry.CRC_SIZE > ofEntry + cbEntry)
                     {
                     return new JournalEntry(bType, null, null, cbEntry, JournalEntry.computeValLenOffset(),
                             cbValue, false);
@@ -439,6 +466,19 @@ final class JournalUtils
         crc.update(abEntry, ofEntry + JournalEntry.ENTRY_LEN_SIZE, ofPayloadEnd - ofEntry - JournalEntry.ENTRY_LEN_SIZE);
         int nStoredCrc = readIntBE(abEntry, ofPayloadEnd);
         fValid = nStoredCrc == (int) -crc.getValue() - 1;
+        if (fValid && bType == JournalEntry.TYPE_STORE_COMPRESSED)
+            {
+            // validate in place before the scanner reuses the buffer
+            try
+                {
+                ValueCompression.ENABLED.validateJournalFrame(
+                        new ByteArrayReadBuffer(abEntry, ofPayloadEnd - cbValue, cbValue));
+                }
+            catch (RuntimeException e)
+                {
+                throw new IOException("invalid compressed STORE frame", e);
+                }
+            }
 
         return new JournalEntry(bType, binKey, binValue, cbEntry, nValLenOffset, cbValue, fValid);
         }
@@ -515,7 +555,7 @@ final class JournalUtils
             raf.seek(ofValue);
             raf.readFully(abValue);
 
-            return new Binary(abValue);
+            return storedValue(storeType(packedMetadata), new Binary(abValue)).logical();
             }
         finally
             {
@@ -583,7 +623,7 @@ final class JournalUtils
                     + ": " + cbEntry);
             }
 
-        if (abHeader[JournalEntry.OFFSET_TYPE] != JournalEntry.TYPE_STORE)
+        if (!JournalEntry.isStore(abHeader[JournalEntry.OFFSET_TYPE]))
             {
             throw new IOException("ticket does not reference a STORE entry: " + PersistentTicket.format(lTicket));
             }
@@ -602,7 +642,7 @@ final class JournalUtils
                     + ": " + cbValue);
             }
 
-        return packStoreEntryMetadata(cbEntry, cbValue);
+        return checkedMetadata(cbEntry, cbExpectedKey, cbValue, abHeader[JournalEntry.OFFSET_TYPE]);
         }
 
     /**
@@ -676,7 +716,49 @@ final class JournalUtils
      */
     static long packStoreEntryMetadata(int cbEntry, int cbValue)
         {
-        return (((long) cbEntry) << 32) | (((long) cbValue) & 0xFFFFFFFFL);
+        return packStoreEntryMetadata(cbEntry, cbValue, JournalEntry.TYPE_STORE);
+        }
+
+    // Both sizes are nonnegative. The unused sign bit of the value size
+    // carries the kind in memory only. Tickets and checkpoints are unchanged.
+    static long packStoreEntryMetadata(int cbEntry, int cbValue, byte type)
+        {
+        return ((long) cbEntry << 32) | cbValue | (type == JournalEntry.TYPE_STORE_COMPRESSED ? 0x80000000L : 0L);
+        }
+
+    private static long checkedMetadata(int cbEntry, int cbKey, int cbValue, byte type) throws IOException
+        {
+        if ((long) JournalEntry.STORE_HEADER_SIZE + cbKey + cbValue + JournalEntry.CRC_SIZE > cbEntry)
+            {
+            throw new IOException("STORE fields exceed physical record length");
+            }
+        return packStoreEntryMetadata(cbEntry, cbValue, type);
+        }
+
+    static byte storeType(long metadata)
+        {
+        return (int) metadata < 0 ? JournalEntry.TYPE_STORE_COMPRESSED : JournalEntry.TYPE_STORE;
+        }
+
+    /** Only the physical record kind selects a codec. Raw bytes are opaque. */
+    static StoredValue storedValue(byte type, Binary bytes) throws IOException
+        {
+        if (type == JournalEntry.TYPE_STORE)
+            {
+            return StoredValue.raw(bytes);
+            }
+        if (type != JournalEntry.TYPE_STORE_COMPRESSED)
+            {
+            throw new IOException("unsupported STORE type " + type);
+            }
+        try
+            {
+            return ValueCompression.ENABLED.readCompressed(bytes);
+            }
+        catch (RuntimeException e)
+            {
+            throw new IOException("invalid compressed STORE frame", e);
+            }
         }
 
     /**
@@ -700,7 +782,7 @@ final class JournalUtils
      */
     static int extractValueSize(long lPacked)
         {
-        return (int) lPacked;
+        return (int) lPacked & Integer.MAX_VALUE;
         }
 
     // ----- inner class: BufferedValueReader ------------------------------
@@ -751,6 +833,11 @@ final class JournalUtils
         Binary readValue(long lTicket)
                 throws IOException
             {
+            return readStored(lTicket).logical();
+            }
+
+        StoredValue readStored(long lTicket) throws IOException
+            {
             if (lTicket == PersistentTicket.TICKET_NONE || !PersistentTicket.isValid(lTicket))
                 {
                 throw new IllegalArgumentException("invalid ticket: " + lTicket);
@@ -765,24 +852,26 @@ final class JournalUtils
 
             long ofEntry = PersistentTicket.extractEntryOffset(lTicket);
             int  cbKey   = PersistentTicket.extractKeyLength(lTicket);
-            int  cbValue = readValueLength(lTicket, ofEntry, cbKey);
+            long metadata = readValueMetadata(lTicket, ofEntry, cbKey);
+            int  cbValue  = extractValueSize(metadata);
+            byte type     = storeType(metadata);
 
             if (cbValue == 0)
                 {
-                return Binary.NO_BINARY;
+                return storedValue(type, Binary.NO_BINARY);
                 }
 
             long ofValue = ofEntry + JournalEntry.computeValueOffset(cbKey);
             if (cbValue <= f_abBuffer.length && ensureWindow(ofValue, cbValue))
                 {
                 // Binary(byte[], int, int) copies the data; safe to reuse the buffer
-                return new Binary(f_abBuffer, toBufferOffset(ofValue), cbValue);
+                return storedValue(type, new Binary(f_abBuffer, toBufferOffset(ofValue), cbValue));
                 }
 
             byte[] abValue = new byte[cbValue];
             f_raf.seek(ofValue);
             f_raf.readFully(abValue);
-            return new Binary(abValue);
+            return storedValue(type, new Binary(abValue));
             }
 
         @Override
@@ -803,7 +892,7 @@ final class JournalUtils
          *
          * @throws IOException on I/O failure
          */
-        private int readValueLength(long lTicket, long ofEntry, int cbKey)
+        private long readValueMetadata(long lTicket, long ofEntry, int cbKey)
                 throws IOException
             {
             byte[] abHeader = f_abHeader;
@@ -827,7 +916,7 @@ final class JournalUtils
                         + ": " + cbEntry);
                 }
 
-            if (abHeader[ofHeader + JournalEntry.OFFSET_TYPE] != JournalEntry.TYPE_STORE)
+            if (!JournalEntry.isStore(abHeader[ofHeader + JournalEntry.OFFSET_TYPE]))
                 {
                 throw new IOException("ticket does not reference a STORE entry: "
                         + PersistentTicket.format(lTicket));
@@ -847,7 +936,7 @@ final class JournalUtils
                         + ": " + cbValue);
                 }
 
-            return cbValue;
+            return checkedMetadata(cbEntry, cbKey, cbValue, abHeader[ofHeader + JournalEntry.OFFSET_TYPE]);
             }
 
         /**
@@ -875,15 +964,21 @@ final class JournalUtils
                 return true;
                 }
 
-            f_raf.seek(ofNeeded);
-            m_cbBuffer = f_raf.read(f_abBuffer, 0, f_abBuffer.length);
-            if (m_cbBuffer < 0)
+            // Keep the partial value at the end of a window. A large unbuffered
+            // read can move the file pointer, so always seek to the first missing byte.
+            int retained = 0;
+            if (m_ofBuffer >= 0 && ofNeeded >= m_ofBuffer && ofNeeded < m_ofBuffer + m_cbBuffer)
                 {
-                m_cbBuffer = 0;
+                int start = toBufferOffset(ofNeeded);
+                retained = m_cbBuffer - start;
+                System.arraycopy(f_abBuffer, start, f_abBuffer, 0, retained);
                 }
-            m_ofBuffer = ofNeeded;
 
-            return ofNeeded + cbNeeded <= m_ofBuffer + m_cbBuffer;
+            f_raf.seek(ofNeeded + retained);
+            m_ofBuffer = ofNeeded;
+            m_cbBuffer = retained;
+            m_cbBuffer = ensureBufferedEntry(f_raf, f_abBuffer, m_cbBuffer, cbNeeded);
+            return cbNeeded <= m_cbBuffer;
             }
 
         /**

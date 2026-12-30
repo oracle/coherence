@@ -14,14 +14,19 @@ import com.oracle.coherence.persistence.PersistenceTools;
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
 
+import com.tangosol.internal.net.cache.ValueCompression;
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+
 import com.tangosol.internal.util.Materializations;
 import com.tangosol.io.FileHelper;
+import com.tangosol.io.MultiBufferReadBuffer;
 import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.io.journal2.CheckpointFile;
 import com.tangosol.io.journal2.JournalCompactor;
 import com.tangosol.io.journal2.JournalEntry;
 import com.tangosol.io.journal2.JournalRecovery;
+import com.tangosol.io.journal2.JournalRecovery.ValidatedIndex;
 import com.tangosol.io.journal2.PartitionJournal;
 import com.tangosol.io.journal2.PartitionJournalConfig;
 import com.tangosol.io.journal2.PersistentTicket;
@@ -47,6 +52,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+
+import java.lang.ref.SoftReference;
 
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -136,7 +143,16 @@ public class JournalPersistenceManager
 
         if (!fStagingManager)
             {
-            cleanupAbandonedPromotions();
+            m_directoryLock = JournalDirectoryLock.acquire(fileDataAbsolute.toPath(), false);
+            try
+                {
+                cleanupAbandonedPromotions();
+                }
+            catch (IOException | RuntimeException e)
+                {
+                m_directoryLock.close();
+                throw e;
+                }
             }
         }
 
@@ -337,10 +353,38 @@ public class JournalPersistenceManager
                 }
             finally
                 {
-                detachMBeanIfAttached();
+                try
+                    {
+                    detachMBeanIfAttached();
+                    }
+                finally
+                    {
+                    releaseDirectoryLock();
+                    }
                 }
             }
         }
+
+    private synchronized void releaseDirectoryLock()
+        {
+        if (m_directoryLock != null)
+            {
+            try
+                {
+                m_directoryLock.close();
+                }
+            catch (IOException e)
+                {
+                throw ensurePersistenceException(e);
+                }
+            finally
+                {
+                m_directoryLock = null;
+                }
+            }
+        }
+
+    private Closeable m_directoryLock;
 
     /**
      * Synchronize the dirty files of a journal.
@@ -535,7 +579,106 @@ public class JournalPersistenceManager
     @Override
     protected int getImplVersion()
         {
+        // Raw stores remain readable by the original implementation.
         return 0;
+        }
+
+    @Override
+    protected boolean isMetadataCompatible(Properties metadata)
+        {
+        return JournalFormat.supports(metadata) && CachePersistenceHelper.isMetadataCompatible(
+                metadata, JournalFormat.MAX_READER, getStorageFormat(), getStorageVersion());
+        }
+
+    @Override
+    protected void writeMetadata(File directory) throws IOException
+        {
+        // Opening a store or publishing a promoted copy must never lower the fence.
+        if (new File(directory, CachePersistenceHelper.META_FILENAME).isFile())
+            {
+            Properties metadata = readMetadata(directory);
+            if (!isMetadataCompatible(metadata))
+                {
+                throw new IOException("Unsupported journal reader requirements in " + directory);
+                }
+            if (JournalFormat.requiresCodec(metadata))
+                {
+                return;
+                }
+            }
+        super.writeMetadata(directory);
+        }
+
+    /**
+     * Check reader requirements before collecting recovery evidence without
+     * opening or modifying a store. Use the same fence as a normal open.
+     *
+     * @param metadata  the published store metadata
+     * @return whether the store requires a compressed-value reader
+     * @throws IOException if the requirements cannot be satisfied
+     */
+    public static boolean checkReaderRequirements(Properties metadata) throws IOException
+        {
+        if (!JournalFormat.supports(metadata))
+            {
+            throw new IOException("Unsupported journal reader requirements");
+            }
+        if (JournalFormat.requiresCodec(metadata))
+            {
+            try
+                {
+                ValueCompression.requireDecoder();
+                }
+            catch (IllegalStateException e)
+                {
+                throw new IOException("Cannot read compressed journal", e);
+                }
+            return true;
+            }
+        return false;
+        }
+
+    /** Standalone maintenance has no service membership. Live stores share their service gate. */
+    public void setJournalWriteGate(java.util.function.BooleanSupplier gate)
+        {
+        m_gate = java.util.Objects.requireNonNull(gate);
+        }
+
+    private volatile java.util.function.BooleanSupplier m_gate;
+
+    /** Pass a typed value through the normal safe store and transaction machinery. */
+    public static ReadBuffer forStore(PersistentStore<ReadBuffer> store, Object value)
+        {
+        if (value instanceof StoredValue stored)
+            {
+            return stored.isCompressed() && SafePersistenceWrappers.unwrap(store) instanceof JournalPersistentStore
+                    ? new FramedWrite(stored) : stored.logical();
+            }
+        return (ReadBuffer) value;
+        }
+
+    /** Private type tag for queued stores. Never infer a type from the bytes. */
+    private static final class FramedWrite extends MultiBufferReadBuffer
+        {
+        FramedWrite(StoredValue value)
+            {
+            super(new ReadBuffer[]{value.binary()});
+            f_value = value;
+            }
+
+        private final StoredValue f_value;
+        }
+
+    /** Opt in to physical cache versions on internal recovery paths only. */
+    public interface StoredVisitor extends Visitor<ReadBuffer>
+        {
+        boolean visitStored(long extent, Binary key, StoredValue value);
+        }
+
+    private static boolean visitValue(Visitor<ReadBuffer> visitor, long extent, Binary key, StoredValue value)
+        {
+        return visitor instanceof StoredVisitor typed && extent > 0
+                ? typed.visitStored(extent, key, value) : visitor.visit(extent, key, value.logical());
         }
 
     /**
@@ -1108,7 +1251,7 @@ public class JournalPersistenceManager
      *
      * @return the per-extent directory
      */
-    private static File extentDirectory(File dirStore, long lExtentId)
+    static File extentDirectory(File dirStore, long lExtentId)
         {
         return new File(new File(dirStore, EXTENTS_DIRNAME), formatExtentDirectory(lExtentId));
         }
@@ -1210,8 +1353,26 @@ public class JournalPersistenceManager
             try
                 {
                 m_mapExtentState.clear();
+                f_validated.clear();
                 Set<Long> setExtentIds     = readPersistedExtentIds();
                 m_setPendingExtentIds      = setExtentIds;
+                m_fFramed = new File(f_dirStore, CachePersistenceHelper.META_FILENAME).isFile()
+                        && checkReaderRequirements(readMetadata(f_dirStore));
+                if (m_fFramed)
+                    {
+                    if (!new File(f_dirStore, EXTENTS_FILENAME).isFile())
+                        {
+                        throw new IOException("Missing extent manifest in compressed journal " + f_dirStore);
+                        }
+                    for (long id : setExtentIds)
+                        {
+                        if (id > 0)
+                            {
+                            ValidatedIndex index = JournalRecovery.validateRecords(extentDirectory(f_dirStore, id));
+                            f_validated.put(id, new SoftReference<>(index));
+                            }
+                        }
+                    }
                 }
             catch (IOException e)
                 {
@@ -1260,7 +1421,7 @@ public class JournalPersistenceManager
                             JournalPersistentStore storeJournal = (JournalPersistentStore) storeFrom;
 
                             copyStoreFiles(storeJournal.f_dirStore, dirPromotion);
-                            JournalPersistenceManager.this.writeMetadata(dirPromotion);
+                            CachePersistenceHelper.copyMetadata(storeJournal.f_dirStore, dirPromotion);
                             }
                         else
                             {
@@ -1641,6 +1802,7 @@ public class JournalPersistenceManager
             {
             try
                 {
+                f_validated.remove(lExtentId);
                 ExtentState state = m_mapExtentState.get(lExtentId);
                 if (state != null)
                     {
@@ -1805,7 +1967,44 @@ public class JournalPersistenceManager
             ExtentState state  = getExtentState(lExtentId, "store");
             Binary      binKey = bufKey.toBinary();
 
+            if (bufValue instanceof FramedWrite)
+                {
+                if (lExtentId <= 0)
+                    {
+                    throw new IllegalArgumentException("Compressed values require a cache data extent");
+                    }
+                if (m_gate != null && !m_gate.getAsBoolean())
+                    {
+                    bufValue = ((FramedWrite) bufValue).f_value.logical();
+                    }
+                else
+                    {
+                    ensureFrameSupport();
+                    }
+                }
             token.add(new StoreTxOperation(state, binKey, bufValue));
+            }
+
+        private void ensureFrameSupport()
+            {
+            if (!m_fFramed)
+                {
+                synchronized (f_formatLock)
+                    {
+                    if (!m_fFramed)
+                        {
+                        try
+                            {
+                            JournalFormat.enable(f_dirStore);
+                            m_fFramed = true;
+                            }
+                        catch (IOException e)
+                            {
+                            throw ensurePersistenceException(e, "Could not publish journal reader requirements");
+                            }
+                        }
+                    }
+                }
             }
 
         /**
@@ -1875,6 +2074,11 @@ public class JournalPersistenceManager
             if (stateOld == null)
                 {
                 Files.move(fileOld.toPath(), fileNew.toPath());
+                SoftReference<ValidatedIndex> ref = f_validated.remove(lOldExtentId);
+                if (ref != null)
+                    {
+                    f_validated.put(lNewExtentId, ref);
+                    }
                 return;
                 }
 
@@ -1953,6 +2157,7 @@ public class JournalPersistenceManager
         private void deleteTransientExtent(long lExtentId)
                 throws IOException
             {
+            f_validated.remove(lExtentId);
             ExtentState state = m_mapExtentState.remove(lExtentId);
             if (state != null)
                 {
@@ -1972,6 +2177,14 @@ public class JournalPersistenceManager
         @Override
         protected void iterateInternal(Visitor<ReadBuffer> visitor)
             {
+            if (visitor instanceof JournalBackingMap.Lookup lookup)
+                {
+                if (containsExtent(lookup.extent))
+                    {
+                    lookup.value = getExtentState(lookup.extent, "stored lookup").loadStored(lookup.key);
+                    }
+                return;
+                }
             if (visitor instanceof JournalKeyMetadata request)
                 {
                 if (containsExtent(request.f_lExtentId))
@@ -2039,8 +2252,28 @@ public class JournalPersistenceManager
                         File dirExtent = extentDirectory(f_dirStore, lExtentId);
                         try
                             {
-                            JournalRecovery.iterateRecoveredEntries(dirExtent, lExtentId,
-                                    (binKey, binValue) -> visitor.visit(lExtentId, binKey, binValue));
+                            var recoveryVisitor = new JournalRecovery.RecoveredEntryVisitor()
+                                {
+                                public boolean visit(Binary key, Binary value)
+                                    {
+                                    return visitor.visit(lExtentId, key, value);
+                                    }
+
+                                public boolean visitStored(Binary key, StoredValue value)
+                                    {
+                                    return visitValue(visitor, lExtentId, key, value);
+                                    }
+                                };
+                            SoftReference<ValidatedIndex> ref = f_validated.get(lExtentId);
+                            ValidatedIndex index = ref == null ? null : ref.get();
+                            if (index == null)
+                                {
+                                JournalRecovery.iterateRecoveredEntries(dirExtent, lExtentId, recoveryVisitor);
+                                }
+                            else
+                                {
+                                index.iterate(dirExtent, recoveryVisitor);
+                                }
                             }
                         catch (IOException e)
                             {
@@ -2403,6 +2636,7 @@ public class JournalPersistenceManager
             finally
                 {
                 m_mapExtentState.clear();
+                f_validated.clear();
                 }
 
             if (eFirst != null)
@@ -2852,6 +3086,16 @@ public class JournalPersistenceManager
 
         // ----- data members -----------------------------------------------
 
+        /** Serialize the first durable format transition across concurrent writers. */
+        private final Object f_formatLock = new Object();
+        private volatile boolean m_fFramed;
+
+        /**
+         * Reusable tickets for unopened extents. Memory pressure may release them
+         * without bypassing validation. A subsequent miss uses ordinary recovery.
+         */
+        private final Map<Long, SoftReference<ValidatedIndex>> f_validated = new ConcurrentHashMap<>();
+
         /**
          * Per-extent state within this store.
          */
@@ -3087,6 +3331,25 @@ public class JournalPersistenceManager
                     }
                 }
 
+            /** Read the physical kind and bytes under the same lock as a logical read. */
+            private StoredValue loadStored(Binary key)
+                {
+                f_lockExtentRead.lock();
+                try
+                    {
+                    long ticket = m_tree.get(key);
+                    return ticket == 0L ? null : m_journal.readStored(ticket);
+                    }
+                catch (IOException e)
+                    {
+                    throw ensurePersistenceException(e);
+                    }
+                finally
+                    {
+                    f_lockExtentRead.unlock();
+                    }
+                }
+
             /**
              * Load a value by key.
              *
@@ -3182,7 +3445,12 @@ public class JournalPersistenceManager
                             case JournalEntry.TYPE_STORE:
                                 {
                                 ReadBuffer bufValue = op.getValue();
-                                listAppend.add(new PartitionJournal.AppendRequest(JournalEntry.TYPE_STORE, binKey, bufValue));
+                                // Select the inner representation before planning physical sizes.
+                                // Future journal protection belongs outside this cache frame.
+                                listAppend.add(bufValue instanceof FramedWrite frame
+                                        ? new PartitionJournal.AppendRequest(JournalEntry.TYPE_STORE_COMPRESSED,
+                                                binKey, frame.f_value.binary())
+                                        : new PartitionJournal.AppendRequest(JournalEntry.TYPE_STORE, binKey, bufValue));
                                 listMutation.add(new BatchMutation(op, statePrior));
                                 mapKeyState.put(binKey,
                                         new BatchState(BatchState.KIND_PENDING, 0L, listMutation.size() - 1));
@@ -3508,17 +3776,19 @@ public class JournalPersistenceManager
                             return;
                             }
 
-                        ReadBuffer bufValue;
+                        boolean more;
                         try
                             {
-                            bufValue = m_journal.read(entry.getValue());
+                            more = visitor instanceof StoredVisitor
+                                    ? visitValue(visitor, m_lExtentId, binKey, m_journal.readStored(entry.getValue()))
+                                    : visitor.visit(m_lExtentId, binKey, m_journal.read(entry.getValue()));
                             }
                         catch (IOException e)
                             {
                             throw ensurePersistenceException(e);
                             }
 
-                        if (!visitor.visit(m_lExtentId, binKey, bufValue))
+                        if (!more)
                             {
                             throw StopIteration.INSTANCE;
                             }
@@ -4359,8 +4629,13 @@ public class JournalPersistenceManager
 
                 m_tree = new BinaryRadixTree();
 
-                JournalRecovery.RecoveryResult recoveryResult =
-                        JournalRecovery.recover(m_dirExtent, m_journal, m_tree, m_lExtentId);
+                // All mutations first activate the extent under its write lock.
+                // Never reuse a pre-mutation ticket after that point.
+                SoftReference<ValidatedIndex> ref = f_validated.remove(m_lExtentId);
+                ValidatedIndex index = ref == null ? null : ref.get();
+                JournalRecovery.RecoveryResult recoveryResult = index == null
+                        ? JournalRecovery.recover(m_dirExtent, m_journal, m_tree, m_lExtentId)
+                        : index.install(m_journal, m_tree, m_lExtentId);
 
                 if (recoveryResult.getTimings().hasCheckpoint())
                     {

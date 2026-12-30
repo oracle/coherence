@@ -632,6 +632,14 @@ public class JournalRecoveryCleanupTests
                         printState(service, "RETRY_VALUE_MISSING value=" + value);
                         return;
                         }
+                    if (Boolean.getBoolean("coherence.distributed.requireJournalBackup"))
+                        {
+                        // recovered primaries can serve reads before new backup assignments finish
+                        await("confirmed writes require both recovered backups", () ->
+                                service.getBackupOwner(0, 1) != null && service.getBackupOwner(1, 1) != null
+                                && service.getOwnershipInProgress() == 0);
+                        System.out.println("CONFIRMED_BACKUPS_READY");
+                        }
                     assertEquals("value-1", map.put(key, "after-retry"));
                     assertEquals("after-retry", map.get(key));
                     assertEquals("value-0", map.put(keyZero, "after-retry-zero"));

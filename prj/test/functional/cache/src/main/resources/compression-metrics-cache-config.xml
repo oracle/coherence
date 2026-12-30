@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+ <caching-scheme-mapping>
+  <cache-mapping><cache-name>heap-*</cache-name><scheme-name>heap</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>raw-heap</cache-name><scheme-name>raw-heap</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>journal-*</cache-name><scheme-name>journal</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>raw-journal</cache-name><scheme-name>raw-journal</scheme-name></cache-mapping>
+ </caching-scheme-mapping>
+ <caching-schemes>
+  <distributed-scheme>
+   <scheme-name>heap</scheme-name><service-name>CompressionMetrics</service-name>
+   <partition-count>257</partition-count><backup-count>2</backup-count>
+   <backing-map-scheme><partitioned system-property="metrics.partitioned">false</partitioned>
+    <value-compression><enabled>true</enabled></value-compression>
+    <local-scheme><unit-calculator>BINARY</unit-calculator></local-scheme>
+   </backing-map-scheme>
+  </distributed-scheme>
+  <distributed-scheme><scheme-name>raw-heap</scheme-name><scheme-ref>heap</scheme-ref>
+   <backing-map-scheme><value-compression><enabled>false</enabled></value-compression><local-scheme/></backing-map-scheme>
+  </distributed-scheme>
+  <distributed-scheme><scheme-name>journal</scheme-name><scheme-ref>heap</scheme-ref>
+   <backup-storage><type>journal</type></backup-storage>
+   <backing-map-scheme><value-compression><enabled>true</enabled></value-compression><journal-scheme/></backing-map-scheme>
+   <persistence><environment>fault-journal</environment></persistence>
+  </distributed-scheme>
+  <distributed-scheme><scheme-name>raw-journal</scheme-name><scheme-ref>journal</scheme-ref>
+   <backing-map-scheme><value-compression><enabled>false</enabled></value-compression><journal-scheme/></backing-map-scheme>
+  </distributed-scheme>
+ </caching-schemes>
+</cache-config>

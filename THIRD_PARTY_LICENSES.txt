@@ -9256,6 +9256,10 @@ http://www.apache.org/licenses/
 
 
 ==================================
+lz4-java (https://github.com/yawkat/lz4-java)
+Coherence includes the relocated Java block codec from at.yawk.lz4:lz4-java.
+Apache License, Version 2.0
+==================================
 fastutil (https://github.com/vigna/fastutil)
 Copyright (C) 2010-2024 Sebastiano Vigna
 
@@ -9285,3 +9289,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==================================
+
+==================================
+LZ4 Java 1.16.0
+==================================
+LZ4 Java 1.16.0 (at.yawk.lz4:lz4-java)
+https://github.com/yawkat/lz4-java
+
+Copyright 2020 Adrien Grand and the lz4-java contributors.
+Copyright 2020 Rei Odaira and the lz4-java contributors.
+Copyright 2020 The Apache Software Foundation and the lz4-java contributors.
+
+Coherence includes a relocated subset of the pure Java block codec under
+com.tangosol.internal.jpountz. Native implementations are excluded.
+
+Apache License, Version 2.0 (reproduced above).

@@ -365,6 +365,56 @@ public class PartitionedServiceRecoveryTest
         }
 
     @Test
+    public void shouldRequireAllOwnersToAdvertiseStoredEvidence()
+        {
+        var members = mock(com.tangosol.coherence.component.net.MemberSet.class);
+        when(members.toIdArray()).thenReturn(new int[]{1, 2});
+        var config = mock(com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMemberSet.class);
+        when(m_service.getServiceMemberSet()).thenReturn(config);
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_service.canCompareStoredEvidence(members)).thenCallRealMethod();
+        var capability = new com.tangosol.util.ObservableHashMap();
+        capability.put(PartitionedService.STORED_EVIDENCE, Boolean.TRUE);
+        when(config.getMemberConfigMap(1)).thenReturn(capability);
+        assertFalse(m_service.canCompareStoredEvidence(members));
+        when(config.getMemberConfigMap(2)).thenReturn(capability);
+        assertTrue(m_service.canCompareStoredEvidence(members));
+        }
+
+    @Test
+    public void shouldRequireFreshLogicalRoundOnStoredDisagreementEvenWhenForced()
+        {
+        var owners = mock(com.tangosol.coherence.component.net.MemberSet.class);
+        when(owners.toIdArray()).thenReturn(new int[]{1, 2});
+        when(m_service.getOwnershipMemberSet()).thenReturn(owners);
+        when(m_service.getServiceState()).thenReturn(PartitionedService.SERVICE_STARTED);
+        Member senior = m_service.getThisMember();
+        when(m_service.getOwnershipSenior()).thenReturn(senior);
+        when(m_service.isActivePersistence()).thenReturn(true);
+        when(m_control.isForceRecovery()).thenReturn(true);
+        var resolver = new GUIDHelper.GUIDResolver(PARTITION_COUNT, true);
+        resolver.registerJournalEvidence(1, List.of(new JournalRecoveryGuard.Candidate(FAILED_STORE, KEY)));
+        resolver.registerJournalEvidence(2, List.of(new JournalRecoveryGuard.Candidate(ALTERNATE_STORE, VALUE)));
+        var parts = new PartitionSet(PARTITION_COUNT);
+        parts.add(PARTITION);
+        var message = new PartitionedService.OwnershipRequest();
+        message.setRecoveryPartitions(parts);
+        message.setPersistentIdResolver(resolver);
+        message.setLogicalComparisons(new PartitionSet(PARTITION_COUNT));
+        doCallRealMethod().when(m_service).onOwnershipRequestCompleted(message, 0);
+        doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, null);
+        m_service.onOwnershipRequestCompleted(message, 0);
+        verify(m_service).startOwnershipQuery(owners, null, parts);
+        verify(m_service, never()).getDistributionStrategy();
+
+        message.setLogicalComparisons(parts);
+        m_service.onOwnershipRequestCompleted(message, 0);
+        verify(m_service).startOwnershipQuery(owners, null, parts);
+        verify(m_service).reportJournalRecoveryRefusal(contains("conflicting"));
+        verify(m_service, never()).getDistributionStrategy();
+        }
+
+    @Test
     public void shouldRetainQuorumAndSealBackupBeforeDeletingDemotedPrimary()
         {
         PartitionedService.PartitionControl control = prepareRoleChange();

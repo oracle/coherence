@@ -13,6 +13,10 @@ import com.oracle.coherence.common.base.Blocking;
 import com.tangosol.application.ContainerHelper;
 
 import com.tangosol.coherence.config.Config;
+import com.tangosol.internal.net.cache.CompressedLocalCache;
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+import com.tangosol.net.partition.ObservableSplittingBackingCache;
+import com.tangosol.net.partition.ReadWriteSplittingBackingMap;
 
 import com.tangosol.internal.tracing.Scope;
 import com.tangosol.internal.tracing.Span;
@@ -1027,6 +1031,13 @@ public class ReadWriteBackingMap
         {
         StoreWrapper store = getCacheStore();
 
+        if (getWriteQueue() != null && supportsStoredTransfer())
+            {
+            // putAll does not return the previous values
+            map.forEach((key, value) -> putInternal(key, value, 0L, true));
+            return;
+            }
+
         if (map.size() == 1 || getWriteQueue() != null ||
             store == null || !store.isStoreAllSupported() || isReadOnly())
             {
@@ -1176,10 +1187,16 @@ public class ReadWriteBackingMap
             // no entry in the internal cache except if it's caused by the
             // CacheService transferring the entry from this backing map;
             // make sure it is owned by this node before delegating to the store
-            Object       oValue  = getCachedOrPending(oKey);
             WriteQueue   queue   = getWriteQueue();
             StoreWrapper store   = getCacheStore();
             boolean      fQueued = false;
+
+            // a queued erase needs the original version even after the tombstone replaces it
+            CompressedLocalCache heap = queue != null && isWriteBehindRemove() && supportsStoredTransfer()
+                    ? storedHeap((Binary) oKey, false, null) : null;
+            CompressedLocalCache.Snapshot previous = heap == null ? null : heap.snapshot((Binary) oKey);
+            Object oValue = previous == null ? getCachedOrPending(oKey)
+                    : fBlind ? null : previous.value().logical();
 
             if (store != null)
                 {
@@ -1207,8 +1224,19 @@ public class ReadWriteBackingMap
                         if (isWriteBehindRemove() && queue != null)
                             {
                             // set the value to BIN_ERASE_PENDING
-                            queue.add(instantiateEntry(oKey, BIN_ERASE_PENDING, oValue, 0L), 0L);
-                            getInternalCache().put(oKey, BIN_ERASE_PENDING);
+                            queue.add(previous == null
+                                    ? instantiateEntry(oKey, BIN_ERASE_PENDING, oValue, 0L)
+                                    : instantiateStoredEntry((Binary) oKey, StoredValue.raw(BIN_ERASE_PENDING),
+                                            previous.value(), 0L), 0L);
+                            if (supportsStoredTransfer())
+                                {
+                                storedHeap((Binary) oKey, true, BIN_ERASE_PENDING)
+                                        .putBlind((Binary) oKey, BIN_ERASE_PENDING, 0L);
+                                }
+                            else
+                                {
+                                getInternalCache().put(oKey, BIN_ERASE_PENDING);
+                                }
                             fQueued = true;
                             }
                         else
@@ -1758,6 +1786,11 @@ public class ReadWriteBackingMap
     */
     protected Object putInternal(Object oKey, Object oValue, long cMillis)
         {
+        return putInternal(oKey, oValue, cMillis, false);
+        }
+
+    private Object putInternal(Object oKey, Object oValue, long cMillis, boolean fBlind)
+        {
         ConcurrentMap mapControl  = getControlMap();
         Map           mapMisses   = getMissesCache();
         Map           mapInternal = getInternalCache();
@@ -1851,16 +1884,28 @@ public class ReadWriteBackingMap
             // update the in-memory cache and queue if necessary
             if (queue != null)
                 {
-                queue.add(
-                    instantiateEntry(oKey, oValue, mapInternal.get(oKey), cMillis), 0L);
+                if (supportsStoredTransfer())
+                    {
+                    return putQueued(queue, (Binary) oKey, (Binary) oValue, cMillis, fBlind);
+                    }
+                queue.add(instantiateEntry(oKey, oValue, mapInternal.get(oKey), cMillis), 0L);
                 }
-
             return putToInternalMap(oKey, oValue, cMillis);
             }
         finally
             {
             mapControl.unlock(oKey);
             }
+        }
+
+    /** Publish a complete entry before eviction checks and reentrant listener dispatch. */
+    private Object putQueued(WriteQueue queue, Binary key, Binary value, long cMillis, boolean fBlind)
+        {
+        CompressedLocalCache heap = storedHeap(key, true, value);
+        CompressedLocalCache.Snapshot previous = heap.snapshot(key);
+        return heap.putWithStoredVersion(key, value, cMillis, fBlind, stored ->
+                queue.add(instantiateStoredEntry(key, stored,
+                        previous == null ? null : previous.value(), cMillis), 0L));
         }
 
     /**
@@ -2622,6 +2667,114 @@ public class ReadWriteBackingMap
         }
 
     /**
+     * Return whether built-in heap transfers can preserve this map's store contract.
+     * Non-blocking stores and custom wrappers keep the logical compatibility path.
+     *
+     * @return whether stored snapshots can be transferred
+     */
+    public boolean supportsStoredTransfer()
+        {
+        if ((getClass() != ReadWriteBackingMap.class && getClass() != ReadWriteSplittingBackingMap.class)
+                || (getCacheStore() != null && !getCacheStore().isBlocking()))
+            {
+            return false;
+            }
+        ObservableMap map = getInternalCache();
+        return map instanceof CompressedLocalCache heap && heap.supportsStoredTransfer()
+                || map instanceof ObservableSplittingBackingCache split && split.supportsStoredTransfer();
+        }
+
+    /** Resolve the compatible heap leaf, respecting partition capacity on writes. */
+    private CompressedLocalCache storedHeap(Binary binKey, boolean fWriting, Binary binValue)
+        {
+        ObservableMap map = getInternalCache();
+        return map instanceof ObservableSplittingBackingCache split
+                ? (CompressedLocalCache) (fWriting ? split.preparePartitionUpdate(binKey, binValue)
+                    : split.getPartitionMap(getContext().getKeyPartition(binKey)))
+                : (CompressedLocalCache) map;
+        }
+
+    /**
+     * Capture a snapshot while the caller holds the partition closed.
+     * Demotion also cancels this owner's queued work.
+     *
+     * @param binKey   the internal key
+     * @param fRemove  whether to remove the captured entry
+     *
+     * @return the captured version, or null if absent
+     */
+    public CompressedLocalCache.Snapshot takeStoredSnapshot(Binary binKey, boolean fRemove)
+        {
+        ConcurrentMap mapControl = getControlMap();
+        mapControl.lock(binKey, -1L);
+        try
+            {
+            CompressedLocalCache heap = storedHeap(binKey, false, null);
+            if (fRemove)
+                {
+                Map mapMisses = getMissesCache();
+                if (mapMisses != null)
+                    {
+                    mapMisses.remove(binKey);
+                    }
+                cancelOutstandingReads(binKey);
+                removeFromWriteQueue(binKey);
+                return heap.takeSnapshot(binKey);
+                }
+            return heap.snapshot(binKey);
+            }
+        finally
+            {
+            mapControl.unlock(binKey);
+            }
+        }
+
+    /**
+     * Install a snapshot while the caller holds the partition closed.
+     * Restore pending store work without resolving its logical value.
+     *
+     * @param binKey    the internal key
+     * @param snapshot  the validated stored version and local deadline
+     *
+     * @return whether the snapshot was retained
+     */
+    public boolean installStoredSnapshot(Binary binKey, CompressedLocalCache.Snapshot snapshot)
+        {
+        ConcurrentMap mapControl = getControlMap();
+        mapControl.lock(binKey, -1L);
+        try
+            {
+            CompressedLocalCache heap    = storedHeap(binKey, true, snapshot.value().binary());
+            long                 lExpiry = snapshot.expiryMillis();
+            if (lExpiry != 0 && lExpiry <= heap.getCurrentTimeMillis())
+                {
+                return false;
+                }
+            Map mapMisses = getMissesCache();
+            if (mapMisses != null)
+                {
+                mapMisses.remove(binKey);
+                }
+            cancelOutstandingReads(binKey);
+            WriteQueue queue = getWriteQueue();
+            if (queue != null && ExternalizableHelper.isDecorated(snapshot.value().binary(),
+                    BackingMapManagerContext.DECO_STORE))
+                {
+                CompressedLocalCache.Snapshot previous = heap.snapshot(binKey);
+                long delay = lExpiry == 0 ? CacheMap.EXPIRY_NEVER : Math.max(1L, lExpiry - heap.getCurrentTimeMillis());
+                // the eviction approver must see pending work before the value is installed
+                queue.add(instantiateStoredEntry(binKey, snapshot.value(),
+                        previous == null ? null : previous.value(), delay), 0L);
+                }
+            return heap.install(binKey, snapshot);
+            }
+        finally
+            {
+            mapControl.unlock(binKey);
+            }
+        }
+
+    /**
     * Get the optional map used to cache CacheLoader (or CacheStore) misses.
     *
     * @return the Map that this backing map uses to cache CacheLoader (or
@@ -2670,6 +2823,22 @@ public class ReadWriteBackingMap
     private boolean isErasePending(Object oValue)
         {
         return BIN_ERASE_PENDING.equals(oValue);
+        }
+
+    /** Count pending markers using their physical event versions. */
+    private void updateErasePendingCount(MapEvent event)
+        {
+        if (event instanceof CompressedLocalCache.StoredEvent stored)
+            {
+            StoredValue old = stored.getStoredOldValue();
+            StoredValue value = stored.getStoredNewValue();
+            updateErasePendingCount(old == null || old.isCompressed() ? null : old.binary(),
+                    value == null || value.isCompressed() ? null : value.binary());
+            }
+        else
+            {
+            updateErasePendingCount(event.getOldValue(), event.getNewValue());
+            }
         }
 
     /**
@@ -2825,7 +2994,7 @@ public class ReadWriteBackingMap
         */
         public void entryInserted(MapEvent evt)
             {
-            updateErasePendingCount(evt.getOldValue(), evt.getNewValue());
+            updateErasePendingCount(evt);
 
             // notify any listeners listening to this backing map
             dispatch(evt);
@@ -2836,7 +3005,7 @@ public class ReadWriteBackingMap
         */
         public void entryUpdated(MapEvent evt)
             {
-            updateErasePendingCount(evt.getOldValue(), evt.getNewValue());
+            updateErasePendingCount(evt);
 
             // notify any listeners listening to this backing map
             dispatch(evt);
@@ -2849,7 +3018,7 @@ public class ReadWriteBackingMap
             {
             // MapEvent represents updates to BIN_ERASE_PENDING as deletes, so
             // use the values rather than the event identifier for accounting
-            updateErasePendingCount(evt.getOldValue(), evt.getNewValue());
+            updateErasePendingCount(evt);
 
             if (isWriteBehind())
                 {
@@ -2965,6 +3134,12 @@ public class ReadWriteBackingMap
                 boolean fSynthetic =
                     (evt instanceof CacheEvent && ((CacheEvent)evt).isSynthetic()) ||
                     getSyntheticEventsMap().containsKey(oKey);
+
+                if (evt instanceof CompressedLocalCache.StoredEvent stored)
+                    {
+                    support.fireEvent(stored.relay(ReadWriteBackingMap.this, fSynthetic), true);
+                    return;
+                    }
 
                 MapEvent evtNew = new CacheEvent(ReadWriteBackingMap.this, evt.getId(),
                                                  oKey, null, null, fSynthetic,
@@ -3586,7 +3761,7 @@ public class ReadWriteBackingMap
                     {
                     if (fBatch)
                         {
-                        (isErasePending(entry.getBinaryValue()) ? setErase : setBatch).add(entry);
+                        (entry.isErasePending() ? setErase : setBatch).add(entry);
                         }
                     else
                         {
@@ -3597,7 +3772,7 @@ public class ReadWriteBackingMap
                             // throw an exception if the RWBM is configured to do so; to
                             // preserve the behavior of the RWBM prior to COH-125, catch
                             // the exception and log a message
-                            if (isErasePending(entry.getBinaryValue()))
+                            if (entry.isErasePending())
                                 {
                                 store.erase(entry);
                                 }
@@ -3728,6 +3903,15 @@ public class ReadWriteBackingMap
         return new Entry((Binary) oKey, (Binary) oValue, (Binary) oValueOrig, cExpiry, getContext());
         }
 
+    /** Bind both versions without populating the logical BinaryEntry slots. */
+    private Entry instantiateStoredEntry(Binary key, StoredValue value, StoredValue original, long cExpiry)
+        {
+        Entry entry = instantiateEntry(key, null, null, cExpiry);
+        entry.m_storedBase     = value;
+        entry.m_storedOriginal = original;
+        return entry;
+        }
+
     /**
     * A queue entry that is scheduled to come out of the front of the
     * queue no earlier than some specific point in time.
@@ -3760,6 +3944,38 @@ public class ReadWriteBackingMap
         /**
         * {@inheritDoc}
         */
+        @Override
+        public Binary getBinaryValue()
+            {
+            if (m_binValue == null && m_storedBase != null)
+                {
+                m_binValue = m_storedBase.logical();
+                }
+            return super.getBinaryValue();
+            }
+
+        @Override
+        public Binary getOriginalBinaryValue()
+            {
+            if (m_binValueOrig == null && m_storedOriginal != null)
+                {
+                m_binValueOrig = m_storedOriginal.logical();
+                }
+            return super.getOriginalBinaryValue();
+            }
+
+        @Override
+        public boolean isOriginalPresent()
+            {
+            return m_storedOriginal != null || super.isOriginalPresent();
+            }
+
+        @Override
+        public boolean isPresent()
+            {
+            return m_storedOriginal != null || super.isPresent();
+            }
+
         public Object setValue(Object oValue)
             {
             if (m_fTrackChanges)
@@ -3812,6 +4028,7 @@ public class ReadWriteBackingMap
                 }
             else
                 {
+                m_storedBase = null;
                 super.updateBinaryValue(binValue);
                 }
             }
@@ -3837,6 +4054,13 @@ public class ReadWriteBackingMap
             }
 
         // ----- customization --------------------------------------------
+
+        /** Classify a queued marker without resolving a stored value. */
+        private boolean isErasePending()
+            {
+            return ReadWriteBackingMap.this.isErasePending(
+                    m_storedBase == null ? getBinaryValue() : m_storedBase.binary());
+            }
 
         /**
         * Determine when the entry becomes ripe to be persisted.
@@ -3926,6 +4150,12 @@ public class ReadWriteBackingMap
         * Indicates that the value change tracking is on.
         */
         private boolean m_fTrackChanges;
+
+        /** Physical version accepted by this queued write; checked under the key lock. */
+        private StoredValue m_storedBase;
+
+        /** First original version, retained across coalesced writes and retries. */
+        private StoredValue m_storedOriginal;
 
         /**
         * Holds the binary value changed by the BinaryEntryStore.
@@ -4035,8 +4265,7 @@ public class ReadWriteBackingMap
         * @param cDelay    the number of milliseconds until the entry is
         *                  considered ripe
         *
-        * @return an old entry for the same key, if such an entry existed at
-        *         the time this method was invoked; null otherwise
+        * @return the queued entry, possibly updated in place
         */
         protected synchronized Entry add(Entry entryNew, long cDelay)
             {
@@ -4100,7 +4329,9 @@ public class ReadWriteBackingMap
                 }
             else
                 {
-                entry.updateBinaryValue(entryNew.getBinaryValue());
+                // preserve the first original and ripe time, discard any materialized current value
+                entry.updateBinaryValue(entryNew.m_storedBase == null ? entryNew.getBinaryValue() : null);
+                entry.m_storedBase = entryNew.m_storedBase;
                 entry.expire(entryNew.getExpiry());
                 return entry;
                 }
@@ -5066,7 +5297,7 @@ public class ReadWriteBackingMap
 
                         while (entry != null)
                             {
-                            boolean fRemove = equals(entry.getBinaryValue(), BIN_ERASE_PENDING);
+                            boolean fRemove = entry.isErasePending();
 
                             if (fRemove)
                                 {
@@ -5988,24 +6219,29 @@ public class ReadWriteBackingMap
                 {
                 try
                     {
-                    Binary binValue = entry.getBinaryValue();
-                    if (Base.equals(binValue, mapInternal.get(binKey)))
+                    // a newer queued write owns the pending flag even if its bytes are identical
+                    WriteQueue queue = getWriteQueue();
+                    if (entry.m_storedBase != null && queue != null && queue.containsKey(binKey))
                         {
-                        if (entry.isChanged())
-                            {
-                            // the store operation changed the value; replace
-                            // the existing value with the changed value
-                            // Note: they would have to re-decorate the
-                            // custom expiry by themselves if necessary
-                            binValue = entry.getChangedBinaryValue();
-                            }
-                        // undecorate the persistence flag
-                        //
-                        // Note: Persistence decoration should not result in sending map
-                        //       listener events.
-                        //       See PartitionedCache.ResourceCoordinator.processEvent
-                        binValue = ExternalizableHelper.undecorate(
-                            binValue, BackingMapManagerContext.DECO_STORE);
+                        return;
+                        }
+
+                    CompressedLocalCache heap = supportsStoredTransfer() ? storedHeap(binKey, false, null) : null;
+                    CompressedLocalCache.Snapshot snapshot = heap == null ? null : heap.snapshot(binKey);
+                    boolean fSameStored = snapshot != null && entry.m_storedBase != null
+                            && snapshot.value().binary() == entry.m_storedBase.binary();
+                    if (fSameStored || Base.equals(entry.getBinaryValue(),
+                            snapshot == null ? mapInternal.get(binKey) : snapshot.value().logical()))
+                        {
+                        StoredValue retained = snapshot != null && entry.m_binChangedValue == null
+                                ? snapshot.value().withoutDecoration(BackingMapManagerContext.DECO_STORE) : null;
+                        Binary binValue = retained == null
+                                ? (entry.isChanged() ? entry.getChangedBinaryValue() : entry.getBinaryValue())
+                                : retained.binary();
+
+                        // undecorate the persistence flag; this must not produce listener events
+                        // (see PartitionedCache.ResourceCoordinator.processEvent)
+                        binValue = ExternalizableHelper.undecorate(binValue, BackingMapManagerContext.DECO_STORE);
 
                         ConfigurableCacheMap mapCCM  = getInternalConfigurableCache();
                         long                 cExpire = extractExpiry(entry);
@@ -6020,6 +6256,19 @@ public class ReadWriteBackingMap
                         else if (cExpire == 1L)
                             {
                             mapCCM.evict(binKey);
+                            }
+                        else if (snapshot != null)
+                            {
+                            heap = storedHeap(binKey, true, binValue);
+                            if (retained == null)
+                                {
+                                heap.putBlind(binKey, binValue, cExpire);
+                                }
+                            else
+                                {
+                                // only the persistence flag changed; retain the validated payload
+                                heap.putStored(binKey, retained, cExpire);
+                                }
                             }
                         else if (mapInternal instanceof CacheMap)
                             {
@@ -6310,7 +6559,9 @@ public class ReadWriteBackingMap
                 if (!queue.containsKey(binKey) && ctx.isKeyOwned(binKey))
                     {
                     long ldtDelay = calculateRequeueDelay(queue);
-                    queue.add(entry, ldtDelay);
+                    // a failed store may have read both versions and cached deserialized objects
+                    queue.add(entry.m_storedBase == null ? entry : instantiateStoredEntry(binKey,
+                            entry.m_storedBase, entry.m_storedOriginal, entry.getExpiry()), ldtDelay);
                     }
                 }
             return true;

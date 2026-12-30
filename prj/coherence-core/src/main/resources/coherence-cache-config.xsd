@@ -1650,6 +1650,27 @@
         </xsd:complexType>
     </xsd:element>
 
+    <xsd:element name="value-compression">
+        <xsd:annotation>
+            <xsd:documentation>
+                Enable LZ4 compression of serialized cache values on storage members.
+                Defaults to disabled. Both saving thresholds apply after framing.
+                Payloads larger than 64 MiB remain uncompressed. Disabling writes
+                preserves the reader requirement of previously compressed journals.
+            </xsd:documentation>
+        </xsd:annotation>
+        <xsd:complexType>
+            <xsd:sequence>
+                <xsd:element name="enabled" type="coherence-boolean-type" minOccurs="0"/>
+                <xsd:element name="codec" type="coherence-string-type" minOccurs="0"/>
+                <xsd:element name="minimum-size" type="coherence-integer-memorySize-type" minOccurs="0"/>
+                <xsd:element name="minimum-saving" type="coherence-integer-memorySize-type" minOccurs="0"/>
+                <xsd:element name="minimum-saving-percent" type="coherence-string-type" minOccurs="0"/>
+                <xsd:element name="streaming-writes" type="coherence-boolean-type" minOccurs="0"/>
+            </xsd:sequence>
+        </xsd:complexType>
+    </xsd:element>
+
     <xsd:group name="backing-map-scheme-group">
         <xsd:annotation>
             <xsd:documentation>
@@ -1703,6 +1724,7 @@
                     <xsd:element ref="sliding-expiry" minOccurs="0" />
                     <xsd:element ref="storage-authorizer" minOccurs="0" />
                     <xsd:element ref="read-locator" minOccurs="0" />
+                    <xsd:element ref="value-compression" minOccurs="0" />
                     <xsd:choice>
                         <xsd:group ref="standalone-caching-scheme" />
                         <xsd:element ref="read-write-backing-map-scheme" />

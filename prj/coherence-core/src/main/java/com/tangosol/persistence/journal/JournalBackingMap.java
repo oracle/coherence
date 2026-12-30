@@ -14,6 +14,9 @@ import com.oracle.coherence.persistence.PersistentStore.Visitor;
 import com.tangosol.internal.util.Materializations;
 import com.tangosol.internal.util.PartitionedCacheComponent;
 
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+import com.tangosol.internal.net.cache.CompressionStatistics;
+
 import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.net.PartitionedService;
@@ -67,6 +70,11 @@ public class JournalBackingMap
             return null;
             }
 
+        if (m_compressionStatistics != null)
+            {
+            StoredValue value = getStored((Binary) oKey);
+            return value == null ? null : value.logical();
+            }
         PersistentStore<ReadBuffer> store = resolveStoreForRead();
         if (!isReadableStore(store))
             {
@@ -106,6 +114,11 @@ public class JournalBackingMap
     @Override
     public void putAll(Map<? extends Binary, ? extends Binary> map)
         {
+        putAllStored(map);
+        }
+
+    void putAllStored(Map<? extends Binary, ?> map)
+        {
         if (map.isEmpty())
             {
             return;
@@ -124,9 +137,9 @@ public class JournalBackingMap
         Object token = store.begin();
         try
             {
-            for (Entry<? extends Binary, ? extends Binary> entry : map.entrySet())
+            for (Entry<? extends Binary, ?> entry : map.entrySet())
                 {
-                store.store(lExtentId, entry.getKey(), entry.getValue(), token);
+                store.store(lExtentId, entry.getKey(), JournalPersistenceManager.forStore(store, entry.getValue()), token);
                 }
             }
         catch (RuntimeException | Error e)
@@ -244,7 +257,9 @@ public class JournalBackingMap
      * A live view with a detached snapshot per traversal. Mutations must
      * go through the map, including partition-splitting blind removes.
      */
-    private final Set<Binary> f_setKeys = new AbstractSet<>()
+    private final Set<Binary> f_setKeys = new KeySet();
+
+    private class KeySet extends AbstractSet<Binary>
         {
         @Override
         public int size()
@@ -314,13 +329,13 @@ public class JournalBackingMap
                 @Override
                 protected void remove(Binary binKey)
                     {
-                    JournalBackingMap.this.remove(binKey);
+                    KeySet.this.remove(binKey);
                     }
 
                 private int m_iNext;
                 };
             }
-        };
+        }
 
     @Override
     public Set<Entry<Binary, Binary>> entrySet()
@@ -351,6 +366,167 @@ public class JournalBackingMap
             }
         }
 
+    /** A single-key request that preserves safe wrappers and store lifecycle locks. */
+    static final class Lookup implements Visitor<ReadBuffer>
+        {
+        Lookup(long extent, Binary key)
+            {
+            this.extent = extent;
+            this.key = key;
+            }
+
+        public boolean visit(long id, ReadBuffer key, ReadBuffer value)
+            {
+            throw new IllegalStateException("Physical lookup requires a journal store");
+            }
+
+        final long extent;
+        final Binary key;
+        StoredValue value;
+        }
+
+    StoredValue getStored(Binary key)
+        {
+        var store = resolveStoreForRead();
+        if (!isReadableStore(store))
+            {
+            return null;
+            }
+        Lookup lookup = new Lookup(m_lExtentId, key);
+        store.iterate(lookup);
+        return lookup.value == null || m_compressionStatistics == null
+                ? lookup.value : lookup.value.withStatistics(m_compressionStatistics);
+        }
+
+    void eraseStored(Binary key)
+        {
+        var store = resolveStore(true);
+        if (store != null && store.containsExtent(m_lExtentId))
+            {
+            store.erase(m_lExtentId, key, null);
+            sealStore(store);
+            }
+        }
+
+    /** Internal backup view. No cache API exposes these values to callers. */
+    public class StoredBackup extends AbstractMap<Binary, Object>
+        {
+        @Override
+        public int size()
+            {
+            return JournalBackingMap.this.size();
+            }
+
+        @Override
+        public boolean containsKey(Object key)
+            {
+            return JournalBackingMap.this.containsKey(key);
+            }
+
+        @Override
+        public Set<Binary> keySet()
+            {
+            return f_storedKeys;
+            }
+
+        // keep both direct and iterator removals on the stored representation
+        private final Set<Binary> f_storedKeys = new KeySet()
+            {
+            @Override
+            public boolean remove(Object key)
+                {
+                return key instanceof Binary && StoredBackup.this.remove(key) != null;
+                }
+            };
+
+        @Override
+        public void clear()
+            {
+            JournalBackingMap.this.clear();
+            }
+
+        @Override
+        public Object get(Object key)
+            {
+            StoredValue value = getStored((Binary) key);
+            return value == null || value.isCompressed() ? value : value.binary();
+            }
+
+        @Override
+        public Object put(Binary key, Object value)
+            {
+            Object old = get(key);
+            putAllStored(Collections.singletonMap(key, value));
+            return old;
+            }
+
+        @Override
+        public void putAll(Map<? extends Binary, ?> values)
+            {
+            putAllStored(values);
+            }
+
+        @Override
+        public Object remove(Object key)
+            {
+            Object old = get(key);
+            if (old != null)
+                {
+                eraseStored((Binary) key);
+                }
+            return old;
+            }
+
+        @Override
+        public Set<Entry<Binary, Object>> entrySet()
+            {
+            return entries(false);
+            }
+
+        /**
+         * Preserve an existing raw decision on promotion. A bare Binary would
+         * otherwise enter the primary's write policy as a new user value.
+         * Keep the ordinary backup map view unchanged for delta processing.
+         */
+        public Iterator<Entry<Binary, Object>> promotionIterator()
+            {
+            return entries(true).iterator();
+            }
+
+        private Set<Entry<Binary, Object>> entries(boolean promotion)
+            {
+            var store = resolveStoreForRead();
+            Set<Entry<Binary, Object>> entries = new LinkedHashSet<>();
+            if (isReadableStore(store))
+                {
+                store.iterate(new JournalPersistenceManager.StoredVisitor()
+                    {
+                    public boolean visitExtent(long extent)
+                        {
+                        return extent == m_lExtentId;
+                        }
+
+                    public boolean visit(long id, ReadBuffer key, ReadBuffer value)
+                        {
+                        return entries.add(new SimpleImmutableEntry<>(key.toBinary(), value.toBinary()));
+                        }
+
+                    public boolean visitStored(long id, Binary key, StoredValue value)
+                        {
+                        // Empty backup markers still need the ordinary erase handling.
+                        boolean stored = value.isCompressed() || (promotion && value.binary().length() != 0);
+                        return entries.add(new SimpleImmutableEntry<>(key, stored ? value : value.binary()));
+                        }
+                    });
+                }
+            return entries;
+            }
+
+        public JournalBackingMap journal()
+            {
+            return JournalBackingMap.this;
+            }
+        }
     /**
      * Bind only to the actual primary journal, through the store's normal
      * lifecycle wrapper. Do not install a listener on a fallback store.
@@ -612,6 +788,14 @@ public class JournalBackingMap
 
     private String m_sCacheName;
 
+    /** Bind direct-journal primary reads to the cache incarnation, without owning the cache. */
+    void setCompressionStatistics(CompressionStatistics statistics)
+        {
+        m_compressionStatistics = statistics;
+        }
+
+    private CompressionStatistics m_compressionStatistics;
+
     /**
      * Visit all entries belonging to the supplied extent.
      *
@@ -621,18 +805,39 @@ public class JournalBackingMap
      */
     private void iterateExtent(PersistentStore<ReadBuffer> store, long lExtentId, Visitor<ReadBuffer> visitor)
         {
-        store.iterate(new Visitor<>()
+        Visitor<ReadBuffer> filter = new Visitor<>()
             {
             @Override
-            public boolean visit(long lExtentIdVisited, ReadBuffer key, ReadBuffer value)
+            public boolean visit(long id, ReadBuffer key, ReadBuffer value)
                 {
-                return lExtentIdVisited != lExtentId || visitor.visit(lExtentIdVisited, key, value);
+                return id != lExtentId || visitor.visit(id, key, value);
                 }
 
             @Override
-            public boolean visitExtent(long lExtentIdVisited)
+            public boolean visitExtent(long id)
                 {
-                return lExtentIdVisited == lExtentId && visitor.visitExtent(lExtentIdVisited);
+                return id == lExtentId && visitor.visitExtent(id);
+                }
+            };
+        CompressionStatistics statistics = m_compressionStatistics;
+        store.iterate(statistics == null ? filter : new JournalPersistenceManager.StoredVisitor()
+            {
+            @Override
+            public boolean visit(long id, ReadBuffer key, ReadBuffer value)
+                {
+                return filter.visit(id, key, value);
+                }
+
+            @Override
+            public boolean visitStored(long id, Binary key, StoredValue value)
+                {
+                return id != lExtentId || visitor.visit(id, key, value.withStatistics(statistics).logical());
+                }
+
+            @Override
+            public boolean visitExtent(long id)
+                {
+                return filter.visitExtent(id);
                 }
             });
         }

@@ -6,6 +6,8 @@
  */
 package com.tangosol.io.journal2;
 
+import com.tangosol.internal.net.cache.ValueCompression.StoredValue;
+
 import com.tangosol.io.ReadBuffer;
 
 import com.tangosol.util.Binary;
@@ -462,6 +464,7 @@ public class PartitionJournal
 
         switch (bType)
             {
+            case JournalEntry.TYPE_STORE_COMPRESSED:
             case JournalEntry.TYPE_STORE:
                 if (bufKey == null)
                     {
@@ -471,7 +474,7 @@ public class PartitionJournal
                     {
                     throw new IllegalArgumentException("value cannot be null for STORE entries");
                     }
-                cbPayload = 1 + 4 + 4 + cbKey + cbValue;
+                cbPayload = Math.addExact(JournalEntry.STORE_HEADER_SIZE - Integer.BYTES, Math.addExact(cbKey, cbValue));
                 break;
 
             case JournalEntry.TYPE_ERASE:
@@ -490,7 +493,7 @@ public class PartitionJournal
                 throw new IllegalArgumentException("unknown entry type: " + bType);
             }
 
-        long lEntryRaw = JournalEntry.ENTRY_LEN_SIZE + cbPayload + JournalEntry.CRC_SIZE;
+        long lEntryRaw = (long) JournalEntry.ENTRY_LEN_SIZE + cbPayload + JournalEntry.CRC_SIZE;
         long lEntry    = align16(lEntryRaw);
 
         if (lEntry > Integer.MAX_VALUE)
@@ -560,11 +563,11 @@ public class PartitionJournal
         info.markDirty();
 
         long lTicket = PersistentTicket.TICKET_NONE;
-        if (plan.getType() == JournalEntry.TYPE_STORE)
+        if (JournalEntry.isStore(plan.getType()))
             {
             lTicket = PersistentTicket.encode(info.getFileId(), ofEntry, plan.getKeyLength());
             m_mapStoreEntryMetadata.put(lTicket,
-                    JournalUtils.packStoreEntryMetadata(cbEntry, plan.getValueLength()));
+                    JournalUtils.packStoreEntryMetadata(cbEntry, plan.getValueLength(), plan.getType()));
             }
 
         if (cbNewSize >= getMaximumFileSize())
@@ -641,6 +644,7 @@ public class PartitionJournal
 
         switch (bType)
             {
+            case JournalEntry.TYPE_STORE_COMPRESSED:
             case JournalEntry.TYPE_STORE:
                 abEntry[of++] = bType;
                 writeIntBE(abEntry, of, cbKey);
@@ -741,6 +745,7 @@ public class PartitionJournal
 
         switch (bType)
             {
+            case JournalEntry.TYPE_STORE_COMPRESSED:
             case JournalEntry.TYPE_STORE:
                 {
                 abScratch[0] = bType;
@@ -825,6 +830,13 @@ public class PartitionJournal
     public synchronized ReadBuffer read(long lTicket)
             throws IOException
         {
+        return readStored(lTicket).logical();
+        }
+
+    /** Read the cache representation without projecting it to a logical binary. */
+    public synchronized StoredValue readStored(long lTicket)
+            throws IOException
+        {
         ensureOpen();
 
         if (lTicket == PersistentTicket.TICKET_NONE || !PersistentTicket.isValid(lTicket))
@@ -847,8 +859,8 @@ public class PartitionJournal
             {
             synchronized (info)
                 {
-                int cbValue = JournalUtils.extractValueSize(
-                        ensurePackedStoreEntryMetadata(info, lTicket, ofEntry, cbKey));
+                long metadata = ensurePackedStoreEntryMetadata(info, lTicket, ofEntry, cbKey);
+                int  cbValue  = JournalUtils.extractValueSize(metadata);
                 if (cbValue < 0)
                     {
                     throw new IOException("invalid value length at ticket " + lTicket + ": " + cbValue);
@@ -866,7 +878,7 @@ public class PartitionJournal
                     raf.readFully(abValue);
                     }
 
-                return new Binary(abValue);
+                return JournalUtils.storedValue(JournalUtils.storeType(metadata), new Binary(abValue));
                 }
             }
         catch (EOFException e)
@@ -928,7 +940,7 @@ public class PartitionJournal
                     raf.readFully(abValue);
                     }
 
-                return new JournalEntry(JournalEntry.TYPE_STORE,
+                return new JournalEntry(JournalUtils.storeType(lPacked),
                         new Binary(abKey),
                         new Binary(abValue),
                         cbEntry,

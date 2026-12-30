@@ -14,14 +14,19 @@ import com.tangosol.io.FileHelper;
 import com.tangosol.net.Coherence;
 import com.tangosol.net.DistributedCacheService;
 import com.tangosol.net.NamedMap;
+import com.tangosol.net.RequestIncompleteException;
 
 import java.io.File;
+import java.net.BindException;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
@@ -65,11 +70,7 @@ public class JournalSparseRecoveryTests
         {
         Path   dir      = Files.createTempDirectory("journal-" + sPopulation + '-');
         String sCluster = "journal-sparse-" + UUID.randomUUID();
-        int    nPort;
-        try (ServerSocket socket = new ServerSocket(0))
-            {
-            nPort = socket.getLocalPort();
-            }
+        int    nPort    = availablePort();
         try
             {
             runMember(dir, sCluster, nPort, sPopulation, "write");
@@ -81,6 +82,25 @@ public class JournalSparseRecoveryTests
             }
         }
 
+    private static int availablePort() throws Exception
+        {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        for (int attempt = 0; attempt < 100; attempt++)
+            {
+            int port = ThreadLocalRandom.current().nextInt(24000, 42000);
+            try (ServerSocket tcp = new ServerSocket(port, 1, loopback);
+                 DatagramSocket udp = new DatagramSocket(port, loopback))
+                {
+                return port;
+                }
+            catch (BindException ignored)
+                {
+                // select a port available for both cluster transports
+                }
+            }
+        throw new IllegalStateException("no private TCP/UDP port available");
+        }
+
     private void runMember(Path dir, String sCluster, int nPort, String sPopulation, String sPhase)
             throws Exception
         {
@@ -89,7 +109,7 @@ public class JournalSparseRecoveryTests
         String sClassPath = System.getProperty("java.class.path") + File.pathSeparator
                 + System.getProperty("jdk.module.path", "");
         Process process = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").getPath(),
-                "-cp", sClassPath,
+                "-cp", sClassPath, "-Djava.net.preferIPv4Stack=true",
                 "-Dcoherence.cluster=" + sCluster,
                 "-Dcoherence.wka=127.0.0.1", "-Dcoherence.localhost=127.0.0.1",
                 "-Dcoherence.clusterport=" + nPort, "-Dcoherence.log.level=5",
@@ -129,6 +149,39 @@ public class JournalSparseRecoveryTests
      */
     public static class RecoveryMember
         {
+        private static void store(NamedMap<String, String> map, String key, String value)
+            {
+            boolean confirmed = Boolean.getBoolean("coherence.distributed.requireJournalBackup");
+            try
+                {
+                map.put(key, value);
+                if (confirmed)
+                    {
+                    throw new AssertionError("a single owner cannot confirm a journal backup");
+                    }
+                }
+            catch (RuntimeException failure)
+                {
+                boolean missingCommit = false;
+                for (Throwable cause = failure; cause != null; cause = cause.getCause())
+                    {
+                    if (cause instanceof RequestIncompleteException
+                            && String.valueOf(cause.getMessage()).contains("Journal backup commit was not confirmed"))
+                        {
+                        missingCommit = true;
+                        break;
+                        }
+                    }
+                if (!confirmed || !missingCommit)
+                    {
+                    throw failure;
+                    }
+                // verify the uncertain primary outcome without opening other sparse partitions
+                assertEquals(value, map.get(key));
+                System.out.println("JOURNAL_UNCONFIRMED_WRITE_VERIFIED");
+                }
+            }
+
         public static void main(String[] asArgs)
                 throws Exception
             {
@@ -162,14 +215,14 @@ public class JournalSparseRecoveryTests
                         String sKey = "partition-proof-" + i;
                         if (setPartitions.add(service.getKeyPartitioningStrategy().getKeyPartition(sKey)))
                             {
-                            map.put(sKey, "initialized");
+                            store(map, sKey, "initialized");
                             }
                         }
                     assertEquals(service.getPartitionCount(), setPartitions.size());
                     }
                 if (!sPopulation.equals("empty") && fWrite)
                     {
-                    map.put("recovery-proof", "durable");
+                    store(map, "recovery-proof", "durable");
                     }
 
                 int cExpected = sPopulation.equals("empty") ? 0

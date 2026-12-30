@@ -1,12 +1,14 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.coherence.config;
 
+import com.tangosol.coherence.config.scheme.AbstractCompositeScheme;
 import com.tangosol.coherence.config.scheme.CachingScheme;
+import com.tangosol.coherence.config.scheme.DistributedScheme;
 import com.tangosol.coherence.config.scheme.Scheme;
 
 import com.tangosol.config.annotation.Injectable;
@@ -72,6 +74,11 @@ public class CacheMapping
         {
         if (scheme instanceof CachingScheme)
             {
+            Scheme storage = scheme instanceof AbstractCompositeScheme composite ? composite.getBackScheme() : scheme;
+            if (storage instanceof DistributedScheme distributed)
+                {
+                distributed.validateValueCompression(getParameterResolver(), getNamePattern());
+                }
             return;
             }
 

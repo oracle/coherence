@@ -8,6 +8,7 @@ package com.tangosol.io.journal2;
 
 import com.oracle.coherence.persistence.PersistentStoreInfo;
 
+import com.tangosol.internal.net.cache.ValueCompression;
 import com.tangosol.io.ByteArrayWriteBuffer;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.persistence.CachePersistenceHelper;
@@ -189,10 +190,12 @@ public class JournalRecoveryGuardTest
             }
         finally {manager.release();}
         Binary expected = fingerprint(store);
+        assertEquals(collect(store).getFirst(), stored(store));
 
         // exercise both a checkpoint plus a replay tail and a complete journal replay
         Files.write(checkpoint, oldCheckpoint);
         assertEquals(expected, fingerprint(store));
+        assertEquals(collect(store).getFirst(), stored(store));
         Map<Binary, Binary> eager = new java.util.HashMap<>();
         Map<Binary, Binary> streamed = new java.util.HashMap<>();
         JournalRecovery.iterateRecoveredEntries(checkpoint.getParent().toFile(), 1,
@@ -210,6 +213,7 @@ public class JournalRecoveryGuardTest
                 Files.delete(file);
             }
         assertEquals(expected, fingerprint(store));
+        assertEquals(collect(store).getFirst(), stored(store));
         }
 
     @Test public void shouldIgnoreFilesystemClockAndMtime() throws Exception
@@ -489,6 +493,94 @@ public class JournalRecoveryGuardTest
             }
         }
 
+    @Test
+    public void shouldCompareTypedValuesAndFallBackToLogicalAgreement() throws Exception
+        {
+        Path first = createCopy("first", true, 0);
+        Path same = createCopy("same", true, 0);
+        Path different = createCopy("different", true, 1);
+        Path raw = createCopy("raw-equivalent", false, 0);
+        assertNull(reason(stored(first), stored(same)));
+        assertNotNull(reason(stored(first), stored(different)));
+        assertNotNull(reason(collect(first).getFirst(), collect(different).getFirst()));
+
+        // A raw copy of the logical payload must agree on the second round.
+        assertNotNull(reason(stored(first), stored(raw)));
+        assertNull(reason(collect(first).getFirst(), collect(raw).getFirst()));
+        // A retry explicitly names the disputed partition. Other partitions
+        // must continue comparing stored representations.
+        var stores = new PersistentStoreInfo[]{new PersistentStoreInfo(first.getFileName().toString(), false)};
+        assertEquals(collect(raw), JournalRecoveryGuard.collect(first.getParent().toFile(),
+                stores, parts(), false, () -> {}, parts()));
+        assertEquals(storedCandidates(first), JournalRecoveryGuard.collect(first.getParent().toFile(),
+                stores, parts(), false, () -> {}, new PartitionSet(2, 1)));
+
+        // The identical bytes tagged as ordinary user data must never agree.
+        Path lookalike = createEmpty("frame-as-data", true, true);
+        Binary frame = ValueCompression.ENABLED.store(new Binary(new byte[8192])).binary();
+        metadata(lookalike, store -> store.store(1, text("key"), frame, null));
+        assertNotNull(reason(stored(first), stored(lookalike)));
+        assertNotNull(reason(collect(first).getFirst(), collect(lookalike).getFirst()));
+        }
+
+    @Test
+    public void shouldLimitLogicalRetryToDisputedLiveGenerations()
+        {
+        var first = List.of(candidate("0-2-1-1", 1), candidate("1-4-1-1", 1), candidate("2-1-1-1", 1));
+        var second = List.of(candidate("0-2-2-2", 2), candidate("1-4-2-2", 1), candidate("2-2-2-2", 2));
+        var requested = new PartitionSet(3, 0, 1, 2);
+        var inventory = Map.of(1, first, 2, second);
+        assertEquals(new PartitionSet(3, 0), JournalRecoveryGuard.logicalComparisons(
+                inventory, new int[]{1, 2}, requested));
+        assertNotNull(JournalRecoveryGuard.refusal(inventory, new int[]{1, 2}, requested));
+        assertNotNull(JournalRecoveryGuard.refusal(inventory, new int[]{1, 2, 3}, requested));
+        }
+
+    @Test
+    public void shouldRejectDamagedSupersededFrameDuringStoredComparison() throws Exception
+        {
+        Path store = createCopy("old-frame", true, 0);
+        Path extent = store.resolve("extents/0000000000000001");
+        Path file = JournalUtils.toJournalFile(extent.toFile(), JournalUtils.discoverFileIds(extent.toFile()).getFirst()).toPath();
+        metadata(store, opened -> opened.store(1, text("key"), text("new"), null));
+        assertNotNull(stored(store).fingerprint());
+        byte[] image = Files.readAllBytes(file);
+        image[JournalEntry.computeValueOffset(text("key").length())] ^= 1;
+        Files.write(file, image);
+        assertThrows(IOException.class, () -> JournalRecoveryGuard.validateRecoverySource(store, () -> {}));
+        assertTrue(storedCandidates(store).isEmpty());
+        }
+
+    @Test
+    public void shouldRecheckEachInventoryEvenWhenSizeAndTimestampMatch() throws Exception
+        {
+        Path first = createCopy("prior", true, 1);
+        Path next = createCopy("next", true, 2);
+        var prior = stored(first);
+        Path file = first.resolve("extents/0000000000000001/journal-000001.coh");
+        Path replacement = next.resolve(first.relativize(file));
+        FileTime time = Files.getLastModifiedTime(file);
+        assertEquals(Files.size(file), Files.size(replacement));
+        Files.write(file, Files.readAllBytes(replacement));
+        Files.setLastModifiedTime(file, time);
+        assertEquals(stored(next), stored(first));
+        assertNotEquals(prior, stored(first));
+        }
+
+    private JournalRecoveryGuard.Candidate stored(Path store)
+        {
+        var candidate = storedCandidates(store).getFirst();
+        assertNotNull(candidate.fingerprint());
+        return candidate;
+        }
+
+    private List<JournalRecoveryGuard.Candidate> storedCandidates(Path store)
+        {
+        return JournalRecoveryGuard.collect(store.getParent().toFile(), new PersistentStoreInfo[]{
+                new PersistentStoreInfo(store.getFileName().toString(), false)}, parts(), false, () -> {},
+                new PartitionSet(2));
+        }
+
     private List<JournalRecoveryGuard.Candidate> collect(Path store)
         {
         return JournalRecoveryGuard.collect(store.getParent().toFile(), new PersistentStoreInfo[]{
@@ -523,6 +615,47 @@ public class JournalRecoveryGuardTest
             }
         finally { manager.release(); }
         return root.resolve(guid);
+        }
+
+    @Test
+    public void shouldCompareLogicalContentsAcrossRawAndCompressedCopies() throws Exception
+        {
+        Path raw = createCopy("raw", false, 0);
+        Path compressed = createCopy("compressed", true, 0);
+        Path changed = createCopy("changed", true, 1);
+
+        JournalRecoveryGuard.validateRecoverySource(compressed, () -> {});
+        assertEquals(fingerprint(raw), fingerprint(compressed));
+        assertNotEquals(fingerprint(raw), fingerprint(changed));
+
+        Files.writeString(compressed.resolve("meta.properties"), "\njournal.value.codec=unknown\n",
+                java.nio.file.StandardOpenOption.APPEND);
+        assertThrows(IOException.class, () -> fingerprint(compressed));
+        assertNull(storedCandidates(compressed).getFirst().fingerprint());
+        assertThrows(IOException.class, () -> JournalRecoveryGuard.validateRecoverySource(compressed, () -> {}));
+        }
+
+    private Path createCopy(String name, boolean compressed, int marker) throws Exception
+        {
+        Path path = createEmpty(name, true, true);
+        var manager = new JournalPersistenceManager(path.getParent().toFile(), null, "active");
+        try
+            {
+            String guid = path.getFileName().toString();
+            var store = manager.open(guid, null);
+            byte[] bytes = new byte[8192];
+            bytes[0] = (byte) marker;
+            Binary raw = new Binary(bytes);
+            var stored = ValueCompression.ENABLED.store(raw);
+            assertTrue(stored.isCompressed());
+            store.store(1, text("key"), compressed ? JournalPersistenceManager.forStore(store, stored) : raw, null);
+            manager.close(guid);
+            }
+        finally
+            {
+            manager.release();
+            }
+        return path;
         }
 
     private Path createEmpty(String name, boolean named, boolean allocated) throws Exception

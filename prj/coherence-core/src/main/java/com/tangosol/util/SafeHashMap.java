@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -686,7 +686,7 @@ public class SafeHashMap<K, V>
             while (entry != null)
                 {
                 out.writeObject(entry.m_oKey);
-                out.writeObject(entry.m_oValue);
+                out.writeObject(entry.getValue());
 
                 entry = entry.m_eNext;
                 ++cCheck;
@@ -1121,7 +1121,7 @@ public class SafeHashMap<K, V>
 
                 Object oThisKey   = this.m_oKey;
                 Object oThatKey   = that.getKey();
-                Object oThisValue = this.m_oValue;
+                Object oThisValue = getValue();
                 Object oThatValue = that.getValue();
 
                 return (oThisKey   == null ? oThatKey   == null
@@ -1149,7 +1149,7 @@ public class SafeHashMap<K, V>
         public int hashCode()
             {
             Object oKey   = m_oKey;
-            Object oValue = m_oValue;
+            Object oValue = getValue();
             return (oKey   == null ? 0 : m_nHash) ^
                    (oValue == null ? 0 : oValue.hashCode());
             }
@@ -2026,7 +2026,7 @@ public class SafeHashMap<K, V>
                     Entry entry = aeBucket.get(iBucket);
                     while (entry != null)
                         {
-                        a[i++] = (T) entry.m_oValue;
+                        a[i++] = (T) entry.getValue();
                         entry  = entry.m_eNext;
                         }
                     }

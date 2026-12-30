@@ -1,0 +1,42 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+ <caching-scheme-mapping>
+  <cache-mapping><cache-name>heap</cache-name><scheme-name>heap</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>split</cache-name><scheme-name>split</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>sliding</cache-name><scheme-name>sliding</scheme-name></cache-mapping>
+ </caching-scheme-mapping>
+ <caching-schemes>
+  <distributed-scheme>
+   <scheme-name>heap</scheme-name><service-name>StreamingRead</service-name>
+   <serializer><instance><class-name>com.tangosol.io.pof.ConfigurablePofContext</class-name>
+    <init-params><init-param><param-type>string</param-type><param-value>streaming-read-pof.xml</param-value></init-param></init-params>
+   </instance></serializer>
+   <thread-count>4</thread-count><partition-count>257</partition-count><backup-count>1</backup-count>
+   <backing-map-scheme><partitioned>false</partitioned>
+    <value-compression><enabled>true</enabled></value-compression>
+    <local-scheme><unit-calculator>BINARY</unit-calculator></local-scheme>
+   </backing-map-scheme>
+   <autostart>true</autostart>
+  </distributed-scheme>
+  <distributed-scheme>
+   <scheme-name>split</scheme-name><scheme-ref>heap</scheme-ref><service-name>StreamingReadSplit</service-name>
+   <backing-map-scheme><partitioned>true</partitioned>
+    <value-compression><enabled>true</enabled></value-compression><local-scheme/>
+   </backing-map-scheme>
+  </distributed-scheme>
+  <distributed-scheme>
+   <scheme-name>sliding</scheme-name><scheme-ref>heap</scheme-ref><service-name>StreamingReadSliding</service-name>
+   <backing-map-scheme><partitioned>false</partitioned><sliding-expiry>true</sliding-expiry>
+    <value-compression><enabled>true</enabled></value-compression><local-scheme><expiry-delay>10s</expiry-delay></local-scheme>
+   </backing-map-scheme>
+  </distributed-scheme>
+ </caching-schemes>
+</cache-config>

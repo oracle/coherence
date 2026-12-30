@@ -13820,6 +13820,12 @@ public abstract class Grid
             }
         }
 
+    /** Validate advertised capabilities before accepting a joining service member. */
+    protected RuntimeException checkJoiningMember(java.util.Map config)
+        {
+        return null;
+        }
+
     // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid$NotifyServiceJoining
     
     /**
@@ -14143,6 +14149,11 @@ public abstract class Grid
                           " has not finished processing service departure notification";
                 }
             
+            if (oReject == null)
+                {
+                oReject = service.checkJoiningMember(mapConfig);
+                }
+
             if (oReject == null && !service.getActionPolicy().isAllowed(service, this))
                 {
                 // the quorum policy rejected the new member join

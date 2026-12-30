@@ -345,6 +345,43 @@ public class JournalUtilsTest
         }
 
     @Test
+    public void shouldPreservePartialValuesAcrossWindowBoundariesAndSeeks() throws Exception
+        {
+        PartitionJournal journal = newJournal(1024 * 1024);
+        long[] tickets = new long[6];
+        Binary[] values = new Binary[tickets.length];
+        int[] lengths = {11, 49, 93, 15, 39, 59};
+        int file = journal.getCurrentFileId();
+        try
+            {
+            for (int i = 0; i < tickets.length; i++)
+                {
+                byte[] bytes = new byte[lengths[i]];
+                for (int j = 0; j < bytes.length; j++)
+                    {
+                    bytes[j] = (byte) (31 * i + j);
+                    }
+                values[i] = new Binary(bytes);
+                tickets[i] = journal.append(JournalEntry.TYPE_STORE, new Binary(new byte[]{(byte) i}), values[i]);
+                }
+            }
+        finally
+            {
+            journal.close();
+            }
+        for (int window : new int[]{32, 61, 64, 99})
+            {
+            try (var reader = new JournalUtils.BufferedValueReader(m_fileDir, file, window))
+                {
+                for (int i : new int[]{0, 1, 2, 3, 4, 5, 1, 0, 4, 2, 5})
+                    {
+                    assertEquals(values[i], reader.readValue(tickets[i]));
+                    }
+                }
+            }
+        }
+
+    @Test
     public void testBufferedValueReaderReadsAcrossMultipleFiles()
             throws Exception
         {

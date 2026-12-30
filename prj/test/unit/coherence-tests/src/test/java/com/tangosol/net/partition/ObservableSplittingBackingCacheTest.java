@@ -1,10 +1,13 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.net.partition;
+
+import com.tangosol.internal.net.cache.CompressedLocalCache;
+import com.tangosol.internal.net.cache.ValueCompression;
 
 import com.tangosol.net.BackingMapManager;
 import com.tangosol.net.BackingMapManagerContext;
@@ -21,6 +24,12 @@ import org.junit.Test;
 import org.mockito.ArgumentMatcher;
 
 import static org.hamcrest.Matchers.is;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.intThat;
@@ -214,6 +223,46 @@ public class ObservableSplittingBackingCacheTest
             }));
         verify(accm[2]).setHighUnits(70);
         verify(accm[2]).setHighUnits(72);
+        }
+
+    @Test
+    public void shouldResolveTheCurrentLeafAfterOwnershipChanges()
+        {
+        BackingMapManager mgr = mockBMM();
+        when(mgr.instantiateBackingMap(any(String.class)))
+                .thenAnswer(invocation -> new CompressedLocalCache(ValueCompression.ENABLED));
+        ObservableSplittingBackingCache cache = new ObservableSplittingBackingCache(mgr, "test");
+
+        assertTrue(cache.supportsStoredTransfer());
+        cache.setTranslateEvents(true);
+        assertFalse(cache.supportsStoredTransfer());
+        cache.setTranslateEvents(false);
+        when(mgr.getContext().getKeyPartition("key")).thenReturn(5);
+
+        cache.createPartition(5);
+        Object first = cache.getPartitionMap(5);
+        assertSame(first, cache.preparePartitionUpdate("key", "value"));
+        cache.destroyPartition(5);
+        cache.createPartition(5);
+        assertNotSame(first, cache.getPartitionMap(5));
+        assertSame(cache.getPartitionMap(5), cache.preparePartitionUpdate("key", "value"));
+        }
+
+    @Test
+    public void shouldRejectIncompatibleLeavesAfterAdvertisingStoredTransfer()
+        {
+        BackingMapManager mgr = mockBMM();
+        when(mgr.instantiateBackingMap("test$synthetic")).thenReturn(new CompressedLocalCache(ValueCompression.ENABLED));
+        ObservableSplittingBackingCache cache = new ObservableSplittingBackingCache(mgr, "test");
+        assertTrue(cache.supportsStoredTransfer());
+
+        when(mgr.instantiateBackingMap(any(String.class))).thenReturn(new LocalCache(),
+                new CompressedLocalCache(new ValueCompression(true, 1, 0, 0, 1024)),
+                new CompressedLocalCache(ValueCompression.ENABLED));
+        assertThrows(IllegalStateException.class, () -> cache.createPartition(5));
+        assertThrows(IllegalStateException.class, () -> cache.createPartition(5));
+        cache.createPartition(5);
+        assertTrue(cache.getPartitionMap(5) instanceof CompressedLocalCache);
         }
 
     // ----- helpers --------------------------------------------------------

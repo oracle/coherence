@@ -256,6 +256,16 @@ public class JournalLegacyImporterTest
         }
 
     @Test
+    public void shouldRejectStoresRequiringACompressionReader() throws Exception
+        {
+        try (Fixture f = new Fixture())
+            {
+            JournalFormat.enable(f.primary.resolve("0-2-a-1").toFile());
+            refused(f::plan, "unsupported store metadata");
+            }
+        }
+
+    @Test
     public void shouldRejectMalformedPlans() throws Exception
         {
         try (Fixture f = new Fixture())

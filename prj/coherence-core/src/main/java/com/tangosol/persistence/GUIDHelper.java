@@ -605,6 +605,12 @@ public class GUIDHelper
             return hasJournalBackups() ? JournalRecoveryGuard.refusal(m_mapJournalEvidence, members, parts) : null;
             }
 
+        /** Return the disputed data partitions of a stored-evidence poll. */
+        public PartitionSet getLogicalComparisons(PartitionSet parts, int[] members)
+            {
+            return JournalRecoveryGuard.logicalComparisons(m_mapJournalEvidence, members, parts);
+            }
+
         private final Map<Integer, List<JournalRecoveryGuard.Candidate>> m_mapJournalEvidence = new HashMap<>();
 
         // ----- GUIDResolver methods ---------------------------------------

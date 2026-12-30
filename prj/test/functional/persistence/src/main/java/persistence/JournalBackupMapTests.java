@@ -16,6 +16,7 @@ import com.oracle.coherence.testing.AbstractFunctionalTest;
 import com.oracle.coherence.testing.AbstractRollingRestartTest;
 
 import com.tangosol.coherence.component.util.SafeService;
+import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.coherence.config.builder.MapBuilder;
 import com.tangosol.coherence.config.scheme.BackingMapScheme;
 import com.tangosol.coherence.config.scheme.CachingScheme;
@@ -23,6 +24,7 @@ import com.tangosol.coherence.config.scheme.DistributedScheme;
 
 import com.tangosol.config.expression.NullParameterResolver;
 
+import com.tangosol.internal.net.cache.ValueCompression;
 import com.tangosol.internal.util.PartitionedCacheComponent;
 
 import com.tangosol.io.FileHelper;
@@ -242,6 +244,106 @@ public class JournalBackupMapTests
             FileHelper.deleteDirSilent(fileSnapshot);
             FileHelper.deleteDirSilent(fileTrash);
             }
+        }
+
+    @Test
+    public void testCompressedJournalBackupSurvivesPromotionAndRestart() throws Exception
+        {
+        File root = FileHelper.createTempDir();
+        String cluster = createClusterName("compressed-journal");
+        PropertySnapshot snapshot = applyClientProperties(cluster);
+        try
+            {
+            MemberState[] members = new MemberState[2];
+            for (int i = 0; i < members.length; i++)
+                {
+                File active = new File(root, "active-" + i);
+                File backup = new File(root, "backup-" + i);
+                Properties props = createMemberProperties(cluster, active, backup,
+                        new File(root, "snapshot"), new File(root, "trash"));
+                props.setProperty("test.compressed.autostart", "true");
+                members[i] = new MemberState("CompressedJournal-" + i, props, active, backup).restart();
+                }
+            String name = "journal-compressed";
+            NamedCache<String, String> cache = ensureFactory().ensureCache(name, null);
+            DistributedCacheService service = (DistributedCacheService) cache.getCacheService();
+            waitForClusterReady(service, cache, 2);
+            String serviceName = service.getInfo().getServiceName();
+            long extent = waitForCacheExtentId(resolveServiceComponent(service), name);
+            RemoteCallable<Boolean> activated = () ->
+                {
+                var local = (DistributedCacheService) CacheFactory.getService(serviceName);
+                return ((PartitionedCache) resolveServiceComponent(local)).getJournalActivation().canWrite(extent);
+                };
+            for (MemberState member : members)
+                {
+                Eventually.assertDeferred(() -> member.invoke(activated), is(true));
+                }
+            String key = "promoted";
+            String value = "updated".repeat(4096);
+            OwnershipState ownership = putAndWaitForBackupStoreEntry(memberStateMap(members[0], members[1]),
+                    cache, service, key, "original".repeat(4096), extent);
+            int part = ownership.getPartition();
+            MemberState backup = ownership.getBackup();
+            cache.putAll(Map.of(key, value));
+            RemoteCallable<Boolean> framedBackup = () -> hasCompressedVersion(serviceName, part, extent, true, value);
+            Eventually.assertDeferred(() -> backup.invoke(framedBackup), is(true));
+
+            Member promoted = service.getBackupOwner(part, 1);
+            stopCacheServer(ownership.getPrimary().getServerName(), false);
+            Eventually.assertDeferred(() -> service.getPartitionOwner(part), is(promoted));
+            RemoteCallable<Boolean> framedPrimary = () -> hasCompressedVersion(serviceName, part, extent, false, value);
+            Eventually.assertDeferred(() -> backup.invoke(framedPrimary), is(true));
+            assertEquals(value, cache.get(key));
+
+            stopCacheServer(backup.getServerName(), false);
+            CacheFactory.shutdown();
+            backup.restart();
+            NamedCache<String, String> recovered = ensureFactory().ensureCache(name, null);
+            DistributedCacheService restarted = (DistributedCacheService) recovered.getCacheService();
+            Eventually.assertDeferred(() -> restarted.getPartitionOwner(part) != null, is(true));
+            assertEquals(value, recovered.get(key));
+            }
+        finally
+            {
+            stopAllApplications();
+            CacheFactory.shutdown();
+            snapshot.restore();
+            FileHelper.deleteDirSilent(root);
+            }
+        }
+
+    private static boolean hasCompressedVersion(String name, int part, long cacheId, boolean backup, String expected)
+        {
+        var service = (DistributedCacheService) CacheFactory.getService(name);
+        var component = resolveServiceComponent(service);
+        PersistentStore<ReadBuffer> store = backup
+                ? component.getBackupPersistentStore(part) : component.getPersistentStore(part);
+        if (store == null)
+            {
+            return false;
+            }
+        boolean[] found = {false};
+        store.iterate(new JournalPersistenceManager.StoredVisitor()
+            {
+            public boolean visitExtent(long id)
+                {
+                return id == cacheId;
+                }
+
+            public boolean visit(long id, ReadBuffer key, ReadBuffer value)
+                {
+                return true;
+                }
+
+            public boolean visitStored(long id, com.tangosol.util.Binary key, ValueCompression.StoredValue value)
+                {
+                found[0] = value.isCompressed() && expected.equals(service.getBackingMapManager().getContext()
+                        .getValueFromInternalConverter().convert(value.logical()));
+                return !found[0];
+                }
+            });
+        return found[0];
         }
 
     @Test

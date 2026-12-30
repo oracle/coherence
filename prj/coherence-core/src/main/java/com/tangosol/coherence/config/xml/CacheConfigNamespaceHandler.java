@@ -25,6 +25,7 @@ import com.tangosol.coherence.config.scheme.ExternalScheme;
 import com.tangosol.coherence.config.scheme.FlashJournalScheme;
 import com.tangosol.coherence.config.scheme.InvocationScheme;
 import com.tangosol.coherence.config.scheme.JournalScheme;
+import com.tangosol.coherence.config.scheme.ValueCompressionScheme;
 import com.tangosol.coherence.config.scheme.LocalScheme;
 import com.tangosol.coherence.config.scheme.NamedTopicScheme;
 import com.tangosol.coherence.config.scheme.NearScheme;
@@ -391,6 +392,7 @@ public class CacheConfigNamespaceHandler
         registerProcessor("transfer-threshold", new MemorySizeProcessor());
         registerProcessor("trust-manager", new SSLManagerProcessor());
         registerProcessor("url", new SimpleElementProcessor<>(URLKeyStoreLoader.class));
+        registerProcessor("value-compression", new SimpleElementProcessor<>(ValueCompressionScheme.class));
         registerProcessor("view-scheme", new CompositeSchemeProcessor<>(ViewScheme.class));
 
         // register injectable types (in alphabetical order)

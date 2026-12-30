@@ -50,29 +50,41 @@ public class JournalRejoinRecoveryTests
     @Test(timeout = 240_000)
     public void shouldRecoverAfterFailedMemberRejoinsWithOldDirectories() throws Exception
         {
-        exercise(false);
+        exercise(false, false);
         }
 
     @Test(timeout = 240_000)
     public void shouldRecoverAfterRejoinWithJournalConfirmations() throws Exception
         {
-        exercise(true);
+        exercise(true, false);
         }
 
-    private void exercise(boolean confirm) throws Exception
+    @Test(timeout = 240_000)
+    public void shouldRecoverCompressedValuesAfterOldDirectoryRejoin() throws Exception
+        {
+        exercise(false, true);
+        }
+
+    @Test(timeout = 240_000)
+    public void shouldRecoverCompressedValuesAfterConfirmedRejoin() throws Exception
+        {
+        exercise(true, true);
+        }
+
+    private void exercise(boolean confirm, boolean compress) throws Exception
         {
         Path output = Files.createDirectories(Path.of("target", "test-output", "journal-rejoin"));
-        Path root = Files.createTempDirectory(output, confirm ? "confirmed-" : "ordinary-").toAbsolutePath();
+        Path root = Files.createTempDirectory(output, (compress ? "compressed-" : "raw-") + (confirm ? "confirmed-" : "ordinary-")).toAbsolutePath();
         String cluster = "JournalRejoin-" + UUID.randomUUID();
         List<Child> children = new ArrayList<>();
         try
             {
             int port = port();
-            Child first = start(children, root, cluster, port, "A", "seed", confirm);
+            Child first = start(children, root, cluster, port, "A", "seed", confirm, compress);
             first.expect("joined");
-            Child second = start(children, root, cluster, port, "B", "seed", confirm);
+            Child second = start(children, root, cluster, port, "B", "seed", confirm, compress);
             second.expect("joined");
-            Child failed = start(children, root, cluster, port, "C", "seed", confirm);
+            Child failed = start(children, root, cluster, port, "C", "seed", confirm, compress);
             failed.expect("joined");
             ready(children, 3);
             first.command("seed");
@@ -84,7 +96,7 @@ public class JournalRejoinRecoveryTests
             first.command("verify 0");
 
             // Deliberately reuse every directory, including the failed member's old backups.
-            Child rejoined = start(children, root, cluster, port, "C", "rejoined", confirm);
+            Child rejoined = start(children, root, cluster, port, "C", "rejoined", confirm, compress);
             rejoined.expect("joined");
             ready(children, 3);
             verify(children, 0);
@@ -95,7 +107,7 @@ public class JournalRejoinRecoveryTests
             // Start all owners before waiting for recovery so the complete inventory is available.
             port = port();
             for (String member : List.of("C", "B", "A"))
-                start(children, root, cluster, port, member, "cold", confirm);
+                start(children, root, cluster, port, member, "cold", confirm, compress);
             for (Child child : children)
                 child.expect("joined");
             ready(children, 3);
@@ -127,7 +139,7 @@ public class JournalRejoinRecoveryTests
         }
 
     private static Child start(List<Child> children, Path root, String cluster, int port,
-                               String member, String phase, boolean confirm) throws Exception
+                               String member, String phase, boolean confirm, boolean compress) throws Exception
         {
         Path memberRoot = root.resolve(member);
         Path log = root.resolve(phase + '-' + member + ".log");
@@ -139,6 +151,7 @@ public class JournalRejoinRecoveryTests
                 "-Dcoherence.wka=127.0.0.1", "-Dcoherence.localhost=127.0.0.1", "-Dcoherence.clusterport=" + port,
                 "-Dcoherence.management=none", "-Dcoherence.log.level=7",
                 "-Dcoherence.distributed.localstorage=true", "-Dcoherence.distributed.requireJournalBackup=" + confirm,
+                "-Dtest.rejoin.compress=" + compress,
                 "-Dtest.rejoin.recovery.quorum=" + (phase.equals("cold") ? 3 : 0),
                 "-Dcoherence.override=journal-sparse-recovery-override.xml",
                 "-Dcoherence.cacheconfig=journal-rejoin-cache-config.xml",
@@ -185,7 +198,8 @@ public class JournalRejoinRecoveryTests
         Map<Integer, String> values = new HashMap<>();
         for (int key = 0; key < (phase == 0 ? 128 : 192); key++)
             if (phase == 0 || key >= 128 || key % 3 != 0)
-                values.put(key, (phase == 0 ? "initial-" : "updated-") + key);
+                values.put(key, (phase == 0 ? "initial-" : "updated-") + key
+                        + (Boolean.getBoolean("test.rejoin.compress") ? "-payload".repeat(512) : ""));
         if (phase == 2) values.put(1000, "after-recovery");
         return values;
         }
@@ -329,7 +343,8 @@ public class JournalRejoinRecoveryTests
                 for (int backup = 1; backup < members; backup++)
                     if (service.getBackupOwner(partition, backup) == null) return false;
                 }
-            return true;
+            return !Boolean.getBoolean("test.rejoin.compress")
+                    || service.getJournalActivation().canWrite(service.getStorage("data").getCacheId());
             }
 
         private static Map<Integer, String> durable(PartitionedCache service)

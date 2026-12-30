@@ -29,6 +29,8 @@ import com.tangosol.config.expression.ParameterResolver;
 import com.tangosol.config.injection.Injector;
 import com.tangosol.config.injection.SimpleInjector;
 
+import com.tangosol.internal.net.cache.CompressedLocalCache;
+
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.ConfigurableCacheFactory;
 import com.tangosol.net.cache.CacheLoader;
@@ -118,7 +120,9 @@ public class LocalScheme
         if (bldrCustom == null)
             {
             // create the default internal LocalCache
-            cache = new LocalCache((int) cHighUnits, cExpiryDelayMillis);
+            var policy = ValueCompressionScheme.policyFor(dependencies, this);
+            cache = policy == null ? new LocalCache((int) cHighUnits, cExpiryDelayMillis)
+                    : new CompressedLocalCache(policy, (int) cHighUnits, cExpiryDelayMillis);
             }
         else
             {

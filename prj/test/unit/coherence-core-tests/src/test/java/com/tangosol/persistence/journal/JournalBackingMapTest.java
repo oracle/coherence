@@ -8,6 +8,9 @@ package com.tangosol.persistence.journal;
 
 import com.oracle.coherence.persistence.PersistentStore;
 
+import com.tangosol.internal.net.cache.CompressionStatistics;
+import com.tangosol.internal.net.cache.ValueCompression;
+
 import com.tangosol.internal.util.DaemonPool;
 import com.tangosol.internal.util.Daemons;
 import com.tangosol.internal.util.DefaultDaemonPoolDependencies;
@@ -755,6 +758,31 @@ public class JournalBackingMapTest
             {
             field.set(state, journal);
             }
+        }
+
+    @Test
+    public void testCompressionStatisticsTrackReadsWithoutReadingMetadataValues()
+        {
+        ValueCompression policy = new ValueCompression(true, 1024, 64, 1250, ValueCompression.MAX_DECODED_SIZE);
+        Binary value = new Binary(new byte[8192]);
+        m_store.store(1L, Binary.TRUE, JournalPersistenceManager.forStore(m_store, policy.store(value)), null);
+        JournalBackingMap map = new JournalBackingMap();
+        map.setExtentId(1L);
+        map.setStore(new SafePersistentStore<>(m_store));
+        map.setCompressionStatistics(policy.getStatistics());
+        policy.getStatistics().reset();
+
+        assertEquals(1, map.size());
+        assertTrue(map.containsKey(Binary.TRUE));
+        assertEquals(Binary.TRUE, map.keySet().iterator().next());
+        assertEquals(0, policy.getStatistics().get(CompressionStatistics.Counter.DecompressionCount));
+        assertEquals(0, policy.getStatistics().get(CompressionStatistics.Counter.DecompressionBlockCount));
+        assertEquals(value, map.get(Binary.TRUE));
+        assertEquals(1, policy.getStatistics().get(CompressionStatistics.Counter.DecompressionCount));
+        assertEquals(value, map.entrySet().iterator().next().getValue());
+        assertEquals(2, policy.getStatistics().get(CompressionStatistics.Counter.DecompressionCount));
+        assertEquals(2, policy.getStatistics().get(CompressionStatistics.Counter.DecompressionBlockCount));
+        assertEquals(0, policy.getStatistics().get(CompressionStatistics.Counter.CompressionCount));
         }
 
     @Test

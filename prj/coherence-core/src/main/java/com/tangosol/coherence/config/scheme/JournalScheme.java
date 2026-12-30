@@ -10,6 +10,7 @@ import com.oracle.coherence.persistence.PersistentStore;
 
 import com.tangosol.config.expression.ParameterResolver;
 
+import com.tangosol.internal.net.cache.ValueCompression;
 import com.tangosol.internal.util.PartitionedCacheComponent;
 
 import com.tangosol.io.ReadBuffer;
@@ -21,6 +22,7 @@ import com.tangosol.net.ConfigurableCacheFactory;
 import com.tangosol.net.partition.PartitionSplittingBackingMap;
 import com.tangosol.net.security.StorageAccessAuthorizer;
 
+import com.tangosol.persistence.journal.CompressedJournalMap;
 import com.tangosol.persistence.journal.JournalBackingMap;
 import com.tangosol.persistence.journal.PersistentBackingMap;
 
@@ -60,13 +62,28 @@ public class JournalScheme
                     "journal-scheme requires active persistence (active or active-backup) to be configured on the distributed scheme");
             }
 
-        return new JournalPartitionSplittingBackingMap(new JournalPartitionBackingMapManager(
+        var map = new JournalPartitionSplittingBackingMap(new JournalPartitionBackingMapManager(
                 dependencies.getConfigurableCacheFactory(),
                 context,
                 servicePartitioned,
                 dependencies.getCacheName(),
                 fBackup),
                 dependencies.getCacheName());
+        ValueCompression policy = ValueCompressionScheme.policyFor(dependencies, this);
+        return !fBackup && policy != null ? new CompressedJournalMap(map, policy) : map;
+        }
+
+    /** Select the internal backup view before realizing any partition. */
+    public static boolean enableStoredBackups(Map map)
+        {
+        if (map instanceof JournalPartitionSplittingBackingMap split
+                && split.getBackingMapManager() instanceof JournalPartitionBackingMapManager manager
+                && manager.f_fBackup)
+            {
+            manager.m_fStored = true;
+            return true;
+            }
+        return false;
         }
 
     // ----- inner class: JournalPartitionBackingMapManager -----------------
@@ -166,7 +183,7 @@ public class JournalScheme
             map.setPartition(nPartition);
             map.setExtentId(lExtentId);
             map.setCacheName(f_sCache);
-            return map;
+            return m_fStored ? map.new StoredBackup() : map;
             }
 
         @Override
@@ -192,6 +209,10 @@ public class JournalScheme
         @Override
         public void releaseBackingMap(String sName, Map map)
             {
+            if (map instanceof JournalBackingMap.StoredBackup backup)
+                {
+                map = backup.journal();
+                }
             if (map instanceof JournalBackingMap)
                 {
                 JournalBackingMap mapJournal = (JournalBackingMap) map;
@@ -276,6 +297,7 @@ public class JournalScheme
          * {@code true} iff this manager realizes backup maps over backup stores.
          */
         protected final boolean f_fBackup;
+        private boolean m_fStored;
 
         /**
          * The backing map manager context.

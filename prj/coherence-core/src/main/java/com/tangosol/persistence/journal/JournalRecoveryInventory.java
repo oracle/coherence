@@ -169,7 +169,7 @@ final class JournalRecoveryInventory
                 ExternalizableHelper.toBinary(String.valueOf(CachePersistenceHelper.PERSISTENCE_VERSION))));
         }
 
-    private static void validateLocks(Path root) throws IOException
+    static void validateLocks(Path root) throws IOException
         {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("unsupported lock entry " + root);
@@ -178,14 +178,20 @@ final class JournalRecoveryInventory
             for (Path file : paths.toList())
                 {
                 String name = file.getFileName().toString();
-                if (!name.endsWith(".lck") || !GUIDHelper.validateGUID(name.substring(0, name.length() - 4))
-                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != 0)
+                boolean known = JournalDirectoryLock.FILE_NAME.equals(name)
+                        || name.endsWith(".lck") && GUIDHelper.validateGUID(name.substring(0, name.length() - 4));
+                if (!known || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != 0)
                     throw new IOException("unsupported lock file " + file);
                 }
             }
         }
 
     static boolean emptyPlaceholder(Path store) throws IOException
+        {
+        return emptyPlaceholder(store, true);
+        }
+
+    static boolean emptyPlaceholder(Path store, boolean allowFramed) throws IOException
         {
         // construction creates a bare GUID directory before the store is opened
         try (var children = Files.list(store))
@@ -222,6 +228,9 @@ final class JournalRecoveryInventory
         expected.setProperty("storage.format", "JOURNAL");
         expected.setProperty("storage.version", "0");
         expected.setProperty("implementation.version", "0");
+        boolean framed = allowFramed && JournalFormat.requiresCodec(props);
+        if (framed)
+            JournalFormat.setReaderRequirements(expected);
         if (!props.equals(expected))
             throw new IOException("unsupported store metadata " + store);
         Path table = store.resolve("extents.coh");
@@ -259,6 +268,12 @@ final class JournalRecoveryInventory
                         throw new IOException("unreferenced extent contents " + extent);
                     }
                 }
+        if (framed)
+            {
+            JournalPersistenceManager.checkReaderRequirements(props);
+            if (referenced.isEmpty())
+                throw new IOException("missing extents in compressed journal " + store);
+            }
         return referenced.isEmpty();
         }
     }

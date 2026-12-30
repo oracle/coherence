@@ -16,7 +16,10 @@ import com.tangosol.coherence.component.net.message.requestMessage.chainedReques
 import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.backupRequest.BackupSingleRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.backupRequest.BackupMultiRequest;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
+import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.partitionedCache.Storage;
+import com.tangosol.internal.net.cache.StoredValueTransfer.ExpiryDelta;
 import com.tangosol.net.partition.PartitionSet;
+import com.tangosol.util.Binary;
 import com.tangosol.net.partition.VersionedOwnership;
 import com.tangosol.util.PrimitiveSparseArray;
 import com.tangosol.util.ThreadGateLite;
@@ -764,6 +767,77 @@ public class PartitionedServiceBackupOperationTest
         assertTrue(service.published.isEmpty());
         }
 
+    @Test
+    public void shouldDiscardMissingExpiryBaseOnServiceCompletion() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = new Service();
+            service.requireCommit = requireCommit;
+            var manager = mock(com.tangosol.persistence.journal.JournalPersistenceManager.class);
+            when(service.persistence.getBackupManager()).thenReturn(manager);
+            doAnswer(call ->
+                {
+                call.<Runnable>getArgument(0).run();
+                return null;
+                }).when(manager).runWithSynchronousWrites(any());
+            service.journal = mock(Storage.class);
+            when(service.journal.isPersistentBackup()).thenReturn(true);
+            when(service.journal.getCanonicalKey(Binary.TRUE)).thenReturn(Binary.TRUE);
+            when(service.journal.getBackupMap()).thenReturn(Collections.emptyMap());
+            var request = mock(PartitionedCache.BackupSingleRequest.class);
+            when(request.getPartition()).thenReturn(0);
+            when(request.getPartitionVersion()).thenReturn(1L);
+            when(request.getKey()).thenReturn(Binary.TRUE);
+            when(request.getValue()).thenReturn(new ExpiryDelta(60000));
+
+            Control control = service.control(0);
+            service.processBackup(request);
+            service.runWorker();
+            assertNull(control.invalidatedOn);
+            assertSame(control, service.control(0));
+            service.complete();
+
+            assertNull(service.handled);
+            assertSame(Thread.currentThread(), control.invalidatedOn);
+            assertNull(service.control(0));
+            assertEquals(0L, control.getVersionCounter().get());
+            assertFalse(service.pending(0));
+            verify(request, never()).recordJournalCommit(anyInt());
+            verify(request).forwardOrReply(request);
+            }
+        }
+
+    @Test
+    public void shouldPublishOnlyValidPartitionsInWorkerBatch() throws Exception
+        {
+        for (boolean requireCommit : new boolean[] {false, true})
+            {
+            Service service = new Service();
+            service.requireCommit = requireCommit;
+            Control failed = service.control(0);
+            var request = service.multi(0, 1, 1, 1);
+            request.onReceived();
+            service.runWorker();
+            failed.invalidateBackup();
+            service.complete();
+
+            assertNull(service.handled);
+            assertNull(service.control(0));
+            assertEquals(0L, failed.getVersionCounter().get());
+            assertEquals(1L, service.version(1));
+            assertFalse(service.pending(0));
+            assertFalse(service.pending(1));
+            verify(request).forwardOrReply(request);
+            assertNull(((PartitionedCache.Response) request.instantiateResponse()).getValue());
+            if (requireCommit)
+                {
+                verify(request).rejectJournalCommit();
+                verify(request).recordJournalCommit(1);
+                }
+            }
+        }
+
     private static class Service extends PartitionedCache
         {
         Service()
@@ -802,6 +876,10 @@ public class PartitionedServiceBackupOperationTest
 
         @Override protected BackupOperation createBackupOperation(BackupRequest request, PartitionSet skip)
             {
+            if (journal != null)
+                {
+                return super.createBackupOperation(request, skip);
+                }
             List<String> batch = new ArrayList<>();
             if (request instanceof BackupSingleRequest single)
                 batch.add(single.getPartition()+":"+single.getPartitionVersion());
@@ -838,9 +916,12 @@ public class PartitionedServiceBackupOperationTest
         @Override public Continuations getContinuations() {return continuations;}
         @Override public PersistenceControl getPersistenceControl() {return persistence;}
         @Override public int getPartitionCount() {return 17;}
+        @Override public boolean isOwnershipEnabled() {return journal != null;}
+        @Override public Storage getKnownStorage(long cacheId) {return journal;}
+        @Override public void discardBackupOwnership(int part) {releasePartitionControl(part);}
+        Storage journal;
         @Override public PartitionSet getOwnedPartitions(com.tangosol.net.Member member) {return new PartitionSet(17);}
         @Override public PartitionedService.PartitionControl[] getPartitionControl() {return new PartitionedService.PartitionControl[17];}
-        @Override public boolean isOwnershipEnabled() {return false;}
         @Override public com.tangosol.util.LongArray getStorageArray() {return new com.tangosol.util.SparseArray();}
 
         @Override public int getOwnershipVersion(int part) {return ownershipVersion;}
@@ -910,6 +991,12 @@ public class PartitionedServiceBackupOperationTest
             set_Feed(new ThreadGateLite());
             }
         @Override public Service getService() {return service;}
+        @Override public void invalidateBackup()
+            {
+            invalidatedOn = Thread.currentThread();
+            super.invalidateBackup();
+            }
+        Thread invalidatedOn;
         final Service service;
         }
     }

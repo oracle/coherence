@@ -355,6 +355,27 @@ public abstract class ExternalizableHelper
         }
 
     /**
+     * Serialize once into a supplied buffer, retaining any replacement made by
+     * decoration-aware values. The caller owns the buffer and its lifetime.
+     *
+     * @param o           value to serialize
+     * @param serializer  the service serializer
+     * @param buffer      destination buffer
+     * @return the completed buffer, possibly replaced by decoration handling
+     */
+    public static WriteBuffer toWriteBuffer(Object o, Serializer serializer, WriteBuffer buffer)
+        {
+        try
+            {
+            return serializeInternal(serializer, o, true, buffer);
+            }
+        catch (IOException e)
+            {
+            throw ensureRuntimeException(e);
+            }
+        }
+
+    /**
      * Read an object from a Binary object.
      *
      * @param <T>  the class of the deserialized object
@@ -463,6 +484,28 @@ public abstract class ExternalizableHelper
         try
             {
             return deserializeInternal(serializer, bin, supplier, clazz);
+            }
+        catch (IOException e)
+            {
+            throw new RuntimeException(e);
+            }
+        }
+
+    /**
+     * Read an object from an immutable logical buffer using the normal format,
+     * object-input filtering, realization and decoration handling.
+     *
+     * @param <T>         the deserialized type
+     * @param buffer      the logical serialized bytes
+     * @param serializer  the serializer to use
+     * @return the deserialized object
+     * @since 27.01
+     */
+    public static <T> T fromReadBuffer(ReadBuffer buffer, Serializer serializer)
+        {
+        try
+            {
+            return (T) deserializeInternal(serializer, buffer, null, Object.class);
             }
         catch (IOException e)
             {

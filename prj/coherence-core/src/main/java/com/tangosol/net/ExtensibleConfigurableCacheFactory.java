@@ -52,6 +52,7 @@ import com.tangosol.coherence.config.scheme.ReadWriteBackingMapScheme;
 import com.tangosol.coherence.config.scheme.Scheme;
 import com.tangosol.coherence.config.scheme.ServiceScheme;
 import com.tangosol.coherence.config.scheme.TransactionalScheme;
+import com.tangosol.coherence.config.scheme.ValueCompressionScheme;
 import com.tangosol.coherence.config.scheme.WrapperCachingScheme;
 
 import com.tangosol.coherence.config.xml.CacheConfigNamespaceHandler;
@@ -1803,20 +1804,39 @@ public class ExtensibleConfigurableCacheFactory
 
             // if the scheme is clustered then get the partitioned flag and builder from the
             // backing map scheme
-            if (scheme instanceof ClusteredCachingScheme)
+            boolean fCompressed = false;
+            if (scheme instanceof ClusteredCachingScheme clustered)
                 {
-                BackingMapScheme schemeBackingMap = ((ClusteredCachingScheme) scheme).getBackingMapScheme();
-
-                scheme       = schemeBackingMap.getInnerScheme();
-                fPartitioned = schemeBackingMap.isPartitioned(resolver, false);
+                BackingMapScheme backing = clustered.getBackingMapScheme();
+                fPartitioned = backing.isPartitioned(resolver, false);
+                if (backing.getValueCompression() != null)
+                    {
+                    MapBuilder.Dependencies scoped = backing.getValueCompression().resolve(resolver, dependencies,
+                            scheme instanceof DistributedScheme distributed ? distributed : null, fPartitioned);
+                    fCompressed  = scoped != dependencies;
+                    dependencies = scoped;
+                    }
+                scheme = backing.getInnerScheme();
                 }
 
             // get the builder that will create the map which is returned by this method, except in
             // the case of non-RWBM partitioned maps where a partitioned aware map is returned
             MapBuilder bldrMap = scheme;
-            Map map = fPartitioned
+            Map map;
+            try
+                {
+                map = fPartitioned
                       ? instantiatePartitionedBackingMap(bldrMap, resolver, dependencies, scheme)
                       : bldrMap.realizeMap(resolver, dependencies);
+                }
+            catch (RuntimeException e)
+                {
+                if (fCompressed)
+                    {
+                    throw new ValueCompressionScheme.InvalidConfiguration(sName, e);
+                    }
+                throw e;
+                }
 
             // add the backing map listener if the scheme is observable
             if (scheme instanceof ObservableCachingScheme && map instanceof ObservableMap)
@@ -1896,11 +1916,12 @@ public class ExtensibleConfigurableCacheFactory
                 }
             else
                 {
-                // let the RWBM scheme use the new ObservableSplittingBackingMap for its internal map,
-                // which allows RWBM to use partitions
+                if (schemeRwbm.getClass() == ReadWriteBackingMapScheme.class)
+                    {
+                    return schemeRwbm.realizeMap(resolver, dependencies, pabm);
+                    }
+                // preserve the existing extension point for custom schemes
                 schemeRwbm.setInternalMap(pabm);
-
-                // create a new RWBM to return
                 return bldrMap.realizeMap(resolver, dependencies);
                 }
             }
@@ -2310,6 +2331,19 @@ public class ExtensibleConfigurableCacheFactory
                 {
                 Logger.warn("Failed to invalidate backing map: " + e);
                 }
+            }
+
+        /**
+         * Return whether the cache uses the built-in heap backup map.
+         *
+         * @param sName  the cache name
+         * @return true if backup entries are stored directly on the heap
+         *
+         * @since 27.01
+         */
+        public boolean isBackupOnHeap(String sName)
+            {
+            return getBackupMapType(findDistributedScheme(sName), getResolver(sName)) == BackingMapScheme.ON_HEAP;
             }
 
         /**

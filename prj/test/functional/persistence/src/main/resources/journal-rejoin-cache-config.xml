@@ -19,7 +19,12 @@
       <partition-count>17</partition-count>
       <backup-count>2</backup-count>
       <backup-storage><type>journal</type></backup-storage>
-      <backing-map-scheme><journal-scheme/></backing-map-scheme>
+      <backing-map-scheme>
+        <value-compression>
+          <enabled system-property="test.rejoin.compress">false</enabled>
+        </value-compression>
+        <journal-scheme/>
+      </backing-map-scheme>
       <persistence><environment>orders-journal</environment></persistence>
       <partitioned-quorum-policy-scheme>
         <recover-quorum system-property="test.rejoin.recovery.quorum">0</recover-quorum>

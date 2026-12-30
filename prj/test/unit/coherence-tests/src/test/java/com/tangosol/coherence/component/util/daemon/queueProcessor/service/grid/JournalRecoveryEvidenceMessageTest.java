@@ -8,6 +8,7 @@ package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid
 
 import com.tangosol.io.ByteArrayWriteBuffer;
 import com.tangosol.io.journal2.JournalRecoveryGuard;
+import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.util.Binary;
 
 import java.io.IOException;
@@ -27,6 +28,41 @@ import static org.mockito.Mockito.mock;
  */
 public class JournalRecoveryEvidenceMessageTest
     {
+    @Test
+    public void shouldReadStoredEvidenceRequestOnlyWhenExplicitlySelected() throws Exception
+        {
+        for (var logical : new PartitionSet[]{null,
+                new PartitionSet(1), new PartitionSet(1, 0)})
+            {
+            var message = ownership();
+            message.setLogicalComparisons(logical);
+            var buffer = new ByteArrayWriteBuffer(256);
+            message.write(buffer.getBufferOutput());
+            var input = buffer.getReadBuffer().getBufferInput();
+            var read = ownership();
+            read.read(input);
+            assertEquals(logical, read.getLogicalComparisons());
+            assertEquals(0, input.available());
+            if (logical != null)
+                {
+                var truncated = buffer.getReadBuffer().getReadBuffer(0, buffer.length() - 1);
+                assertThrows(IOException.class, () -> ownership().read(truncated.getBufferInput()));
+                buffer.getBufferOutput(buffer.length()).writeByte(1);
+                assertThrows(IOException.class, () -> ownership().read(buffer.getReadBuffer().getBufferInput()));
+                }
+            }
+        }
+
+    private static PartitionedService.OwnershipRequest ownership()
+        {
+        var request = new PartitionedService.OwnershipRequest();
+        request.setService(mock(PartitionedService.class));
+        request.setSenderMemberSet(new com.tangosol.coherence.component.net.MemberSet());
+        request.setRequestAssignments(new int[][]{{0, 0}});
+        request.setRecoveryPartitions(new PartitionSet(1, 0));
+        return request;
+        }
+
     @Test
     public void shouldRoundTripEvidenceInOwnershipResponse() throws Exception
         {
@@ -153,7 +189,7 @@ public class JournalRecoveryEvidenceMessageTest
         var request = new PartitionedService.PartitionRecoverRequest();
         request.setService(service);
         request.setGUIDs(new String[]{"0-1-a-1"});
-        request.setPartsAssign(new com.tangosol.net.partition.PartitionSet(2));
+        request.setPartsAssign(new PartitionSet(2));
         return request;
         }
 

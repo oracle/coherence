@@ -183,7 +183,7 @@ public final class JournalLegacyImporter
                     String guid = store.getFileName().toString();
                     if (guid.equals(".lock"))
                         {
-                        validateLocks(store);
+                        JournalRecoveryInventory.validateLocks(store);
                         continue;
                         }
                     if (guid.equals(".journal-promotion.lock"))
@@ -396,7 +396,7 @@ public final class JournalLegacyImporter
 
     private static void validateStore(Path store, int partitions) throws IOException
         {
-        if (JournalRecoveryInventory.emptyPlaceholder(store))
+        if (JournalRecoveryInventory.emptyPlaceholder(store, false))
             throw new IOException("unresolved empty or incomplete source " + store);
         JournalRecoveryGuard.validateRecoverySource(store, () -> {});
         if (JournalRecoveryGuard.readQuorum(store, partitions) != null)
@@ -571,22 +571,6 @@ public final class JournalLegacyImporter
                 throw new IOException("invalid inventory entry");
             }
         return result;
-        }
-
-    private static void validateLocks(Path directory) throws IOException
-        {
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("unsupported lock directory " + directory);
-        try (var files = Files.list(directory))
-            {
-            for (Path file : files.toList())
-                {
-                String name = file.getFileName().toString();
-                if (!name.endsWith(".lck") || !GUIDHelper.validateGUID(name.substring(0, name.length() - 4))
-                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != 0)
-                    throw new IOException("unsupported lock file " + file);
-                }
-            }
         }
 
     private static void copy(Path source, Path target, FileOperations operations) throws IOException

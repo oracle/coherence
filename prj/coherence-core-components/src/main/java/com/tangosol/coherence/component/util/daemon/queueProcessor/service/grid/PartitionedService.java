@@ -2271,10 +2271,17 @@ public abstract class PartitionedService
      */
     public void doOwnershipProtocol(com.tangosol.coherence.component.net.MemberSet setOwners, String sSnapshotToRecover)
         {
+        startOwnershipQuery(setOwners, sSnapshotToRecover, null);
+        }
+
+    // A logical retry must recheck membership, assignments and the entire inventory.
+    protected void startOwnershipQuery(MemberSet setOwners, String sSnapshotToRecover, PartitionSet logicalRetry)
+        {
         // issue an ownership request (poll) to all ownership-enabled members
         PartitionedService.OwnershipRequest msg = (PartitionedService.OwnershipRequest) instantiateMessage("OwnershipRequest");
         msg.setSenderMemberSet(setOwners);
         msg.setQuery(true);
+        msg.setLogicalComparisons(logicalRetry);
         msg.setSnapshotToRecover(sSnapshotToRecover);
         msg.setToMemberSet(setOwners);
         
@@ -4531,6 +4538,55 @@ public abstract class PartitionedService
                 || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(15, 0, 0, 26, 33), version);
         }
 
+    private JournalActivation m_journalActivation;
+
+    public JournalActivation getJournalActivation()
+        {
+        return m_journalActivation;
+        }
+
+    @Override
+    protected RuntimeException checkJoiningMember(Map config)
+        {
+        if (isOwnershipEnabled() && !JournalActivation.client(config))
+            {
+            if (m_journalActivation != null)
+                {
+                return m_journalActivation.admit(config);
+                }
+            if (JournalActivation.requires(config))
+                {
+                return new IllegalStateException(JournalActivation.INCOMPATIBLE);
+                }
+            }
+        return super.checkJoiningMember(config);
+        }
+
+    static final String STORED_EVIDENCE = "journal-stored-evidence-v1";
+
+    /** Only request the typed comparison when every storage member supports it. */
+    protected boolean canCompareStoredEvidence(MemberSet owners)
+        {
+        if (!isActivePersistence())
+            {
+            return false;
+            }
+        PersistenceManager manager = getPersistenceControl().getBackupManager();
+        if (manager == null || !(SafePersistenceWrappers.unwrap(manager) instanceof JournalPersistenceManager))
+            {
+            return false;
+            }
+        for (int id : owners.toIdArray())
+            {
+            Map config = getServiceMemberSet().getMemberConfigMap(id);
+            if (config == null || !Boolean.TRUE.equals(config.get(STORED_EVIDENCE)))
+                {
+                return false;
+                }
+            }
+        return true;
+        }
+
     private String m_sJournalRecoveryRefusal;
     private long m_ldtJournalRecoveryRefusal;
 
@@ -5393,6 +5449,8 @@ public abstract class PartitionedService
         getThisMemberConfigMap().put("ownership-enabled",
             Integer.valueOf(fOwnershipEnabled ? OWNERSHIP_PENDING : OWNERSHIP_DISABLED));
 
+        getThisMemberConfigMap().put(STORED_EVIDENCE, Boolean.TRUE);
+
         // Advertise feature support explicitly because the encoded calendar
         // version cannot distinguish individual releases within a half-year.
         getThisMemberConfigMap().put(
@@ -5425,6 +5483,12 @@ public abstract class PartitionedService
                 ctrlPersistence.setActiveFailureMode(depsPersistence.getFailureMode());
                 ctrlPersistence.setAsync(depsPersistence.isAsync());
                 ctrlPersistence.setPersistenceEnvironment(env);
+                if (SafePersistenceWrappers.unwrap(env) instanceof
+                        com.tangosol.persistence.journal.JournalPersistenceEnvironment journal
+                        && journal.getPersistenceActiveDirectory() != null)
+                    {
+                    m_journalActivation = new JournalActivation(this, journal);
+                    }
         
                 // inject the snapshot archiver if any
                 SnapshotArchiver        archiver        = null;
@@ -5899,10 +5963,11 @@ public abstract class PartitionedService
                     // collect every physical copy before local inventory pruning
                     JournalPersistenceManager journalActive = (JournalPersistenceManager) SafePersistenceWrappers.unwrap(mgr);
                     JournalPersistenceManager journalBackup = (JournalPersistenceManager) SafePersistenceWrappers.unwrap(backupMgr);
+                    PartitionSet logical = msgRequest.getLogicalComparisons();
                     List<JournalRecoveryGuard.Candidate> evidence = JournalRecoveryGuard.collect(
-                            journalActive.getDataDirectory(), aStoreInfo, partsRecover, false, this::heartbeat);
+                            journalActive.getDataDirectory(), aStoreInfo, partsRecover, false, this::heartbeat, logical);
                     evidence.addAll(JournalRecoveryGuard.collect(journalBackup.getDataDirectory(),
-                            aBackupStoreInfoAll, partsRecover, true, this::heartbeat));
+                            aBackupStoreInfoAll, partsRecover, true, this::heartbeat, logical));
                     msgResponse.setJournalRecoveryEvidence(evidence);
                     aStoreInfo = GUIDHelper.getJournalRecoveryPrimaries(aStoreInfo, aBackupStoreInfoAll);
                     }
@@ -6282,6 +6347,11 @@ public abstract class PartitionedService
      */
     protected void onInterval()
         {
+        if (m_journalActivation != null && isAcceptingClients() && isOwnershipEnabled())
+            {
+            m_journalActivation.update();
+            }
+
         if (isAcceptingClients() && isOwnershipEnabled() && getBackupCount() > 0)
             {
             // While it should not happen, because of the strict version checking
@@ -6651,6 +6721,16 @@ public abstract class PartitionedService
                     msg.setSnapshotToRecover(sSnapshot);
                     msg.setQuery(false);
                     msg.setRecoveryPartitions(partsRecover);
+                    if (partsRecover != null && sSnapshot == null && canCompareStoredEvidence(setOwners))
+                        {
+                        PartitionSet retry = msgRequest.getLogicalComparisons();
+                        // A changed recovery set may no longer include the disputed partitions.
+                        // In that case retain the default logical comparison for all copies.
+                        if (retry == null || partsRecover.contains(retry))
+                            {
+                            msg.setLogicalComparisons(retry == null ? instantiatePartitionSet(false) : retry);
+                            }
+                        }
                     msg.setToMemberSet(setOwners);
                     msg.setRequestAssignments(aaiOwnersResolved);
         
@@ -6672,6 +6752,21 @@ public abstract class PartitionedService
                         {
                         com.tangosol.persistence.GUIDHelper.GUIDResolver resolver = msgRequest.getPersistentIdResolver();
         
+                        // Matching typed frames imply equal logical bytes. Different frames
+                        // may still represent the same value, including a raw copy. Never
+                        // authorize recovery on a mismatch or reuse this resolver on retry.
+                        PartitionSet logical = msgRequest.getLogicalComparisons();
+                        if (logical != null && logical.isEmpty())
+                            {
+                            MemberSet owners = getOwnershipMemberSet();
+                            PartitionSet disputed = resolver.getLogicalComparisons(partsRecover, owners.toIdArray());
+                            if (!disputed.isEmpty())
+                                {
+                                startOwnershipQuery(owners, null, disputed);
+                                return;
+                                }
+                            }
+
                         // explicit recovery is always allowed; otherwise check the quorum
                         if (sSnapshot != null ||
                             isRecoverPartitionsAllowed(partsRecover, resolver, msgRequest.getQuorumInfo()))
@@ -7609,6 +7704,14 @@ public abstract class PartitionedService
             return;
             }
         
+        if (m_journalActivation != null && !m_journalActivation.canStart())
+            {
+            _trace(JournalActivation.INCOMPATIBLE, 1);
+            setOwnershipEnabled(false);
+            post(instantiateMessage("NotifyShutdown"));
+            return;
+            }
+
         KeyAssociator           associator   = getKeyAssociator();
         KeyPartitioningStrategy partitioning = getKeyPartitioningStrategy();
         int                     cPartitions  = getPartitionCount();
@@ -8839,8 +8942,11 @@ public abstract class PartitionedService
                     msgBackup.forwardOrReply(msgBackup);
                     }
                 msgBackup.doBackup();
-                counter.set(lVersionNew);
-                control.flushDeferredBackups();
+                if (!control.discardInvalidBackup())
+                    {
+                    counter.set(lVersionNew);
+                    control.flushDeferredBackups();
+                    }
                 }
             else
                 {
@@ -8848,13 +8954,23 @@ public abstract class PartitionedService
                 parts.add(iPartition);
                 submitBackupOperation(operation, parts, fWait ? msgBackup : null, () ->
                     {
-                    counter.set(lVersionNew);
+                    if (!control.m_fInvalidBackup)
+                        {
+                        counter.set(lVersionNew);
+                        if (fWait)
+                            {
+                            msgBackup.recordJournalCommit(1);
+                            }
+                        }
                     if (fWait)
                         {
-                        msgBackup.recordJournalCommit(1);
+                        // A missing expiry base must still end the poll without a commit.
                         msgBackup.forwardOrReply(msgBackup);
                         }
-                    control.flushDeferredBackups();
+                    if (!control.discardInvalidBackup())
+                        {
+                        control.flushDeferredBackups();
+                        }
                     });
                 }
             }
@@ -8968,8 +9084,11 @@ public abstract class PartitionedService
                 for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                     {
                     PartitionControl control = getPartitionControl(iPart);
-                    control.getVersionCounter().incrementAndGet();
-                    control.flushDeferredBackups();
+                    if (!control.discardInvalidBackup())
+                        {
+                        control.getVersionCounter().incrementAndGet();
+                        control.flushDeferredBackups();
+                        }
                     }
                 }
             else
@@ -8979,13 +9098,24 @@ public abstract class PartitionedService
                     msgBackup.skipPartitions(parts);
 
                     // publish every completed version before draining a multi-partition request
+                    int cCommitted = 0;
                     for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                         {
-                        getPartitionControl(iPart).getVersionCounter().incrementAndGet();
+                        PartitionControl control = getPartitionControl(iPart);
+                        if (!control.m_fInvalidBackup)
+                            {
+                            control.getVersionCounter().incrementAndGet();
+                            ++cCommitted;
+                            }
                         }
                     if (fWait)
                         {
-                        msgBackup.recordJournalCommit(parts.cardinality());
+                        // A discarded partition cannot certify the entire batch.
+                        if (cCommitted != parts.cardinality())
+                            {
+                            msgBackup.rejectJournalCommit();
+                            }
+                        msgBackup.recordJournalCommit(cCommitted);
                         if (fReply)
                             {
                             msgBackup.forwardOrReply(msgBackup);
@@ -8993,7 +9123,11 @@ public abstract class PartitionedService
                         }
                     for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                         {
-                        getPartitionControl(iPart).flushDeferredBackups();
+                        PartitionControl control = getPartitionControl(iPart);
+                        if (!control.discardInvalidBackup())
+                            {
+                            control.flushDeferredBackups();
+                            }
                         }
                     });
                 }
@@ -19552,6 +19686,21 @@ public abstract class PartitionedService
          * reported by each member.
          */
         private transient com.tangosol.persistence.GUIDHelper.GUIDResolver __m_PersistentIdResolver;
+
+        // Null retains the original all-logical protocol. An empty set asks
+        // for stored comparisons. A nonempty set is the single logical retry.
+        private PartitionSet m_partsLogical;
+        private static final int STORED_MARKER = 0x4a524701;
+
+        public PartitionSet getLogicalComparisons()
+            {
+            return m_partsLogical;
+            }
+
+        public void setLogicalComparisons(PartitionSet parts)
+            {
+            m_partsLogical = parts;
+            }
         
         /**
          * Property Query
@@ -19991,6 +20140,22 @@ public abstract class PartitionedService
                 {
                 setRequestAssignments(ExternalizableHelper.readIntArray2d(input));
                 }
+            if (!fQuery && input.available() > 0)
+                {
+                if (getRecoveryPartitions() == null || getSnapshotToRecover() != null
+                        || input.readInt() != STORED_MARKER)
+                    {
+                    throw new java.io.IOException("Invalid journal evidence request");
+                    }
+                PartitionSet logical = new PartitionSet();
+                logical.readExternal(input);
+                if (input.available() != 0 || logical.getPartitionCount() != getRecoveryPartitions().getPartitionCount()
+                        || !getRecoveryPartitions().contains(logical))
+                    {
+                    throw new java.io.IOException("Invalid logical comparison set");
+                    }
+                setLogicalComparisons(logical);
+                }
             }
         
         // Accessor for the property "ConflictResolver"
@@ -20178,6 +20343,18 @@ public abstract class PartitionedService
                 {
                 // Note: POF is not aware of the (int[][]) type
                 ExternalizableHelper.writeIntArray2d(output, aaiOwners);
+                }
+            // A phase-one query keeps the retry set locally on the senior.
+            if (!fQuery && m_partsLogical != null)
+                {
+                if (getRecoveryPartitions() == null || sSnapshot != null
+                        || m_partsLogical.getPartitionCount() != getRecoveryPartitions().getPartitionCount()
+                        || !getRecoveryPartitions().contains(m_partsLogical))
+                    {
+                    throw new java.io.IOException("Stored evidence requires active journal recovery");
+                    }
+                output.writeInt(STORED_MARKER);
+                m_partsLogical.writeExternal(output);
                 }
             }
 
@@ -23692,6 +23869,42 @@ public abstract class PartitionedService
                 }
             }
         
+        /**
+         * A delta could not be applied to this partition. Finish any bulk
+         * writes before releasing its storage. Called on the service thread.
+         */
+        public void invalidateBackup()
+            {
+            m_fInvalidBackup = true;
+            }
+
+        private boolean discardInvalidBackup()
+            {
+            if (!m_fInvalidBackup)
+                {
+                return false;
+                }
+            discardBackupAndUnblock();
+            return true;
+            }
+
+        /** Use the same recovery as a version gap that cannot be closed. */
+        private void discardBackupAndUnblock()
+            {
+            getService().discardBackupOwnership(getPartitionId());
+            for (Iterator iter = getDeferredBackups().iterator(); iter.hasNext(); )
+                {
+                BackupRequest msg = (BackupRequest) iter.next();
+                if (msg != null) // a hole has no waiting request
+                    {
+                    msg.forwardOrReply(msg);
+                    }
+                iter.remove();
+                }
+            }
+
+        private boolean m_fInvalidBackup;
+
         // Accessor for the property "BackupPolls"
         /**
          * Getter for property BackupPolls.<p>
@@ -25148,22 +25361,7 @@ public abstract class PartitionedService
                              + " has been delayed for over " + (service.getDeferredBackupTimeoutMillis() / 1000)
                              + " seconds; discarding the backup ownership.", 2);
                 
-                        // drop the partition backup and inform the primary
-                        service.discardBackupOwnership(nPartition);
-                
-                        // unblock any clients that are waiting on this partition
-                        for (Iterator iter = ctrlPartition.getDeferredBackups().iterator(); iter.hasNext(); )
-                            {
-                            // msgBackup will be null at each missing version "hole"
-                            BackupRequest msgBackup = (BackupRequest) iter.next();
-                            if (msgBackup != null)
-                                {
-                                // fwd or reply to the backup msg to allow the primary proceed
-                                msgBackup.forwardOrReply(msgBackup);
-                                }
-                
-                            iter.remove();
-                            }
+                        ctrlPartition.discardBackupAndUnblock();
                         }
                     }
                 else
@@ -28933,6 +29131,18 @@ public abstract class PartitionedService
                 setActiveManager(mgrActive = env.openActive());
                 setEventsManager(env.openEvents());
                 setBackupManager(env.openBackup());
+                JournalActivation activation = ((PartitionedService) get_Module()).getJournalActivation();
+                if (activation != null)
+                    {
+                    if (SafePersistenceWrappers.unwrap(mgrActive) instanceof JournalPersistenceManager active)
+                        {
+                        active.setJournalWriteGate(activation::acceptsFrames);
+                        }
+                    if (SafePersistenceWrappers.unwrap(getBackupManager()) instanceof JournalPersistenceManager backup)
+                        {
+                        backup.setJournalWriteGate(activation::acceptsFrames);
+                        }
+                    }
                 }
             return mgrActive;
             }

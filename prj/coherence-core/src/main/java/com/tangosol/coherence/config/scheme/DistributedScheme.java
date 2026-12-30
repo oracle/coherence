@@ -24,6 +24,7 @@ import com.tangosol.internal.net.service.grid.DefaultPartitionedCacheDependencie
 import com.tangosol.internal.net.service.grid.PartitionedCacheDependencies;
 import com.tangosol.internal.util.MaterializationConfig;
 import com.tangosol.net.CacheService;
+import com.tangosol.net.NamedCache;
 import com.tangosol.util.ObservableHashMap;
 
 import java.util.List;
@@ -62,6 +63,29 @@ public class DistributedScheme
         // the default BackingMapScheme is a LocalScheme
         m_schemeBackingMap = new BackingMapScheme();
         m_schemeBackingMap.setInnerScheme(new LocalScheme());
+        }
+
+    @Override
+    public NamedCache realizeCache(ParameterResolver resolver, MapBuilder.Dependencies dependencies)
+        {
+        validateValueCompression(resolver, dependencies.getCacheName());
+        return super.realizeCache(resolver, dependencies);
+        }
+
+    /**
+     * Reject an invalid policy before publishing a cache ID. An exception in
+     * the service configuration listener cannot be delivered to the caller.
+     *
+     * @param resolver  parameters for the cache mapping
+     * @param name      cache name or mapping pattern
+     */
+    public void validateValueCompression(ParameterResolver resolver, String name)
+        {
+        BackingMapScheme backing = getBackingMapScheme();
+        if (backing != null && backing.getValueCompression() != null)
+            {
+            backing.getValueCompression().validate(resolver, this, name);
+            }
         }
 
     // ----- ServiceScheme interface  ---------------------------------------

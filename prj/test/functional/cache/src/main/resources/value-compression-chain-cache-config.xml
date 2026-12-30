@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config"
+              xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>chain-values</cache-name>
+      <scheme-name>compressed</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>compressed</scheme-name>
+      <service-name>CompressionChain</service-name>
+      <reliable-transport>tmb</reliable-transport>
+      <thread-count system-property="test.compression.threads">4</thread-count>
+      <partition-count>257</partition-count>
+      <backup-count>2</backup-count>
+      <backing-map-scheme>
+        <partitioned system-property="test.compression.partitioned">true</partitioned>
+        <sliding-expiry system-property="test.compression.sliding">false</sliding-expiry>
+        <class-scheme>
+          <class-factory-name>cache.ValueCompressionChainTests</class-factory-name>
+          <method-name>createBackingMap</method-name>
+        </class-scheme>
+      </backing-map-scheme>
+      <autostart>true</autostart>
+      <async-backup system-property="test.compression.async">false</async-backup>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>

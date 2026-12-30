@@ -304,6 +304,15 @@ public class LocalCache
     */
     public synchronized Object remove(Object oKey)
         {
+        return removeInternal(oKey, false);
+        }
+
+    /**
+     * Remove the entry with the usual store and listener semantics.
+     * A blind removal needs no value conversion for its return.
+     */
+    protected synchronized Object removeInternal(Object oKey, boolean fBlind)
+        {
         // this method is only called as a result of a call from the cache
         // consumer, not from any internal eviction etc.
 
@@ -329,7 +338,7 @@ public class LocalCache
 
             entry.discard();
             removeEntryInternal(entry);
-            return entry.getValue();
+            return fBlind ? null : entry.getValue();
             }
         }
 
@@ -1777,7 +1786,7 @@ public class LocalCache
         for (Iterator iter = entrySet().iterator(); iter.hasNext(); )
             {
             LocalCache.Entry entry  = (LocalCache.Entry) iter.next();
-            int   cUnits = entry.calculateUnits(entry.getValue());
+            int   cUnits = entry.calculateUnits(entry.getInternalValue());
 
             // update both the entry unit count and total unit count
             entry.setUnits(cUnits);
@@ -2519,7 +2528,7 @@ public class LocalCache
             if (support != null && !support.isEmpty())
                 {
                 map.dispatchEvent(map.instantiateMapEvent(
-                        MapEvent.ENTRY_INSERTED, getKey(), null, getValue()));
+                        MapEvent.ENTRY_INSERTED, getKey(), null, getInternalValue()));
                 }
             }
 
@@ -2835,7 +2844,7 @@ public class LocalCache
                 if (map.hasListeners())
                     {
                     map.dispatchEvent(map.instantiateMapEvent(
-                            MapEvent.ENTRY_DELETED, getKey(), getValue(), null));
+                            MapEvent.ENTRY_DELETED, getKey(), getInternalValue(), null));
                     }
                 }
             }
@@ -2848,6 +2857,20 @@ public class LocalCache
         protected boolean isDiscarded()
             {
             return m_cUnits == -1;
+            }
+
+        /**
+         * Return the representation used by the unit calculator and event
+         * factory. A specialized entry can defer materializing the logical
+         * value until an event listener asks for it.
+         *
+         * @return the value for internal cache operations
+         *
+         * @since 27.01
+         */
+        protected Object getInternalValue()
+            {
+            return getValue();
             }
 
         /**

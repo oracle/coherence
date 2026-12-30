@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<coherence><cluster-config><persistence-environments>
+ <persistence-environment id="read-journal">
+  <persistence-mode>active-backup</persistence-mode><persistence-type>journal</persistence-type>
+  <active-directory system-property="reads.active"/>
+  <backup-directory system-property="reads.backup"/>
+  <snapshot-directory system-property="reads.snapshot"/>
+  <trash-directory system-property="reads.trash"/>
+ </persistence-environment>
+</persistence-environments></cluster-config></coherence>

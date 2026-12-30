@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+ <caching-scheme-mapping>
+  <cache-mapping><cache-name>pressure</cache-name><scheme-name>pressure</scheme-name></cache-mapping>
+ </caching-scheme-mapping>
+ <caching-schemes>
+  <distributed-scheme>
+   <scheme-name>pressure</scheme-name><service-name>CompressionPressure</service-name>
+   <serializer><instance><class-name>com.tangosol.io.pof.ConfigurablePofContext</class-name>
+    <init-params><init-param><param-type>string</param-type><param-value>compression-pressure-pof.xml</param-value></init-param></init-params>
+   </instance></serializer>
+   <thread-count>4</thread-count><partition-count>257</partition-count><backup-count>2</backup-count>
+   <backing-map-scheme><partitioned>false</partitioned>
+    <value-compression><enabled system-property="pressure.enabled">false</enabled></value-compression>
+    <read-write-backing-map-scheme>
+     <internal-cache-scheme><local-scheme><unit-calculator>BINARY</unit-calculator></local-scheme></internal-cache-scheme>
+     <cachestore-scheme><class-scheme><class-name>cache.CompressionPressureMember$Store</class-name></class-scheme></cachestore-scheme>
+     <write-delay>1h</write-delay>
+    </read-write-backing-map-scheme>
+   </backing-map-scheme>
+  </distributed-scheme>
+ </caching-schemes>
+</cache-config>

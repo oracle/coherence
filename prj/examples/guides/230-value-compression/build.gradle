@@ -1,0 +1,42 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+import groovy.xml.XmlSlurper
+
+plugins {
+    id 'application'
+}
+
+group = 'com.oracle.coherence.guides'
+version = coherenceVersion
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+def junitVersion = new XmlSlurper().parse(file('pom.xml')).properties.'junit.jupiter.version'.text()
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+dependencies {
+    implementation "${coherenceGroupId}:coherence:${coherenceVersion}"
+    testImplementation "org.junit.jupiter:junit-jupiter-api:${junitVersion}"
+    testImplementation "org.junit.jupiter:junit-jupiter-params:${junitVersion}"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${junitVersion}"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:${junitVersion.replaceFirst(/^5\./, '1.')}"
+}
+application {
+    mainClass = 'com.oracle.coherence.guides.compression.ValueCompressionExample'
+}
+test {
+    useJUnitPlatform()
+    maxParallelForks = 1
+}
+run {
+    systemProperty 'example.partitioned', providers.gradleProperty('examplePartitioned').getOrElse('false')
+    systemProperty 'example.streaming', providers.gradleProperty('exampleStreaming').getOrElse('false')
+}

@@ -8,6 +8,9 @@
 package com.tangosol.net.partition;
 
 
+import com.tangosol.internal.net.cache.CompressedLocalCache;
+import com.tangosol.internal.net.cache.ValueCompression;
+
 import com.tangosol.net.BackingMapManager;
 
 import com.tangosol.net.cache.ConfigurableCacheMap;
@@ -38,7 +41,7 @@ import static java.lang.Math.min;
 */
 public class ObservableSplittingBackingCache
         extends ObservableSplittingBackingMap
-        implements ConfigurableCacheMap
+        implements ConfigurableCacheMap, ValueCompression.JournalTarget
     {
     // ----- constructors ---------------------------------------------------
 
@@ -81,6 +84,22 @@ public class ObservableSplittingBackingCache
         {
         super.createPartition(nPid);
         Map map = super.getPartitionMap(nPid);
+        // Capability is advertised before this member necessarily owns any
+        // partitions. Never install an incompatible leaf behind that promise.
+        if (m_fStoredTransfer && (!(map instanceof CompressedLocalCache heap) || !heap.supportsStoredTransfer()))
+            {
+            super.destroyPartition(nPid);
+            throw new IllegalStateException("Incompatible stored-value partition " + nPid);
+            }
+        if (m_gate != null && map instanceof CompressedLocalCache leaf)
+            {
+            if (!java.util.Objects.equals(m_compressionPolicy.journalProfile(), leaf.getCompressionPolicy().journalProfile()))
+                {
+                super.destroyPartition(nPid);
+                throw new IllegalStateException("Incompatible compression policy for partition " + nPid);
+                }
+            leaf.setJournalWriteGate(m_gate);
+            }
         if (map instanceof ConfigurableCacheMap)
             {
             // configure the new cache
@@ -528,6 +547,35 @@ public class ObservableSplittingBackingCache
         }
 
 
+    /**
+     * Return whether the configured leaf can accept stored copies, even
+     * before the first primary partition has arrived.
+     *
+     * @return true if the cache supports stored transfers
+     * @since 27.01
+     */
+    public boolean supportsStoredTransfer()
+        {
+        return m_fStoredTransfer && !isTranslateEvents();
+        }
+
+    /**
+     * Prepare the destination of a direct write so that bypassing the
+     * logical put operation still honors partition capacity balancing.
+     *
+     * @param key    the entry key
+     * @param value  the value used to estimate the required capacity
+     *
+     * @return the owning partition cache
+     * @since 27.01
+     */
+    public ConfigurableCacheMap preparePartitionUpdate(Object key, Object value)
+        {
+        ConfigurableCacheMap cache = getPartitionCache(key);
+        prepareUpdate(cache, Collections.singletonMap(key, value));
+        return cache;
+        }
+
     // ----- ObservableSplittingBackingMap methods --------------------------
 
     /**
@@ -819,7 +867,9 @@ public class ObservableSplittingBackingCache
                     + (map == null ? "is null" : map.getClass().getName()
                     + " does not implement ConfigurableCacheMap"));
             }
+        m_compressionPolicy = map instanceof CompressedLocalCache leaf ? leaf.getCompressionPolicy() : null;
         m_clzPartitionMap = map.getClass();
+        m_fStoredTransfer = map instanceof CompressedLocalCache heap && heap.supportsStoredTransfer();
 
         bmm.releaseBackingMap(sName, map);
         }
@@ -1276,4 +1326,32 @@ public class ObservableSplittingBackingCache
     * The uniform type used by each partition map.
     */
     protected Class m_clzPartitionMap;
+
+    /** Whether all partition caches must accept stored values. */
+    private boolean m_fStoredTransfer;
+    private ValueCompression m_compressionPolicy;
+    private java.util.function.BooleanSupplier m_gate;
+
+    public ValueCompression getCompressionPolicy()
+        {
+        return m_compressionPolicy;
+        }
+
+    public boolean isCompressionActive()
+        {
+        return m_compressionPolicy != null && m_compressionPolicy.isEnabled()
+                && (m_gate == null || m_gate.getAsBoolean());
+        }
+
+    public void setJournalWriteGate(java.util.function.BooleanSupplier gate)
+        {
+        m_gate = gate;
+        for (Map map : getPartitionSplittingBackingMap().getMapArray().getBackingMaps())
+            {
+            if (map instanceof CompressedLocalCache heap)
+                {
+                heap.setJournalWriteGate(gate);
+                }
+            }
+        }
     }

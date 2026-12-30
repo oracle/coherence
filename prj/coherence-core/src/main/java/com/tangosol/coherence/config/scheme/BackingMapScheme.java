@@ -48,6 +48,26 @@ public class BackingMapScheme
         return bldrMap.realizeMap(resolver, dependencies);
         }
 
+    /**
+     * Set the cache-scoped policy for compressed values.
+     *
+     * @param scheme  expressions evaluated for each cache mapping
+     * @since 27.01
+     */
+    @Injectable("value-compression")
+    public void setValueCompression(ValueCompressionScheme scheme)
+        {
+        m_compression = scheme;
+        }
+
+    /** Return the configured policy, or null when omitted. */
+    public ValueCompressionScheme getValueCompression()
+        {
+        return m_compression;
+        }
+
+    private ValueCompressionScheme m_compression;
+
     // ----- BackingMapScheme methods  --------------------------------------
 
     /**

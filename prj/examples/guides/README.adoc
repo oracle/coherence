@@ -19,6 +19,13 @@ making them simple to build as stand-alone projects without needing to build the
 [PILLARS]
 ====
 [CARD]
+.Value Compression
+[link=examples/guides/230-value-compression/README.adoc]
+--
+Store compressible cache values more compactly and observe the per-cache management counters.
+--
+
+[CARD]
 .Bootstrap Coherence
 [link=examples/guides/050-bootstrap/README.adoc]
 --

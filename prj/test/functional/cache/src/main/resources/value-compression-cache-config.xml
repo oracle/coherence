@@ -1,0 +1,65 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config"
+              xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>compressed-values</cache-name>
+      <scheme-name>compressed</scheme-name>
+      <init-params>
+        <init-param>
+          <param-name>compress-values</param-name>
+          <param-value>true</param-value>
+        </init-param>
+      </init-params>
+    </cache-mapping>
+    <cache-mapping>
+      <cache-name>ordinary-values</cache-name>
+      <scheme-name>compressed</scheme-name>
+    </cache-mapping>
+    <cache-mapping>
+      <cache-name>mixed-values</cache-name>
+      <scheme-name>mixed</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>compressed</scheme-name>
+      <service-name>ValueCompression</service-name>
+      <partition-count>257</partition-count>
+      <backup-count>1</backup-count>
+      <backing-map-scheme>
+        <partitioned>false</partitioned>
+        <value-compression>
+          <enabled>{compress-values false}</enabled>
+          <codec>lz4</codec>
+          <minimum-size>1KB</minimum-size>
+          <minimum-saving>64B</minimum-saving>
+          <minimum-saving-percent>12.5</minimum-saving-percent>
+        </value-compression>
+        <local-scheme>
+          <unit-calculator>BINARY</unit-calculator>
+        </local-scheme>
+      </backing-map-scheme>
+      <autostart>true</autostart>
+      <async-backup system-property="test.compression.async">false</async-backup>
+    </distributed-scheme>
+    <distributed-scheme>
+      <scheme-name>mixed</scheme-name>
+      <scheme-ref>compressed</scheme-ref>
+      <backing-map-scheme>
+        <partitioned>false</partitioned>
+        <class-scheme>
+          <class-factory-name>cache.ValueCompressionTests</class-factory-name>
+          <method-name>createMixedBackingMap</method-name>
+        </class-scheme>
+      </backing-map-scheme>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>

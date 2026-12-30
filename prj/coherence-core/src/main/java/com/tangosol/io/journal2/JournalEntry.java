@@ -239,6 +239,7 @@ public class JournalEntry
 
         switch (bType)
             {
+            case TYPE_STORE_COMPRESSED:
             case TYPE_STORE:
                 {
                 int cbKey = JournalUtils.readInt(buffer, ofCursor);
@@ -445,6 +446,14 @@ public class JournalEntry
      * Store entry type.
      */
     public static final byte TYPE_STORE = 0x01;
+
+    /** A STORE with a versioned cache frame in the value field. */
+    public static final byte TYPE_STORE_COMPRESSED = 0x04;
+
+    static boolean isStore(byte type)
+        {
+        return type == TYPE_STORE || type == TYPE_STORE_COMPRESSED;
+        }
 
     /**
      * Erase entry type.

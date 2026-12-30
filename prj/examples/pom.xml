@@ -46,6 +46,7 @@
     <module>guides/200-federation</module>
     <module>guides/210-ssl</module>
     <module>guides/220-performance</module>
+    <module>guides/230-value-compression</module>
     <module>guides/460-topics</module>
     <module>guides/300-vector-store</module>
     <module>guides/510-executor</module>

@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+ <caching-scheme-mapping>
+  <cache-mapping><cache-name>default</cache-name><scheme-name>default</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>custom</cache-name><scheme-name>custom</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>journal-default</cache-name><scheme-name>journal-default</scheme-name></cache-mapping>
+  <cache-mapping><cache-name>journal-custom</cache-name><scheme-name>journal-custom</scheme-name></cache-mapping>
+ </caching-scheme-mapping>
+ <caching-schemes>
+  <distributed-scheme>
+   <scheme-name>default</scheme-name><service-name>CompressionFault</service-name>
+   <serializer><instance><class-name>com.tangosol.io.pof.ConfigurablePofContext</class-name>
+    <init-params><init-param><param-type>String</param-type><param-value>compression-fault-pof.xml</param-value></init-param></init-params>
+   </instance></serializer>
+   <reliable-transport>datagram</reliable-transport>
+   <partition-count>257</partition-count><backup-count>2</backup-count>
+   <backing-map-scheme><partitioned system-property="fault.partitioned">true</partitioned>
+    <value-compression><enabled system-property="fault.compressed">true</enabled><streaming-writes>true</streaming-writes></value-compression>
+    <local-scheme><unit-calculator>BINARY</unit-calculator></local-scheme>
+   </backing-map-scheme>
+   <partitioned-quorum-policy-scheme><read-quorum>2</read-quorum><write-quorum>2</write-quorum></partitioned-quorum-policy-scheme>
+  </distributed-scheme>
+  <distributed-scheme><scheme-name>custom</scheme-name><scheme-ref>default</scheme-ref>
+   <compressor><instance><class-name>cache.CompressionFaultMember$TaggedDelta</class-name></instance></compressor>
+  </distributed-scheme>
+  <distributed-scheme><scheme-name>journal-default</scheme-name><scheme-ref>default</scheme-ref>
+   <backup-storage><type>journal</type></backup-storage>
+   <backing-map-scheme><value-compression><enabled>true</enabled></value-compression><journal-scheme/></backing-map-scheme>
+   <persistence><environment>fault-journal</environment></persistence>
+  </distributed-scheme>
+  <distributed-scheme><scheme-name>journal-custom</scheme-name><scheme-ref>journal-default</scheme-ref>
+   <compressor><instance><class-name>cache.CompressionFaultMember$TaggedDelta</class-name></instance></compressor>
+  </distributed-scheme>
+ </caching-schemes>
+</cache-config>

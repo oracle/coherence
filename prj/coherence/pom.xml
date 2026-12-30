@@ -115,6 +115,12 @@
 
     <!-- optional dependencies -->
 
+    <dependency>
+      <groupId>at.yawk.lz4</groupId>
+      <artifactId>lz4-java</artifactId>
+      <optional>true</optional>
+    </dependency>
+
     <!-- Jakarta Activation API -->
     <dependency>
       <groupId>jakarta.activation</groupId>
@@ -348,6 +354,7 @@
                   <include>org.ow2.asm:asm-util</include>
                   <include>io.github.classgraph:classgraph</include>
                   <include>it.unimi.dsi:fastutil-core</include>
+                  <include>at.yawk.lz4:lz4-java</include>
                   <include>com.sleepycat:je</include>
                   <include>${coherence.group.id}:coherence-discovery</include>
                   <include>${coherence.group.id}:coherence-core</include>
@@ -384,8 +391,29 @@
                     <exclude>com/sleepycat/je/utilint/JVMSystemUtils*</exclude>
                   </excludes>
                 </filter>
+                <!-- Keep the Java block codec private. Do not ship JNI binaries or unsafe codecs. -->
+                <filter>
+                  <artifact>at.yawk.lz4:lz4-java</artifact>
+                  <includes>
+                    <include>net/jpountz/lz4/*.class</include>
+                    <include>net/jpountz/util/*.class</include>
+                  </includes>
+                  <excludes>
+                    <!-- LZ4Factory's signatures reference the FastReset Java types.
+                         Retain those types and their linkage without any native binaries. -->
+                    <exclude>**/LZ4JNICompressor.class</exclude>
+                    <exclude>**/LZ4HCJNICompressor.class</exclude>
+                    <exclude>**/LZ4JNI*Decompressor.class</exclude>
+                    <exclude>**/*Unsafe*</exclude>
+                    <exclude>**/*Stream*</exclude>
+                  </excludes>
+                </filter>
               </filters>
               <relocations>
+                <relocation>
+                  <pattern>net.jpountz</pattern>
+                  <shadedPattern>com.tangosol.internal.jpountz</shadedPattern>
+                </relocation>
                 <relocation>
                   <pattern>it.unimi.dsi.fastutil</pattern>
                   <shadedPattern>com.tangosol.internal.fastutil</shadedPattern>
@@ -477,6 +505,7 @@
                     !com.tangosol.internal.health.*;
                     !com.tangosol.internal.http.*;
                     !com.tangosol.internal.io.*;
+                    !com.tangosol.internal.jpountz.*;
                     !com.tangosol.internal.management.*;
                     !com.tangosol.internal.metrics.*;
                     !com.tangosol.internal.net.*;
@@ -502,6 +531,10 @@
                 <exclusion>
                   <groupId>io.github.classgraph</groupId>
                   <artifactId>classgraph</artifactId>
+                </exclusion>
+                <exclusion>
+                  <groupId>at.yawk.lz4</groupId>
+                  <artifactId>lz4-java</artifactId>
                 </exclusion>
                 <!-- can't exclude ASM, because it's required by org.graalvm.js -->
               </exclusions>

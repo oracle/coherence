@@ -1790,6 +1790,17 @@ public class BinaryMap
     // From interface: com.tangosol.net.NamedCache
     public Object get(Object oKey)
         {
+        return get(oKey, false);
+        }
+
+    /** Logical buffer response for the object view; the binary view stays binary. */
+    public com.tangosol.io.ReadBuffer getReadBuffer(Object key)
+        {
+        return (com.tangosol.io.ReadBuffer) get(key, true);
+        }
+
+    private Object get(Object oKey, boolean readBuffer)
+        {
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
         // import com.tangosol.util.Binary;
 
@@ -1817,11 +1828,23 @@ public class BinaryMap
                     }
 
                 msg.setToMemberSet(status.getOwnerSet());
+                msg.setReadBufferRequested(readBuffer
+                        && service.supportsStreamingReads(service.getServiceMemberSet()
+                                .getMember(status.getOwnerSet().getFirstId())));
 
                 Object oResponse = service.poll(msg);
 
                 if (checkResponse(msg, oResponse))
                     {
+                    if (oResponse instanceof Object[] framed)
+                        {
+                        if (!msg.isReadBufferRequested() || framed.length != 1 || !(framed[0] instanceof Binary))
+                            {
+                            throw new IllegalStateException("Unnegotiated or invalid compressed GET response");
+                            }
+                        return com.tangosol.internal.net.cache.ValueCompression.ENABLED
+                                .readCompressedBuffer((Binary) framed[0]);
+                        }
                     return (Binary) oResponse;
                     }
 
@@ -3412,6 +3435,18 @@ public class BinaryMap
      */
     public Object put(Object oKey, Object oValue, long cMillis, boolean fReturn)
         {
+        return put(oKey, oValue, cMillis, fReturn, null);
+        }
+
+    /** Object view only: serialize once after selecting the first actual owner. */
+    public Object putObject(Object key, Object value, long expiry, com.tangosol.io.Serializer serializer)
+        {
+        return put(key, value, expiry, true, serializer);
+        }
+
+    private Object put(Object oKey, Object oValue, long cMillis, boolean fReturn,
+                       com.tangosol.io.Serializer serializer)
+        {
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
         // import com.tangosol.util.Binary;
 
@@ -3422,7 +3457,10 @@ public class BinaryMap
         try
             {
             Binary binKey   = (Binary) oKey;
-            Binary binValue = (Binary) oValue;
+            Binary binValue = serializer == null ? (Binary) oValue : null;
+            com.tangosol.internal.net.cache.ValueCompression.StoredValue stored = null;
+            String producerPolicy = null;
+            boolean serialized = serializer == null;
 
             PartitionedCache.PutRequest msg =
                     (PartitionedCache.PutRequest) service.instantiateMessage("PutRequest");
@@ -3442,6 +3480,46 @@ public class BinaryMap
                     }
 
                 msg.setToMemberSet(status.getOwnerSet());
+                String policy = service.getWritePolicy(service.getServiceMemberSet()
+                        .getMember(status.getOwnerSet().getFirstId()), getCacheId());
+                if (!serialized)
+                    {
+                    if (policy != null && serializer instanceof com.tangosol.io.pof.PofContext
+                            && !(oValue instanceof com.tangosol.util.ExternalizableHelper.DecorationAware))
+                        {
+                        stored = com.tangosol.internal.net.cache.ValueCompression.fromWritePolicy(policy)
+                                .serialize(oValue, serializer);
+                        if (com.tangosol.util.ExternalizableHelper.isDecorated(stored.binary()))
+                            {
+                            // decoration-aware replacements may have changed the completed buffer
+                            binValue = stored.logical();
+                            stored = null;
+                            }
+                        else
+                            {
+                            producerPolicy = policy;
+                            }
+                        }
+                    else
+                        {
+                        binValue = com.tangosol.util.ExternalizableHelper.toBinary(oValue, serializer);
+                        }
+                    serialized = true;
+                    }
+                if (stored != null && java.util.Objects.equals(producerPolicy, policy))
+                    {
+                    msg.setValue(stored.binary());
+                    msg.setWritePolicy(policy, stored.isCompressed());
+                    }
+                else
+                    {
+                    if (binValue == null && stored != null)
+                        {
+                        binValue = stored.logical();
+                        }
+                    msg.setValue(binValue);
+                    msg.setWritePolicy(null, false);
+                    }
 
                 Object oResponse = service.poll(msg);
 

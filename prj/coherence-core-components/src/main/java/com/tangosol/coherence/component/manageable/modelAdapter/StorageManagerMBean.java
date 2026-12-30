@@ -290,6 +290,82 @@ public class StorageManagerMBean
                 });
             }
 
+        mapInfo.put("CompressionCount", new Object[]
+            {
+            "Completed local compression attempts, including failures, since statistics were reset.", "getCompressionCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionAcceptedCount", new Object[]
+            {
+            "Local compression attempts retained as frames since statistics were reset.", "getCompressionAcceptedCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionRejectedCount", new Object[]
+            {
+            "Local compression attempts rejected for insufficient savings since statistics were reset.", "getCompressionRejectedCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionSkippedCount", new Object[]
+            {
+            "Values bypassing the codec because compression is disabled or size/savings thresholds exclude them, since reset.", "getCompressionSkippedCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionDeferredCount", new Object[]
+            {
+            "Writes kept raw while journal writer agreement is pending, since statistics were reset.", "getCompressionDeferredCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionInputBytes", new Object[]
+            {
+            "Logical payload bytes in completed successful or rejected local compression attempts since reset. Not resident heap.", "getCompressionInputBytes", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionOutputBytes", new Object[]
+            {
+            "Output payload bytes for those attempts, including frame overhead or raw fallback, since reset. Not resident heap.", "getCompressionOutputBytes", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionReceivedCount", new Object[]
+            {
+            "Validated compressed producer PUT values accepted by this owner since statistics were reset. Does not count backup copies.", "getCompressionReceivedCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("DecompressionCount", new Object[]
+            {
+            "Full serialized-binary materializations of this primary cache incarnation's stored versions since reset, including deferred consumers.", "getDecompressionCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("DecompressionBlockCount", new Object[]
+            {
+            "Blocks materialized from those versions since reset, including full-value and streaming reads and literal blocks.", "getDecompressionBlockCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionFailureCount", new Object[]
+            {
+            "Local compression attempts that threw a codec/runtime failure since statistics were reset.", "getCompressionFailureCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("DecompressionFailureCount", new Object[]
+            {
+            "Block materializations that failed since statistics were reset.", "getDecompressionFailureCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionValidationFailureCount", new Object[]
+            {
+            "Frames rejected by this cache policy's validation since statistics were reset. Protocol rejection before cache attribution is excluded.", "getCompressionValidationFailureCount", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("CompressionState", new Object[]
+            {
+            "Primary cache compression state: NotConfigured, Disabled, Waiting, Active, or Unavailable for an older/unavailable owner.",
+            "getCompressionState", null, "Ljava/lang/String;", "rest.collector=set",
+            });
+        mapInfo.put("CompressionSavings", new Object[]
+            {
+            "Fraction of input bytes saved by local compression attempts since reset (zero without input). Aggregate input/output bytes to compute cluster savings; do not average member ratios.",
+            "getCompressionSavings", null, "D", "rest.collector=list,metrics.value=_default",
+            });
+
         // property ContinuousAggregationRegistrationCount
             {
             mapInfo.put("ContinuousAggregationRegistrationCount", new Object[]
@@ -1261,6 +1337,81 @@ public class StorageManagerMBean
         return null;
         }
     
+    public long getCompressionCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionAcceptedCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionRejectedCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionSkippedCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionDeferredCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionInputBytes()
+        {
+        return 0L;
+        }
+
+    public long getCompressionOutputBytes()
+        {
+        return 0L;
+        }
+
+    public long getCompressionReceivedCount()
+        {
+        return 0L;
+        }
+
+    public long getDecompressionCount()
+        {
+        return 0L;
+        }
+
+    public long getDecompressionBlockCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionFailureCount()
+        {
+        return 0L;
+        }
+
+    public long getDecompressionFailureCount()
+        {
+        return 0L;
+        }
+
+    public long getCompressionValidationFailureCount()
+        {
+        return 0L;
+        }
+
+    public String getCompressionState()
+        {
+        return "Unavailable";
+        }
+
+    public double getCompressionSavings()
+        {
+        return 0.0;
+        }
+
     /**
      * Reset the storage statistics.  This method does not reset the
     * EvictionCount, InsertCount or RemoveCount attributes.
