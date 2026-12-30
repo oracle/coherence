@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 package com.tangosol.util.processor;
 
@@ -95,21 +95,39 @@ public class StreamingAsynchronousProcessor<K, V, R>
     @Override
     public void onResult(Map.Entry<K, R> entry)
         {
-        f_onPartial.accept(entry);
+        try
+            {
+            f_onPartial.accept(entry);
+            }
+        catch (Throwable failure)
+            {
+            onException(failure);
+            }
         }
 
     @Override
     public void onException(Throwable eReason)
         {
+        m_failure = eReason;
         }
 
     @Override
     public void onComplete()
         {
-        complete(() -> null);
+        Throwable failure = m_failure;
+        if (failure == null)
+            {
+            complete(() -> null);
+            }
+        else
+            {
+            completeExceptionally(failure);
+            }
         }
 
     // ---- data members ----------------------------------------------------
+
+    private volatile Throwable m_failure;
 
     /**
      * The user-provided callback that will be invoked for each partial result.
