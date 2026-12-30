@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -870,7 +870,9 @@ public class CacheModel
         // import com.tangosol.net.cache.ConfigurableCacheMap;
         
         ConfigurableCacheMap cache = get_ConfigurableCache();
-        return cache == null ? -1 : (long) cache.getUnits() * cache.getUnitFactor();
+        int cUnits      = cache == null ? -1 : cache.getUnits();
+        int nUnitFactor = cache == null ? -1 : cache.getUnitFactor();
+        return cUnits < 0 || nUnitFactor < 0 ? -1L : (long) cUnits * nUnitFactor;
         }
     
     // Accessor for the property "MemoryUnits"
@@ -944,7 +946,8 @@ public class CacheModel
         
         mapSnapshot.put("UnitFactor", Base.makeInteger(nUnitFactor));
         mapSnapshot.put("Units", Base.makeInteger(cUnits));
-        mapSnapshot.put("UnitsBytes", Base.makeLong((long) cUnits * nUnitFactor));
+        mapSnapshot.put("UnitsBytes", Base.makeLong(cUnits < 0 || nUnitFactor < 0
+                ? -1L : (long) cUnits * nUnitFactor));
         }
     
     // Accessor for the property "_BackingMapRef"
