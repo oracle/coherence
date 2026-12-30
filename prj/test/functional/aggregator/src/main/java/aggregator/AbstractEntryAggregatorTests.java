@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -338,6 +338,72 @@ public abstract class AbstractEntryAggregatorTests
 
         oResult = cache.aggregate(AlwaysFilter.INSTANCE, agent);
         assertTrue("Result=" + oResult, equals(oResult, 10.0D));
+        }
+
+    /**
+    * Verify maximum aggregation for non-positive and special floating-point values.
+    */
+    @Test
+    public void doubleMaxFloatingPointBoundaries()
+        {
+        NamedCache cache = getNamedCache();
+        double[][] aadValues =
+            {
+            {-2.5, -1.0}, {-0.0}, {0.0}, {-0.0, 0.0}, {0.0, -0.0},
+            {Double.NEGATIVE_INFINITY}, {Double.NEGATIVE_INFINITY, -2.5},
+            {Double.NaN, -2.5}, {-2.5, Double.NaN}, {-Double.MIN_VALUE}
+            };
+        double[] adExpected =
+            {
+            -1.0, -0.0, 0.0, 0.0, 0.0, Double.NEGATIVE_INFINITY, -2.5,
+            Double.NaN, Double.NaN, -Double.MIN_VALUE
+            };
+
+        for (int nCase = 0; nCase < aadValues.length; nCase++)
+            {
+            cache.clear();
+            Map<Integer, Double> map = new HashMap<>();
+            for (int i = 0; i < 64; i++)
+                {
+                double[] adValues = aadValues[nCase];
+                map.put(i, adValues[i % adValues.length]);
+                }
+            cache.putAll(map);
+
+            DoubleMax aggregator = new DoubleMax(IdentityExtractor.INSTANCE);
+            Number result = (Number) cache.aggregate(AlwaysFilter.INSTANCE, aggregator);
+            assertEquals("filter case " + nCase, Double.doubleToLongBits(adExpected[nCase]),
+                    Double.doubleToLongBits(result.doubleValue()));
+            result = (Number) cache.aggregate(map.keySet(), aggregator);
+            assertEquals("keys case " + nCase, Double.doubleToLongBits(adExpected[nCase]),
+                    Double.doubleToLongBits(result.doubleValue()));
+            }
+        }
+
+    /**
+    * Verify negative and zero maxima within independently reduced groups.
+    */
+    @Test
+    public void doubleMaxNegativeGroups()
+        {
+        NamedCache cache = getNamedCache();
+        Map<Integer, Double> map = new HashMap<>();
+        double[] adValues = {-2.5, -1.0, -0.0, 0.0};
+        for (int i = 0; i < 64; i++)
+            {
+            map.put(i, adValues[i % adValues.length]);
+            }
+        cache.putAll(map);
+
+        GroupAggregator aggregator = GroupAggregator.createInstance(IdentityExtractor.INSTANCE,
+                new DoubleMax(IdentityExtractor.INSTANCE));
+        Map result = (Map) cache.aggregate(AlwaysFilter.INSTANCE, aggregator);
+        assertEquals(adValues.length, result.size());
+        for (double dValue : adValues)
+            {
+            assertEquals(Double.doubleToLongBits(dValue),
+                    Double.doubleToLongBits(((Number) result.get(dValue)).doubleValue()));
+            }
         }
 
     /**
