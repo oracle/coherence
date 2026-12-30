@@ -8,10 +8,12 @@ package com.tangosol.coherence.config.scheme;
 
 import com.oracle.coherence.common.util.MemorySize;
 
+import com.tangosol.coherence.config.builder.InstanceBuilder;
 import com.tangosol.coherence.config.builder.MapBuilder;
 import com.tangosol.coherence.config.builder.NamedEventInterceptorBuilder;
 import com.tangosol.coherence.config.builder.ParameterizedBuilder;
 
+import com.tangosol.config.ConfigurationException;
 import com.tangosol.config.annotation.Injectable;
 import com.tangosol.config.expression.Expression;
 import com.tangosol.config.expression.LiteralExpression;
@@ -20,7 +22,9 @@ import com.tangosol.config.expression.ParameterResolver;
 import com.tangosol.internal.net.service.grid.DefaultPartitionedCacheDependencies;
 
 import com.tangosol.internal.net.service.grid.PartitionedCacheDependencies;
+import com.tangosol.internal.util.MaterializationConfig;
 import com.tangosol.net.CacheService;
+import com.tangosol.util.ObservableHashMap;
 
 import java.util.List;
 import java.util.Map;
@@ -127,6 +131,67 @@ public class DistributedScheme
         }
 
     // ----- DistributedScheme methods --------------------------------------
+
+    /**
+     * Set the cache-specific materialization expression. A missing element
+     * disables materialization; an empty one enables lazy, unlimited retention.
+     *
+     * @param expression  settings to resolve for each cache
+     */
+    @Injectable("materialization-cache")
+    public void setMaterializationCache(Expression<MaterializationConfig> expression)
+        {
+        m_exprMaterialization = expression;
+        }
+
+    /** @return whether this scheme has opted into materialization */
+    public boolean isMaterializationEnabled()
+        {
+        return m_exprMaterialization != null;
+        }
+
+    /**
+     * Resolve settings without allocating a budget on the shared scheme.
+     *
+     * @param resolver  the cache's parameter resolver
+     * @return resolved settings, or null if disabled
+     */
+    public MaterializationConfig getMaterializationCache(ParameterResolver resolver)
+        {
+        if (m_exprMaterialization == null)
+            {
+            return null;
+            }
+
+        BackingMapScheme backing = getBackingMapScheme();
+        CachingScheme    inner   = backing.getInnerScheme();
+        boolean heap = inner instanceof ClassScheme scheme
+                && scheme.getCustomBuilder() instanceof InstanceBuilder<?> builder
+                && ObservableHashMap.class.getName().equals(builder.getClassName().evaluate(resolver));
+
+        if (!supportsMaterialization()
+                || !(heap || inner instanceof JournalScheme) || backing.isPartitioned(resolver, false)
+                || backing.isSlidingExpiry(resolver) || backing.getStorageAccessAuthorizer() != null)
+            {
+            throw new ConfigurationException("Unsupported backing-map-scheme for materialization-cache",
+                    "Use an unpartitioned ObservableHashMap or journal-scheme without sliding expiry or a storage authorizer.");
+            }
+        return m_exprMaterialization.evaluate(resolver);
+        }
+
+    // service types sharing distributed configuration must opt in explicitly
+    boolean supportsMaterialization()
+        {
+        return CacheService.TYPE_DISTRIBUTED.equals(getServiceType());
+        }
+
+    @Override
+    protected void validate(ParameterResolver resolver)
+        {
+        super.validate(resolver);
+        // reject invalid mappings before creating a service or publishing a cache id
+        getMaterializationCache(resolver);
+        }
 
     /**
      * Return the {@link BackupMapConfig} which is used to configure
@@ -465,6 +530,9 @@ public class DistributedScheme
      * The backing map scheme.
      */
     private BackingMapScheme m_schemeBackingMap;
+
+    /** Resolved per named cache, not per service. */
+    private Expression<MaterializationConfig> m_exprMaterialization;
 
     /**
      * The backup map configuration.

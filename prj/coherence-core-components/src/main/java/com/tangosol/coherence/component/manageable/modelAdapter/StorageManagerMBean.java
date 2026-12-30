@@ -132,6 +132,127 @@ public class StorageManagerMBean
     protected java.util.Map get_PropertyInfo()
         {
         java.util.Map mapInfo = super.get_PropertyInfo();
+
+        mapInfo.put("MaterializationCacheEnabled", new Object[]
+            {
+            "Whether materialization is configured and active.",
+            "isMaterializationCacheEnabled", null, "Z",
+            "rest.collector=set",
+            });
+        mapInfo.put("MaterializationCachePopulation", new Object[]
+            {
+            "Configured population policy: disabled, lazy or eager.",
+            "getMaterializationCachePopulation", null, "Ljava/lang/String;",
+            "rest.collector=set",
+            });
+        mapInfo.put("MaterializationCacheLimited", new Object[]
+            {
+            "Whether a finite local budget is enforced.",
+            "isMaterializationCacheLimited", null, "Z",
+            "rest.collector=set",
+            });
+        mapInfo.put("MaterializationCacheHighUnits", new Object[]
+            {
+            "Current local limit, or zero if unlimited or disabled.",
+            "getMaterializationCacheHighUnits", null, "J",
+            "rest.collector=set",
+            });
+        mapInfo.put("MaterializationCacheUnitCalculator", new Object[]
+            {
+            "Logical units: fixed, binary estimate, custom or disabled.",
+            "getMaterializationCacheUnitCalculator", null, "Ljava/lang/String;",
+            "rest.collector=set",
+            });
+        mapInfo.put("MaterializationCacheSize", new Object[]
+            {
+            "Ready primary values, excluding reservations.",
+            "getMaterializationCacheSize", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheUnits", new Object[]
+            {
+            "Current logical weight (entry count when unlimited).",
+            "getMaterializationCacheUnits", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheWarmingPartitions", new Object[]
+            {
+            "Partitions remaining in the active local scan, including the current partition.",
+            "getMaterializationCacheWarmingPartitions", null, "I",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheWarmupFailures", new Object[]
+            {
+            "Background population failures.",
+            "getMaterializationCacheWarmupFailures", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheEvictions", new Object[]
+            {
+            "Capacity removals, including resize.",
+            "getMaterializationCacheEvictions", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheRejections", new Object[]
+            {
+            "Admission attempts rejected by the budget or calculator.",
+            "getMaterializationCacheRejections", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheHits", new Object[]
+            {
+            "Demand accesses served by a shared value or successful private copy.",
+            "getMaterializationCacheHits", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheMisses", new Object[]
+            {
+            "Demand lookups requiring conversion; excludes warm-up and bypasses.",
+            "getMaterializationCacheMisses", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheBypasses", new Object[]
+            {
+            "Skipped lookups at materialization entry points, including full-budget scan skips.",
+            "getMaterializationCacheBypasses", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheAdmissions", new Object[]
+            {
+            "Successful fills, including background population.",
+            "getMaterializationCacheAdmissions", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheInvalidations", new Object[]
+            {
+            "Ready values invalidated by individual data changes.",
+            "getMaterializationCacheInvalidations", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheCancelledFills", new Object[]
+            {
+            "Completed conversions that lost their reservation before publication.",
+            "getMaterializationCacheCancelledFills", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheCopies", new Object[]
+            {
+            "Successful writable copies.",
+            "getMaterializationCacheCopies", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCacheCopyFailures", new Object[]
+            {
+            "Failed or invalid copies requiring private conversion.",
+            "getMaterializationCacheCopyFailures", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
+        mapInfo.put("MaterializationCachePrivateConversions", new Object[]
+            {
+            "Writable fallbacks to ordinary deserialization.",
+            "getMaterializationCachePrivateConversions", null, "J",
+            "rest.collector=sum,metrics.value=_default",
+            });
         
         // property EventInterceptorInfo
             {
@@ -526,6 +647,25 @@ public class StorageManagerMBean
     protected java.util.Map get_MethodInfo()
         {
         java.util.Map mapInfo = super.get_MethodInfo();
+
+        mapInfo.put("clearMaterializationCache()", new Object[]
+            {
+            "Cancel outstanding work and discard derived values only.",
+            "clearMaterializationCache", "V",
+            new String[] {}, new String[] {}, null,
+            });
+        mapInfo.put("warmUpMaterializationCache()", new Object[]
+            {
+            "Schedule a local scan without changing the population policy.",
+            "warmUpMaterializationCache", "V",
+            new String[] {}, new String[] {}, null,
+            });
+        mapInfo.put("resizeMaterializationCache(J)", new Object[]
+            {
+            "Resize the finite local budget to a positive number of units.",
+            "resizeMaterializationCache", "V",
+            new String[] {"highUnits"}, new String[] {"J"}, null,
+            });
         
         // behavior resetStatistics()
             {
@@ -641,6 +781,141 @@ public class StorageManagerMBean
     public long getEvictionCount()
         {
         return 0L;
+        }
+
+    /** Whether materialization is configured and active. */
+    public boolean isMaterializationCacheEnabled()
+        {
+        return false;
+        }
+
+    /** Configured population policy: disabled, lazy or eager. */
+    public String getMaterializationCachePopulation()
+        {
+        return "disabled";
+        }
+
+    /** Whether a finite local budget is enforced. */
+    public boolean isMaterializationCacheLimited()
+        {
+        return false;
+        }
+
+    /** Current local limit, or zero if unlimited or disabled. */
+    public long getMaterializationCacheHighUnits()
+        {
+        return 0L;
+        }
+
+    /** Logical units: fixed, binary estimate, custom or disabled. */
+    public String getMaterializationCacheUnitCalculator()
+        {
+        return "disabled";
+        }
+
+    /** Ready primary values, excluding reservations. */
+    public long getMaterializationCacheSize()
+        {
+        return 0L;
+        }
+
+    /** Current logical weight (entry count when unlimited). */
+    public long getMaterializationCacheUnits()
+        {
+        return 0L;
+        }
+
+    /** Partitions remaining in the active local scan, including the current partition. */
+    public int getMaterializationCacheWarmingPartitions()
+        {
+        return 0;
+        }
+
+    /** Background population failures. */
+    public long getMaterializationCacheWarmupFailures()
+        {
+        return 0L;
+        }
+
+    /** Capacity removals, including resize. */
+    public long getMaterializationCacheEvictions()
+        {
+        return 0L;
+        }
+
+    /** Admission attempts rejected by the budget or calculator. */
+    public long getMaterializationCacheRejections()
+        {
+        return 0L;
+        }
+
+    /** Demand accesses served by a shared value or successful private copy. */
+    public long getMaterializationCacheHits()
+        {
+        return 0L;
+        }
+
+    /** Demand lookups requiring conversion; excludes warm-up and bypasses. */
+    public long getMaterializationCacheMisses()
+        {
+        return 0L;
+        }
+
+    /** Skipped lookups at materialization entry points, including full-budget scan skips. */
+    public long getMaterializationCacheBypasses()
+        {
+        return 0L;
+        }
+
+    /** Successful fills, including background population. */
+    public long getMaterializationCacheAdmissions()
+        {
+        return 0L;
+        }
+
+    /** Ready values invalidated by individual data changes. */
+    public long getMaterializationCacheInvalidations()
+        {
+        return 0L;
+        }
+
+    /** Completed conversions that lost their reservation before publication. */
+    public long getMaterializationCacheCancelledFills()
+        {
+        return 0L;
+        }
+
+    /** Successful writable copies. */
+    public long getMaterializationCacheCopies()
+        {
+        return 0L;
+        }
+
+    /** Failed or invalid copies requiring private conversion. */
+    public long getMaterializationCacheCopyFailures()
+        {
+        return 0L;
+        }
+
+    /** Writable fallbacks to ordinary deserialization. */
+    public long getMaterializationCachePrivateConversions()
+        {
+        return 0L;
+        }
+
+    /** Cancel outstanding work and discard derived values only. */
+    public void clearMaterializationCache()
+        {
+        }
+
+    /** Schedule a local scan without changing the population policy. */
+    public void warmUpMaterializationCache()
+        {
+        }
+
+    /** Resize the finite local budget to a positive number of units. */
+    public void resizeMaterializationCache(long highUnits)
+        {
         }
 
     /** Return the number of registered continuous aggregations. */

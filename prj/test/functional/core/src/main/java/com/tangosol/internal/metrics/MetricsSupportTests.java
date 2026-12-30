@@ -642,6 +642,21 @@ public class MetricsSupportTests
                                     "Coherence.StorageManager.ListenerRegistrations",
                                     "Coherence.StorageManager.LocksGranted",
                                     "Coherence.StorageManager.LocksPending",
+                                    "Coherence.StorageManager.MaterializationCacheAdmissions",
+                                    "Coherence.StorageManager.MaterializationCacheBypasses",
+                                    "Coherence.StorageManager.MaterializationCacheCancelledFills",
+                                    "Coherence.StorageManager.MaterializationCacheCopies",
+                                    "Coherence.StorageManager.MaterializationCacheCopyFailures",
+                                    "Coherence.StorageManager.MaterializationCacheEvictions",
+                                    "Coherence.StorageManager.MaterializationCacheHits",
+                                    "Coherence.StorageManager.MaterializationCacheInvalidations",
+                                    "Coherence.StorageManager.MaterializationCacheMisses",
+                                    "Coherence.StorageManager.MaterializationCachePrivateConversions",
+                                    "Coherence.StorageManager.MaterializationCacheRejections",
+                                    "Coherence.StorageManager.MaterializationCacheSize",
+                                    "Coherence.StorageManager.MaterializationCacheUnits",
+                                    "Coherence.StorageManager.MaterializationCacheWarmingPartitions",
+                                    "Coherence.StorageManager.MaterializationCacheWarmupFailures",
                                     "Coherence.StorageManager.MaxQueryDurationMillis",
                                     "Coherence.StorageManager.NonOptimizedQueryCount",
                                     "Coherence.StorageManager.NonOptimizedQueryTotalMillis",
@@ -650,6 +665,11 @@ public class MetricsSupportTests
                                     "Coherence.StorageManager.QueryContentionCount",
                                     "Coherence.StorageManager.ClearCount",
                                     "Coherence.StorageManager.RemoveCount");
+
+        adapter.getMetrics().stream()
+                .filter(metric -> metric.getName().startsWith("Coherence.StorageManager.MaterializationCache"))
+                .forEach(metric -> assertThat("Disabled materialization metric " + metric.getName(),
+                        ((Number) metric.getValue()).longValue(), is(0L)));
         }
 
     @Test

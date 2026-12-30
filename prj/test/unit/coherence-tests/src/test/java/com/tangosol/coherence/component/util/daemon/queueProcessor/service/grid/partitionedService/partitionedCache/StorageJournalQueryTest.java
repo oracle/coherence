@@ -18,6 +18,8 @@ import com.tangosol.net.partition.ObservableSplittingBackingMap;
 import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.persistence.journal.JournalBackingMap;
 import com.tangosol.util.Binary;
+import com.tangosol.util.Copyable;
+import com.tangosol.util.ValueCopier;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
 import com.tangosol.util.Processors;
@@ -66,6 +68,293 @@ public class StorageJournalQueryTest
         when(map.containsKey(SECOND)).thenReturn(true);
         when(map.get(FIRST)).thenReturn(VALUE);
         when(map.get(SECOND)).thenReturn(toBinary(22L));
+        }
+
+    private void enable(boolean immutable, ValueCopier copier)
+        {
+        try
+            {
+            var method = Storage.class.getDeclaredMethod("enableMaterialization", boolean.class, ValueCopier.class,
+                    com.tangosol.internal.util.Materializations.Budget.class, boolean.class);
+            method.setAccessible(true);
+            method.invoke(storage, immutable, copier, null, false);
+            }
+        catch (java.lang.reflect.InvocationTargetException e)
+            {
+            throw (RuntimeException) e.getCause();
+            }
+        catch (ReflectiveOperationException e)
+            {
+            throw new AssertionError(e);
+            }
+        }
+
+    @Test
+    public void rejectExistingAcceleratorBeforeStartingRetention()
+        {
+        var accelerator = new com.tangosol.util.extractor.DeserializationAccelerator();
+        storage.getIndexExtractorMap().put(accelerator, null);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> enable(false, null));
+        assertTrue(error.getMessage().contains("materialization-cache"));
+        assertTrue(storage.getIndexExtractorMap().containsKey(accelerator));
+        }
+
+    private com.tangosol.util.ObservableHashMap<Binary, Binary> enableHeap()
+        {
+        var heap = new com.tangosol.util.ObservableHashMap<Binary, Binary>();
+        heap.put(FIRST, VALUE);
+        storage.setBackingMapInternal(heap);
+        storage.setBackingInternalCache(heap);
+        storage.setPersistentBackingMap(false);
+        storage.getIndexExtractorMap().clear();
+        when(service.getPartitionCount()).thenReturn(1);
+        when(service.isPrimaryOwner(0)).thenReturn(true);
+        enable(false, null);
+        return heap;
+        }
+
+    @Test
+    public void checkAuthorizationOnReadySnapshots()
+        {
+        var heap = enableHeap();
+        assertEquals(11L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        var first = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        var next  = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        var authorizer = mock(com.tangosol.net.security.StorageAccessAuthorizer.class);
+        int reason = com.tangosol.net.security.StorageAccessAuthorizer.REASON_GET;
+        when(context.getAccessReason()).thenReturn(reason);
+        doThrow(new SecurityException("denied")).when(authorizer).checkRead(any(), isNull(), eq(reason));
+        storage.setAccessAuthorizer(authorizer);
+        assertThrows(SecurityException.class, first::getValue);
+        assertThrows(SecurityException.class, next::getOriginalValue);
+        verify(authorizer, times(2)).checkRead(any(), isNull(), eq(reason));
+        assertEquals(0L, storage.getMaterializationCache().statistics().hits.sum());
+        }
+
+    @Test
+    public void shouldNotReserveForDiscardedBulkEntriesOrAttachANewerVersion()
+        {
+        var heap = enableHeap();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        storage.setConverterUp(value ->
+            {
+            calls.incrementAndGet();
+            return ExternalizableHelper.fromBinary((Binary) value);
+            });
+        for (int i = 2; i < 2050; i++)
+            {
+            Binary key = toBinary(i);
+            heap.put(key, VALUE);
+            storage.snapshotReadOnlyEntry(key, heap);
+            }
+        var delayed = storage.snapshotReadOnlyEntry(FIRST, heap);
+        heap.put(FIRST, toBinary(22L));
+        var newer = storage.snapshotReadOnlyEntry(FIRST, heap);
+        assertEquals(22L, newer.getOriginalValue());
+        assertEquals(22L, newer.getValue());
+        assertEquals(VALUE, delayed.getOriginalBinaryValue());
+        assertEquals(11L, delayed.getValue());
+        assertEquals(11L, delayed.getOriginalValue());
+        var hit = storage.snapshotReadOnlyEntry(FIRST, heap);
+        heap.put(FIRST, toBinary(33L));
+        assertEquals(22L, hit.getValue());
+        assertEquals(toBinary(22L), hit.getBinaryValue());
+        assertEquals(2, calls.get());
+        hit.reset(FIRST, VALUE);
+        assertEquals(11L, hit.getValue());
+        assertEquals(33L, storage.snapshotReadOnlyEntry(FIRST, heap).getValue());
+        assertEquals(4, calls.get());
+        }
+
+    @Test
+    public void shouldKeepExpiryAndIdentityIndexOnPrivatePath()
+        {
+        var heap = enableHeap();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        storage.setConverterUp(value ->
+            {
+            calls.incrementAndGet();
+            return 11L;
+            });
+        Binary decorated = ExternalizableHelper.encodeExpiry(VALUE, 12345L).toBinary();
+        heap.put(FIRST, decorated);
+        for (int i = 0; i < 2; i++)
+            {
+            var entry = storage.snapshotReadOnlyEntry(FIRST, heap);
+            assertSame(decorated, entry.getBinaryValue());
+            assertEquals(12345L, entry.getExpiry());
+            assertEquals(11L, entry.getValue());
+            }
+        heap.put(FIRST, VALUE);
+        storage.snapshotReadOnlyEntry(FIRST, heap).getValue();
+        storage.snapshotReadOnlyEntry(FIRST, heap).getValue();
+        assertEquals(3, calls.get());
+        storage.getIndexExtractorMap().put(IdentityExtractor.INSTANCE, null);
+        storage.getPartitionIndexMap(0).put(IdentityExtractor.INSTANCE, mock(SimpleMapIndex.class));
+        assertEquals(11L, storage.snapshotReadOnlyEntry(FIRST, heap).getValue());
+        assertEquals(3, calls.get());
+        }
+
+    @Test
+    public void shouldKeepWorkingCopiesAndOriginalsSeparate()
+        {
+        var heap = enableHeap();
+        storage.setConverterUp(ignored -> new Graph(11));
+        for (int mode = 0; mode < 5; mode++)
+            {
+            ValueCopier<Graph> copier = switch (mode)
+                {
+                case 0 -> null;
+                case 1 -> graph -> new Graph(graph.data[0]);
+                case 2 -> graph -> graph;
+                case 3 -> graph -> null;
+                default -> graph -> { throw new IllegalArgumentException("broken copy"); };
+                };
+            enable(false, copier);
+            var cold = storage.instantiateBinaryEntry(FIRST, null, false);
+            ((Graph) cold.getValue()).data[0] = 77;
+            var hit = storage.snapshotReadOnlyEntry(FIRST, heap);
+            Graph original = (Graph) hit.getOriginalValue();
+            assertSame(original, hit.getValue());
+            assertEquals(11, original.data[0]);
+            var writer = storage.instantiateBinaryEntry(FIRST, null, false);
+            Graph copy = (Graph) writer.getValue();
+            assertNotSame(original, copy);
+            assertSame(copy, writer.getValue());
+            assertEquals(mode == 0 ? 1 : 0, original.copies);
+            var stats = storage.getMaterializationCache().statistics();
+            assertEquals(mode < 2 ? 1 : 0, stats.copies.sum());
+            assertEquals(mode < 2 ? 0 : 1, stats.copyFailures.sum());
+            assertEquals(mode < 2 ? 1 : 2, stats.privateConversions.sum());
+            copy.data[0] = 88;
+            assertEquals(11, ((Graph) writer.getOriginalValue()).data[0]);
+            assertSame(original, storage.snapshotReadOnlyEntry(FIRST, heap).getValue());
+            hit.ensureWriteable();
+            assertNotSame(original, hit.getValue());
+            assertEquals(11, original.data[0]);
+            }
+        }
+
+    @Test
+    public void shouldShareOnlyOnExplicitImmutableOptIn()
+        {
+        var heap = enableHeap();
+        storage.setConverterUp(ignored -> new java.util.ArrayList<>(java.util.List.of("unchanged")));
+        Object original = storage.snapshotReadOnlyEntry(FIRST, heap).getValue();
+        // ArrayList is Cloneable but doesn't implement the deep-copy contract.
+        assertNotSame(original, storage.instantiateBinaryEntry(FIRST, null, false).getValue());
+        assertThrows(IllegalArgumentException.class,
+                () -> enable(true, value -> value));
+        storage.setConverterUp(ignored -> new String("immutable"));
+        enable(true, null);
+        original = storage.snapshotReadOnlyEntry(FIRST, heap).getValue();
+        assertSame(original, storage.instantiateBinaryEntry(FIRST, null, false).getValue());
+        assertNotSame(original, storage.instantiateBinaryEntry(FIRST, VALUE, false).getValue());
+        }
+
+    private static class Graph implements Copyable<Graph>
+        {
+        Graph(int n)
+            {
+            data = new int[] {n};
+            }
+
+        public Graph copyForUpdate()
+            {
+            ++copies;
+            return new Graph(data[0]);
+            }
+
+        final int[] data;
+        int copies;
+        }
+
+    @Test
+    public void shouldReleaseFailedAndReentrantFillsAcrossConverterChange()
+        {
+        var heap = new com.tangosol.util.ObservableHashMap<Binary, Binary>();
+        heap.put(FIRST, VALUE);
+        storage.setBackingMapInternal(heap);
+        storage.setBackingInternalCache(heap);
+        storage.setPersistentBackingMap(false);
+        storage.getIndexExtractorMap().clear();
+        when(service.getPartitionCount()).thenReturn(1);
+        when(service.isPrimaryOwner(0)).thenReturn(true);
+
+        heap.put(FIRST, VALUE);
+        enable(false, null);
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        storage.setConverterUp(value ->
+            {
+            switch (count.incrementAndGet())
+                {
+                case 1:
+                    throw new IllegalStateException("conversion failed");
+                case 2:
+                    // Nested read must not join the outer reservation.
+                    assertEquals(11L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+                    heap.put(FIRST, toBinary(22L));
+                    break;
+                }
+            return ExternalizableHelper.fromBinary((Binary) value);
+            });
+        assertThrows(IllegalStateException.class,
+                () -> storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        assertEquals(11L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        assertEquals(22L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        assertEquals(22L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        assertEquals(4, count.get());
+
+        // An unconsumed capture cannot publish into a replacement lifetime.
+        heap.put(FIRST, VALUE);
+        var delayed = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        storage.updateConverters();
+        storage.setConverterUp(value -> ExternalizableHelper.fromBinary((Binary) value));
+        enable(false, null);
+        heap.put(FIRST, toBinary(33L));
+        assertEquals(11L, delayed.getValue());
+        assertEquals(33L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        }
+
+    @Test
+    public void shouldKeepCapturedVersionAcrossConcurrentUpdates()
+        {
+        var heap = new com.tangosol.util.ObservableHashMap<Binary, Binary>();
+        heap.put(FIRST, VALUE);
+        storage.setBackingMapInternal(heap);
+        storage.setBackingInternalCache(heap);
+        storage.setPersistentBackingMap(false);
+        storage.getIndexExtractorMap().clear();
+        when(service.getPartitionCount()).thenReturn(1);
+        when(service.isPrimaryOwner(0)).thenReturn(true);
+        enable(false, null);
+        var conversions = new java.util.concurrent.atomic.AtomicInteger();
+        storage.setConverterUp(value ->
+            {
+            conversions.incrementAndGet();
+            return ExternalizableHelper.fromBinary((Binary) value);
+            });
+
+        var unused = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        Storage.releaseReadOnlySnapshot(unused);
+        var cold = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        assertEquals(11L, cold.getValue());
+        var captured = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        heap.put(FIRST, toBinary(22L));
+        assertEquals(VALUE, captured.getBinaryValue());
+        assertEquals(11L, captured.getValue());
+        assertEquals(1, conversions.get());
+
+        var delayed = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        heap.put(FIRST, toBinary(33L));
+        assertEquals(22L, delayed.getValue());
+        var fresh = storage.snapshotSingleReadOnly(FIRST, heap, 0);
+        assertEquals(33L, fresh.getValue());
+        assertEquals(toBinary(33L), fresh.getOriginalBinaryValue());
+        assertEquals(33L, storage.snapshotSingleReadOnly(FIRST, heap, 0).getValue());
+        assertEquals(3, conversions.get());
+        assertEquals(11L, storage.snapshotReadOnlyEntry(FIRST, VALUE, 0L).getValue());
+        assertEquals(4, conversions.get());
         }
 
     @Test

@@ -14,6 +14,11 @@
     <class name="persistence.CQCFilter" source="manual" executable="true"/>
     <class name="persistence.IndexTriggerCheckProcessor" source="manual" executable="true"/>
     <class name="persistence.JournalVsBdbComparisonTests$RecoveryMetrics" source="manual"/>
+    <class name="persistence.MaterializationCacheTests$Counted" source="manual"/>
+    <class name="persistence.MaterializationCacheTests$Substituted" source="manual"/>
+    <class name="persistence.MaterializationCacheTests$Mutate" source="manual"/>
+    <class name="persistence.MaterializationCacheTests$Cost" source="manual"/>
+    <class name="persistence.MaterializationCacheTests$Copier" source="manual"/>
     <class name="persistence.PartitionedCacheServiceIsDistributionStable" source="manual"/>
   </allowed-classes>
 </security-config>

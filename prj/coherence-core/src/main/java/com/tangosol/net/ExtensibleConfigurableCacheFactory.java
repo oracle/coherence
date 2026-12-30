@@ -71,6 +71,7 @@ import com.tangosol.internal.net.security.StorageAccessAuthorizerBuilder;
 import com.tangosol.internal.net.security.StorageAccessAuthorizerPolicyResolver;
 
 import com.tangosol.internal.net.topic.DefaultTopicBackingMapManager;
+import com.tangosol.internal.util.MaterializationConfig;
 
 import com.tangosol.io.BinaryStore;
 import com.tangosol.io.ClassLoaderAware;
@@ -1743,7 +1744,7 @@ public class ExtensibleConfigurableCacheFactory
      */
     public static class Manager
             extends AbstractBackingMapManager
-            implements StorageAccessAuthorizerPolicyResolver
+            implements StorageAccessAuthorizerPolicyResolver, MaterializationConfig.Provider
         {
         // ----- constructors -----------------------------------------------
 
@@ -1907,6 +1908,14 @@ public class ExtensibleConfigurableCacheFactory
         /**
          * {@inheritDoc}
          */
+        @Override
+        public MaterializationConfig getMaterializationConfig(String sName)
+            {
+            DistributedScheme scheme = findDistributedScheme(sName);
+            return scheme != null && scheme.isMaterializationEnabled()
+                    ? scheme.getMaterializationCache(getScopedResolver(sName)) : null;
+            }
+
         @Override
         public boolean isBackingMapPersistent(String sName)
             {

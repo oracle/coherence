@@ -240,6 +240,165 @@ public class StorageManagerModel
         return storage == null ? -1L : storage.getStatsEvictions().get();
         }
 
+    private Storage.MaterializationCache materializations()
+        {
+        Storage storage = get_Storage();
+        return storage == null ? null : storage.getMaterializationCache();
+        }
+
+    public boolean isMaterializationCacheEnabled()
+        {
+        return materializations() != null;
+        }
+
+    public String getMaterializationCachePopulation()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? "disabled" : cache.eager() ? "eager" : "lazy";
+        }
+
+    public boolean isMaterializationCacheLimited()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? false : cache.highUnits() > 0;
+        }
+
+    public long getMaterializationCacheHighUnits()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.highUnits();
+        }
+
+    public String getMaterializationCacheUnitCalculator()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? "disabled" : cache.calculator();
+        }
+
+    public long getMaterializationCacheSize()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.size();
+        }
+
+    public long getMaterializationCacheUnits()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.units();
+        }
+
+    public int getMaterializationCacheWarmingPartitions()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0 : cache.warmingPartitions();
+        }
+
+    public long getMaterializationCacheWarmupFailures()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.failures();
+        }
+
+    public long getMaterializationCacheEvictions()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.evictions();
+        }
+
+    public long getMaterializationCacheRejections()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.rejections();
+        }
+
+    public long getMaterializationCacheHits()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().hits.sum();
+        }
+
+    public long getMaterializationCacheMisses()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().misses.sum();
+        }
+
+    public long getMaterializationCacheBypasses()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().bypasses.sum();
+        }
+
+    public long getMaterializationCacheAdmissions()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().admissions.sum();
+        }
+
+    public long getMaterializationCacheInvalidations()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().invalidations.sum();
+        }
+
+    public long getMaterializationCacheCancelledFills()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().cancelledFills.sum();
+        }
+
+    public long getMaterializationCacheCopies()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().copies.sum();
+        }
+
+    public long getMaterializationCacheCopyFailures()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().copyFailures.sum();
+        }
+
+    public long getMaterializationCachePrivateConversions()
+        {
+        Storage.MaterializationCache cache = materializations();
+        return cache == null ? 0L : cache.statistics().privateConversions.sum();
+        }
+
+    private Storage.MaterializationCache requireMaterializations(String operation)
+        {
+        checkReadOnly(operation);
+        Storage.MaterializationCache cache = materializations();
+        if (cache == null)
+            {
+            throw new IllegalStateException("Materialization cache is disabled");
+            }
+        return cache;
+        }
+
+    public void clearMaterializationCache()
+        {
+        requireMaterializations("clearMaterializationCache").clear();
+        }
+
+    public void warmUpMaterializationCache()
+        {
+        requireMaterializations("warmUpMaterializationCache").warmUp();
+        }
+
+    public void resizeMaterializationCache(long highUnits)
+        {
+        requireMaterializations("resizeMaterializationCache").resize(highUnits);
+        }
+
+    // commercial version and both CE manifest prefixes for 27.01
+    static boolean supportsMaterialization(int version)
+        {
+        return version >= VersionHelper.encodeVersion(27, 1, 0, 0, 0)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(27, 1, 0), version)
+                || VersionHelper.isCalendarVersionCompatible(VersionHelper.encodeVersion(15, 0, 0, 27, 0), version);
+        }
+
     /**
      * Return the number of continuous aggregation definitions registered for
      * this cache.
@@ -835,10 +994,35 @@ public class StorageManagerModel
             mapSnapshot.put("ContinuousAggregationDirtyCount",
                     Base.makeLong(ExternalizableHelper.readLong(in)));
             }
+        if (ExternalizableHelper.isVersionCompatible(in, StorageManagerModel::supportsMaterialization))
+            {
+            boolean enabled = in.readBoolean();
+            mapSnapshot.put("MaterializationCacheEnabled", enabled);
+            mapSnapshot.put("MaterializationCachePopulation", enabled ? in.readUTF() : "disabled");
+            mapSnapshot.put("MaterializationCacheLimited", enabled ? in.readBoolean() : false);
+            mapSnapshot.put("MaterializationCacheHighUnits", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheUnitCalculator", enabled ? in.readUTF() : "disabled");
+            mapSnapshot.put("MaterializationCacheSize", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheUnits", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheWarmingPartitions", enabled ? ExternalizableHelper.readInt(in) : 0);
+            mapSnapshot.put("MaterializationCacheWarmupFailures", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheEvictions", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheRejections", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheHits", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheMisses", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheBypasses", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheAdmissions", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheInvalidations", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheCancelledFills", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheCopies", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCacheCopyFailures", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            mapSnapshot.put("MaterializationCachePrivateConversions", enabled ? ExternalizableHelper.readLong(in) : 0L);
+            }
         }
     
     public void resetStatistics()
         {
+        checkReadOnly("resetStatistics");
         // import Component.Util.Daemon.QueueProcessor.Service.Grid.PartitionedService.PartitionedCache$Storage as Storage;
         
         Storage storage = get_Storage();
@@ -1061,6 +1245,33 @@ public class StorageManagerModel
             ExternalizableHelper.writeLong(out, getContinuousAggregationFallbackCount());
             ExternalizableHelper.writeLong(out, getContinuousAggregationRebuildCount());
             ExternalizableHelper.writeLong(out, getContinuousAggregationDirtyCount());
+            }
+        if (ExternalizableHelper.isVersionCompatible(out, StorageManagerModel::supportsMaterialization))
+            {
+            boolean enabled = isMaterializationCacheEnabled();
+            out.writeBoolean(enabled);
+            if (enabled)
+                {
+                out.writeUTF(getMaterializationCachePopulation());
+                out.writeBoolean(isMaterializationCacheLimited());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheHighUnits());
+                out.writeUTF(getMaterializationCacheUnitCalculator());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheSize());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheUnits());
+                ExternalizableHelper.writeInt(out, getMaterializationCacheWarmingPartitions());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheWarmupFailures());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheEvictions());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheRejections());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheHits());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheMisses());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheBypasses());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheAdmissions());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheInvalidations());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheCancelledFills());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheCopies());
+                ExternalizableHelper.writeLong(out, getMaterializationCacheCopyFailures());
+                ExternalizableHelper.writeLong(out, getMaterializationCachePrivateConversions());
+                }
             }
         }
     }

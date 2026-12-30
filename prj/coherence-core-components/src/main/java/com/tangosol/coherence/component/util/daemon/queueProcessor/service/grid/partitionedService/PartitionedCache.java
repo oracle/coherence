@@ -7515,11 +7515,19 @@ public class PartitionedCache
                     }
                 else
                     {
-                    entry = storage.snapshotReadOnlyEntry(binKey, map);
+                    entry = storage.snapshotSingleReadOnly(binKey, map, nPartition);
                     }
 
-                ctx.beginReadOnlyInvocation(context, entry);
-                Binary result = storage.invokeReadOnly(entry, agent, status != null);
+                Binary result;
+                try
+                    {
+                    ctx.beginReadOnlyInvocation(context, entry);
+                    result = storage.invokeReadOnly(entry, agent, status != null);
+                    }
+                finally
+                    {
+                    Storage.releaseReadOnlySnapshot(entry);
+                    }
                 response.setValue(result);
                 registerSingleResult(context, binKey, result);
                 request.setProcessedPartition(nPartition);

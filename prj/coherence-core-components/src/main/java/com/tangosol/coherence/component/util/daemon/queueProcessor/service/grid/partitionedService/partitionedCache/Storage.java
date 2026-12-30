@@ -17,6 +17,7 @@ import com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMem
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache.PartitionControl;
 import com.tangosol.coherence.config.Config;
+import com.tangosol.config.ConfigurationException;
 import com.tangosol.internal.tracing.Span;
 import com.tangosol.internal.tracing.TracingHelper;
 import com.tangosol.internal.util.BMEventFabric;
@@ -24,6 +25,9 @@ import com.tangosol.internal.util.Daemons;
 import com.tangosol.internal.util.HeuristicCommitException;
 import com.tangosol.internal.util.KeyIndexManager;
 import com.tangosol.internal.util.LockContentionException;
+import com.tangosol.internal.util.MaterializationConfig;
+import com.tangosol.internal.util.Materializations;
+import com.tangosol.util.ObservableHashMap;
 import com.tangosol.internal.util.PartitionedIndexMap;
 import com.tangosol.internal.util.QueryResult;
 import com.tangosol.internal.util.processor.BinaryProcessors;
@@ -70,6 +74,7 @@ import com.tangosol.util.ConcurrentMap;
 import com.tangosol.util.Converter;
 import com.tangosol.util.ConverterCollections;
 import com.tangosol.util.CopyOnWriteLongArray;
+import com.tangosol.util.Copyable;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.Filter;
 import com.tangosol.util.FilterEnumerator;
@@ -93,6 +98,7 @@ import com.tangosol.util.SimpleMapEntry;
 import com.tangosol.util.SimpleMapIndex;
 import com.tangosol.util.Streamer;
 import com.tangosol.util.SubSet;
+import com.tangosol.util.ValueCopier;
 import com.tangosol.util.ValueExtractor;
 import com.tangosol.util.WrapperObservableMap;
 import com.tangosol.util.aggregator.LongSum;
@@ -100,6 +106,7 @@ import com.tangosol.util.comparator.EntryComparator;
 import com.tangosol.util.comparator.SafeComparator;
 import com.tangosol.util.extractor.AbstractExtractor;
 import com.tangosol.util.extractor.ChainedFragmentExtractor;
+import com.tangosol.util.extractor.DeserializationAccelerator;
 import com.tangosol.util.extractor.FragmentExtractor;
 import com.tangosol.util.extractor.IdentityExtractor;
 import com.tangosol.util.extractor.IndexAwareExtractor;
@@ -164,6 +171,856 @@ public class Storage
         extends    com.tangosol.coherence.component.Util
         implements com.tangosol.net.BackingMapContext
     {
+    // no controller, observer or counters when the scheme omits materialization-cache
+    private MaterializationConfig m_materializationConfig;
+    private volatile MaterializationCache m_materializations;
+
+    private synchronized void startMaterialization()
+        {
+        MaterializationConfig config = m_materializationConfig;
+        if (config != null && m_materializations == null)
+            {
+            ClassLoader loader = getService().getContextClassLoader();
+            enableMaterialization(config.assumeImmutable(), config.newCopier(loader),
+                    config.newBudget(loader), config.eager());
+            }
+        }
+
+    private void enableMaterialization(boolean immutable, ValueCopier copier,
+                                       Materializations.Budget budget, boolean eager)
+        {
+        if (immutable && copier != null)
+            {
+            throw new IllegalArgumentException("A copier cannot be used with immutable values");
+            }
+        for (Object extractor : getIndexExtractorMap().keySet())
+            {
+            checkMaterializationIndex(extractor);
+            }
+        stopMaterialization();
+        MaterializationCache controller = new MaterializationCache(getService().getPartitionCount(), immutable, copier, budget, eager);
+        Map map = getBackingMapInternal();
+        if (map != null && map.getClass() == ObservableHashMap.class && map == getBackingInternalCache()
+                && !isPersistent() && !mayWriteOnRead() && getAccessAuthorizer() == null)
+            {
+            // bind the shared observer before parallel scans start
+            if (!((ObservableHashMap) map).observeMaterializations(controller))
+                {
+                throw new IllegalStateException("Backing map already has a materialization observer: " + getCacheName());
+                }
+            }
+        m_materializations = controller;
+        try
+            {
+            controller.start();
+            }
+        catch (RuntimeException | Error e)
+            {
+            stopMaterialization();
+            throw e;
+            }
+        }
+
+    private void resetMaterialization()
+        {
+        MaterializationCache controller = m_materializations;
+        if (controller != null)
+            {
+            controller.reset();
+            }
+        }
+
+    private void retireMaterialization(int part)
+        {
+        MaterializationCache controller = m_materializations;
+        if (controller != null)
+            {
+            controller.retirePartition(part);
+            }
+        }
+
+    private void stopMaterialization()
+        {
+        MaterializationCache controller = m_materializations;
+        if (controller != null)
+            {
+            m_materializations = null;
+            controller.close();
+            }
+        }
+
+    /** Management view local to this storage. No keys or values escape. */
+    public MaterializationCache getMaterializationCache()
+        {
+        return m_materializations;
+        }
+
+    public final class MaterializationCache
+            implements com.tangosol.internal.util.MaterializationObserver
+        {
+        MaterializationCache(int count, boolean immutable, ValueCopier copier,
+                             Materializations.Budget budget, boolean eager)
+            {
+            f_states = new java.util.concurrent.atomic.AtomicReferenceArray<>(count);
+            f_budget = budget;
+            MaterializationConfig config = m_materializationConfig;
+            f_calculator = budget == null ? "fixed" : config != null && config.calculator() != null ? "custom"
+                    : config != null && config.weigher() == Materializations.BINARY ? "binary" : "fixed";
+            f_refresh = eager ? f_work : null;
+            f_listener = eager ? event -> f_refresh.reconcile() : null;
+            f_immutable = immutable;
+            f_copier = copier;
+            }
+
+        @Override
+        public void invalidate(Binary key)
+            {
+            if (!m_closed)
+                {
+                Materializations state = f_states.get(getService().getKeyPartition(key));
+                if (state != null)
+                    {
+                    state.invalidate(key);
+                    }
+                else if (f_refresh != null)
+                    {
+                    f_refresh.changed(key);
+                    }
+                }
+            }
+
+        @Override
+        public void retire()
+            {
+            reset();
+            }
+
+        @Override
+        public boolean retired()
+            {
+            return m_closed;
+            }
+
+        Materializations state(int part, Map map)
+            {
+            Materializations state = f_states.get(part);
+            if (state == null || state.retired())
+                {
+                state = attach(part, map, state);
+                }
+            return state;
+            }
+
+        private Materializations attach(int part, Map map, Materializations previous)
+            {
+            if (m_closed)
+                {
+                return null;
+                }
+            long epoch = f_epoch.get();
+            Materializations state = new Materializations(f_budget, f_refresh, f_stats);
+            // Do not hold a controller lock while acquiring a map or extent lock.
+            if (!(map instanceof JournalBackingMap journal
+                    ? journal.observeMaterializations(state, f_refresh)
+                    : ((ObservableHashMap) map).observeMaterializations(this))
+                    || !f_states.compareAndSet(part, previous, state) || m_closed || epoch != f_epoch.get())
+                {
+                state.retire(false);
+                return null;
+                }
+            return state;
+            }
+
+        public boolean eager()
+            {
+            return f_refresh != null;
+            }
+
+        public long size()
+            {
+            if (f_budget != null)
+                {
+                return f_budget.size();
+                }
+            long size = 0;
+            for (int i = 0; i < f_states.length(); i++)
+                {
+                Materializations state = f_states.get(i);
+                if (state != null)
+                    {
+                    size += state.size();
+                    }
+                }
+            return size;
+            }
+
+        public long highUnits() { return f_budget == null ? 0 : f_budget.limit(); }
+        public long units() { return f_budget == null ? size() : f_budget.units(); }
+        public long evictions() { return f_budget == null ? 0 : f_budget.evictions(); }
+        public long rejections() { return f_budget == null ? 0 : f_budget.rejections(); }
+        public String calculator() { return f_calculator; }
+        public long failures() { return m_failures; }
+        public int warmingPartitions() { return m_warming; }
+        public Materializations.Statistics statistics() { return f_stats; }
+
+        public void resize(long highUnits)
+            {
+            if (f_budget == null)
+                {
+                throw new IllegalStateException("Cannot resize unlimited materialization-cache");
+                }
+            f_budget.resize(highUnits);
+            }
+
+        public void clear()
+            {
+            reset(false);
+            }
+
+        private void resetStatistics()
+            {
+            f_stats.reset();
+            m_failures = 0;
+            if (f_budget != null)
+                {
+                f_budget.resetStatistics();
+                }
+            }
+
+        void start()
+            {
+            if (eager())
+                {
+                getService().addPartitionListener(f_listener);
+                warmUp();
+                }
+            }
+
+        /** One coalescing worker; lazy caches release it as soon as the queue drains. */
+        public void warmUp()
+            {
+            synchronized (f_work)
+                {
+                if (!m_closed)
+                    {
+                    m_cleared = null;
+                    f_work.rescan();
+                    if (m_worker == null)
+                        {
+                        m_worker = Thread.ofVirtual().name("Materialize-" + getCacheName())
+                                .inheritInheritableThreadLocals(false).start(this::run);
+                        }
+                    }
+                }
+            }
+
+        private void run()
+            {
+            try
+                {
+                while (!m_closed)
+                    {
+                    long epoch;
+                    boolean scan;
+                    boolean reconcile;
+                    synchronized (f_work)
+                        {
+                        while (!m_closed && f_work.idle())
+                            {
+                            m_busy = false;
+                            f_work.notifyAll();
+                            if (!eager())
+                                {
+                                m_worker = null;
+                                return;
+                                }
+                            f_work.wait();
+                            }
+                        if (m_closed)
+                            {
+                            return;
+                            }
+                        epoch = f_epoch.get();
+                        m_busy = true;
+                        scan = f_work.beginScan();
+                        reconcile = f_work.beginReconcile();
+                        }
+                    try
+                        {
+                        if (scan || reconcile)
+                            {
+                            scan(scan, epoch);
+                            }
+                        for (int count = 0; !m_closed && count < 64; count++)
+                            {
+                            Binary key;
+                            synchronized (f_work)
+                                {
+                                key = epoch == f_epoch.get() ? f_work.poll() : null;
+                                }
+                            if (key == null)
+                                {
+                                break;
+                                }
+                            warm(getService().getKeyPartition(key), key, false, epoch);
+                            }
+                        }
+                    catch (RuntimeException e)
+                        {
+                        ++m_failures;
+                        }
+                    finally
+                        {
+                        m_warming = 0;
+                        }
+                    }
+                }
+            catch (InterruptedException e)
+                {
+                Thread.currentThread().interrupt();
+                }
+            finally
+                {
+                synchronized (f_work)
+                    {
+                    if (m_worker == Thread.currentThread())
+                        {
+                        m_busy = false;
+                        m_worker = null;
+                        }
+                    }
+                }
+            }
+
+        private void scan(boolean full, long epoch)
+            {
+            PartitionedCache service = getService();
+            PartitionSet owned = service.collectOwnedPartitions(true);
+            int remaining = owned.cardinality();
+            for (int part : owned)
+                {
+                m_warming = remaining--;
+                if (m_closed || epoch != f_epoch.get())
+                    {
+                    return;
+                    }
+                if (!service.enterPartition(part, 0L))
+                    {
+                    synchronized (f_work)
+                        {
+                        if (epoch == f_epoch.get())
+                            {
+                            if (full)
+                                {
+                                f_work.rescan();
+                                }
+                            else
+                                {
+                                f_work.reconcile();
+                                }
+                            }
+                        }
+                    java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L);
+                    return;
+                    }
+
+                Materializations state;
+                Object[] keys;
+                try
+                    {
+                    if (!service.isPrimaryOwner(part))
+                        {
+                        continue;
+                        }
+                    Map map = getDirectInvocationMap(part);
+                    state = materializationState(this, part, map);
+                    // An empty journal may have no extent to observe. The
+                    // first primary event also signals the refresh worker.
+                    if (state == null || (!full && (state.scanned() || cleared(part)))
+                            || (f_budget != null && f_budget.full()))
+                        {
+                        continue;
+                        }
+                    // Only one partition of keys at a time. No payloads or
+                    // live backing map iterators escape the partition gate.
+                    keys = getPartitionKeys(part).toArray();
+                    }
+                finally
+                    {
+                    service.exitPartition(part);
+                    }
+
+                for (int i = 0; i < keys.length; i++)
+                    {
+                    if (m_closed || state.retired() || epoch != f_epoch.get() || f_budget != null && f_budget.full())
+                        {
+                        break;
+                        }
+                    warm(part, (Binary) keys[i], true, epoch);
+                    if ((i & 63) == 63)
+                        {
+                        Thread.yield();
+                        }
+                    }
+                state.markScanned();
+                }
+            if (!m_closed && epoch == f_epoch.get())
+                {
+                m_scanned = owned;
+                m_scannedEpoch = epoch;
+                ++m_scans;
+                }
+            }
+
+        // A completed scan is not a coverage guarantee: a cap, bypass or
+        // conversion failure can all leave holes. Include queued changes
+        // in the boundary, and never report a retired scan as current.
+        private boolean scanned(int part)
+            {
+            if (f_refresh == null)
+                {
+                return false;
+                }
+            synchronized (f_refresh)
+                {
+                return !m_closed && !m_busy && f_refresh.idle() && m_scannedEpoch == f_epoch.get()
+                        && m_scanned != null && m_scanned.contains(part);
+                }
+            }
+
+        private void warm(int part, Binary key, boolean speculative, long epoch)
+            {
+            PartitionedCache service = getService();
+            Materializations state = null;
+            Materializations.Slot slot = null;
+            try
+                {
+                if (!service.enterPartition(part, 0L))
+                    {
+                    if (service.isPrimaryOwner(part))
+                        {
+                        // Retry just this key after the transfer gate reopens.
+                        synchronized (f_work)
+                            {
+                            if (epoch == f_epoch.get())
+                                {
+                                f_work.changed(key);
+                                }
+                            }
+                        java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L);
+                        }
+                    return;
+                    }
+                Binary bytes;
+                try
+                    {
+                    if (m_closed || !service.isPrimaryOwner(part))
+                        {
+                        return;
+                        }
+                    Map map = getDirectInvocationMap(part);
+                    state = materializationState(this, part, map);
+                    if (state == null || epoch != f_epoch.get())
+                        {
+                        return;
+                        }
+                    slot = state.reserveForWarmup(key);
+                    if (slot == null || slot.value != null)
+                        {
+                        return;
+                        }
+                    bytes = readMaterializationValue(map, key);
+                    }
+                finally
+                    {
+                    service.exitPartition(part);
+                    }
+
+                if (bytes != null && !m_closed && state.current(key, slot)
+                        && ExternalizableHelper.decodeExpiry(bytes) <= 0)
+                    {
+                    Object value = getConverterUp().convert(bytes);
+                    if (!m_closed)
+                        {
+                        state.publish(key, slot, value, bytes.length(), speculative);
+                        }
+                    }
+                }
+            catch (RuntimeException e)
+                {
+                ++m_failures;
+                }
+            finally
+                {
+                if (state != null)
+                    {
+                    state.cancel(key, slot);
+                    }
+                }
+            }
+
+        // a listener reconciliation must not refill deliberately cleared primaries
+        private boolean cleared(int part)
+            {
+            synchronized (f_work)
+                {
+                return m_cleared != null && m_cleared.contains(part);
+                }
+            }
+
+        private void retirePartition(int part)
+            {
+            synchronized (f_work)
+                {
+                if (m_cleared != null)
+                    {
+                    m_cleared.remove(part);
+                    }
+                }
+            Materializations state = f_states.getAndSet(part, null);
+            if (state != null)
+                {
+                state.retire(false);
+                }
+            if (f_refresh != null)
+                {
+                f_refresh.reconcile();
+                }
+            }
+
+        private void reset()
+            {
+            reset(true);
+            }
+
+        private void reset(boolean rescan)
+            {
+            PartitionSet cleared = !rescan && eager() && !m_closed ? getService().collectOwnedPartitions(true) : null;
+            synchronized (f_work)
+                {
+                m_cleared = cleared;
+                f_epoch.incrementAndGet();
+                f_work.clear();
+                }
+            for (int i = 0; i < f_states.length(); i++)
+                {
+                Materializations state = f_states.getAndSet(i, null);
+                if (state != null)
+                    {
+                    state.retire(false);
+                    }
+                }
+            if (rescan && f_refresh != null)
+                {
+                f_refresh.rescan();
+                }
+            }
+
+        void close()
+            {
+            m_closed = true;
+            if (getBackingMapInternal() instanceof ObservableHashMap heap)
+                {
+                heap.stopObservingMaterializations(this);
+                }
+            if (f_refresh != null)
+                {
+                getService().removePartitionListener(f_listener);
+                }
+            f_work.close();
+            Thread worker = m_worker;
+            if (worker != null)
+                {
+                worker.interrupt();
+                }
+            reset(false);
+            }
+
+        private final Materializations.Statistics f_stats = new Materializations.Statistics();
+        private final Materializations.Refresh f_work = new Materializations.Refresh();
+        private final String f_calculator;
+        private volatile int m_warming;
+        private final Materializations.Budget f_budget;
+        private final Materializations.Refresh f_refresh;
+        private final com.tangosol.net.partition.PartitionListener f_listener;
+        private final java.util.concurrent.atomic.AtomicLong f_epoch = new java.util.concurrent.atomic.AtomicLong();
+        private volatile Thread m_worker;
+        private volatile boolean m_busy;
+        private volatile long m_scans;
+        private volatile long m_scannedEpoch = -1;
+        private volatile PartitionSet m_scanned;
+        private PartitionSet m_cleared;
+        private volatile long m_failures;
+        private final java.util.concurrent.atomic.AtomicReferenceArray<Materializations> f_states;
+        private final boolean f_immutable;
+        private final ValueCopier f_copier;
+        private volatile boolean m_closed;
+        }
+
+    private Materializations materializationState(MaterializationCache controller, int part, Map map)
+        {
+        if (map == null || !getService().isPrimaryOwner(part)
+                || mayWriteOnRead() || getAccessAuthorizer() != null
+                || isSubjectProofRequired() || hasExecutingInterceptor() || hasMaterializationSubject())
+            {
+            return null;
+            }
+        // one heap observer routes mutations to independent partition lifetimes
+        if (map.getClass() == ObservableHashMap.class && map == getBackingMapInternal()
+                && map == getBackingInternalCache() && !isPersistent())
+            {
+            return controller.state(part, map);
+            }
+        if (map.getClass() == JournalBackingMap.class && isJournalPartition(part)
+                && map == getPartitionAwareBackingMap().getPartitionMap(part))
+            {
+            Materializations state = controller.state(part, map);
+            if (state != null && !((JournalBackingMap) map).isObserving(state))
+                {
+                state.retire();
+                return null;
+                }
+            return state;
+            }
+        return null;
+        }
+
+    private boolean hasMaterializationSubject()
+        {
+        PartitionedCache.InvocationContext context = getService().getInvocationContext();
+        return context != null && context.getAccessSubject() != null
+                || com.tangosol.net.security.SecurityHelper.getCurrentSubject() != null;
+        }
+
+    private void checkMaterializationIndex(Object extractor)
+        {
+        if (extractor instanceof DeserializationAccelerator)
+            {
+            throw new IllegalArgumentException("Cannot combine DeserializationAccelerator or @Accelerated with "
+                    + "materialization-cache on " + getCacheName());
+            }
+        }
+
+    /**
+     * Only a first, lazy read can certify a committed original. Preloaded
+     * bytes, existing transaction state and cold misses stay private. Never
+     * install the original on the writable entry, even during a callback.
+     */
+    private Object workingValue(BinaryEntry entry, MaterializationCache controller)
+        {
+        Binary key = entry.getBinaryKey();
+        int part = entry.getKeyPartition();
+        Materializations state = materializationState(controller, part, getDirectInvocationMap(part));
+        Materializations.Slot slot = state == null ? null : state.ready(key);
+        Materializations.Statistics stats = controller.f_stats;
+        Binary bytes = entry.getBinaryValue();
+        if (slot != null && bytes != null && ExternalizableHelper.decodeExpiry(bytes) <= 0
+                && state.current(key, slot)
+                && (controller.f_immutable || controller.f_copier != null || slot.value instanceof Copyable))
+            {
+            Object original = slot.value;
+            if (controller.f_immutable)
+                {
+                stats.hits.increment();
+                return original;
+                }
+            try
+                {
+                Object copy = controller.f_copier == null
+                        ? ((Copyable) original).copyForUpdate() : controller.f_copier.copyForUpdate(original);
+                if (copy != null && copy != original)
+                    {
+                    stats.hits.increment();
+                    stats.copies.increment();
+                    return copy;
+                    }
+                }
+            catch (RuntimeException ignored)
+                {
+                // A failed application copy can still use these same bytes.
+                }
+            stats.copyFailures.increment();
+            }
+        if (state != null && slot == null)
+            {
+            stats.misses.increment();
+            }
+        else
+            {
+            stats.bypasses.increment();
+            }
+        if (bytes != null)
+            {
+            stats.privateConversions.increment();
+            }
+        return getConverterUp().convert(bytes);
+        }
+
+    private static Binary readMaterializationValue(Map map, Binary key)
+        {
+        if (map instanceof ObservableHashMap)
+            {
+            synchronized (map)
+                {
+                return (Binary) map.get(key);
+                }
+            }
+        return (Binary) map.get(key);
+        }
+
+    /**
+     * A single invocation releases its fill in a finally block. A bulk
+     * selection can discard any candidate without ever calling the agent:
+     * defer reserving a cold slot until that entry actually needs an object.
+     */
+    public BinaryEntry snapshotSingleReadOnly(Binary key, Map map, int part)
+        {
+        return captureReadOnly(key, map, part, false, false);
+        }
+
+    private BinaryEntry captureReadOnly(Binary key, Map map, int part, boolean bulk, boolean scan)
+        {
+        MaterializationCache controller = m_materializations;
+        Materializations state = controller == null ? null : materializationState(controller, part, map);
+        Materializations.Slot slot = state == null ? null
+                : scan ? state.peek(key) : bulk ? state.ready(key) : state.acquire(key);
+        if (state == null || (!bulk && slot == null))
+            {
+            if (controller != null)
+                {
+                controller.f_stats.bypasses.increment();
+                }
+            return snapshotPrivateEntry(key, map);
+            }
+        try
+            {
+            long stamp = slot == null ? state.stamp() : 0L;
+            Binary value = readMaterializationValue(map, key);
+            long expiry = value == null ? CacheMap.EXPIRY_DEFAULT : ExternalizableHelper.decodeExpiry(value);
+            if (value == null || expiry > 0 || (slot != null && !state.current(key, slot)))
+                {
+                controller.f_stats.bypasses.increment();
+                return snapshotReadOnlyEntry(key, value, expiry);
+                }
+            MaterializedSnapshot entry = new MaterializedSnapshot();
+            entry.reset(key, value);
+            entry.ensureReadOnly();
+            _linkChild(entry);
+            entry.updateOriginalBinaryValue(value);
+            entry.setExpiryValue(expiry);
+            entry.setForceExtract(true);
+            entry.m_snapshot = true;
+            entry.m_scan = scan;
+            entry.m_state = state;
+            entry.m_slot = slot;
+            entry.m_stamp = stamp;
+            slot = null; // ownership passes to the invocation
+            return entry;
+            }
+        finally
+            {
+            state.cancel(key, slot);
+            }
+        }
+
+    public static void releaseReadOnlySnapshot(BinaryEntry entry)
+        {
+        if (entry instanceof MaterializedSnapshot snapshot)
+            {
+            snapshot.release();
+            }
+        }
+
+    private static final class MaterializedSnapshot extends BinaryEntry
+        {
+        @Override
+        public Object getValue()
+            {
+            Materializations.Slot slot = m_slot;
+            if (m_state == null || !isReadOnly())
+                {
+                return super.getValue();
+                }
+            try
+                {
+                // user code may have changed subject since the entry was captured
+                if (getStorage().hasMaterializationSubject())
+                    {
+                    m_state.statistics().bypasses.increment();
+                    return super.getValue();
+                    }
+                if (slot == null)
+                    {
+                    // Never attach a later ready value to earlier bytes.
+                    m_slot = slot = m_state.reserveUnchanged(getBinaryKey(), m_stamp, m_scan);
+                    if (slot == null)
+                        {
+                        m_state.statistics().bypasses.increment();
+                        return super.getValue();
+                        }
+                    }
+                if (slot.value != null)
+                    {
+                    checkAccess(ACCESS_READ);
+                    m_state.statistics().hits.increment();
+                    setConvertedValue(slot.value);
+                    setState(getState() | VALUE_CONVERTED);
+                    return slot.value;
+                    }
+                Object value = super.getValue();
+                m_state.statistics().misses.increment();
+                m_state.publish(getBinaryKey(), slot, value, getBinaryValue().length(), m_scan);
+                return value;
+                }
+            finally
+                {
+                release();
+                }
+            }
+
+        @Override
+        public Object getOriginalValue()
+            {
+            return m_snapshot && isReadOnly() ? getValue() : super.getOriginalValue();
+            }
+
+        @Override
+        public BinaryEntry reset(Binary key, Binary value)
+            {
+            release();
+            m_snapshot = false;
+            m_scan = false;
+            setConvertedValue(null);
+            return super.reset(key, value);
+            }
+
+        void release()
+            {
+            if (m_slot != null)
+                {
+                m_state.cancel(getBinaryKey(), m_slot);
+                m_slot = null;
+                }
+            m_state = null;
+            }
+
+        @Override
+        public void ensureWriteable()
+            {
+            release();
+            m_snapshot = false;
+            setConvertedValue(null);
+            setState(getState() & ~VALUE_CONVERTED);
+            super.ensureWriteable();
+            }
+
+        private Materializations m_state;
+        private Materializations.Slot m_slot;
+        private long m_stamp;
+        private boolean m_snapshot;
+        private boolean m_scan;
+        }
+
     // ---- Fields declarations ----
 
     /**
@@ -1089,6 +1946,10 @@ public class Storage
         // import java.util.HashMap;
         // import java.util.Map;
 
+        if (m_materializationConfig != null || m_materializations != null)
+            {
+            checkMaterializationIndex(extractor);
+            }
         if (!checkIndexExists(extractor, comparator, true))
             {
             checkAccess(context, BinaryEntry.ACCESS_WRITE_ANY, com.tangosol.net.security.StorageAccessAuthorizer.REASON_INDEX_ADD);
@@ -2685,6 +3546,7 @@ public class Storage
         // import java.util.Set;
 
         // Note: clear() is called while holding LOCK_ALL
+        resetMaterialization();
 
         Map        mapResource   = getBackingMapInternal();
         com.tangosol.net.partition.PartitionAwareBackingMap       mapPABM       = getPartitionAwareBackingMap();
@@ -3331,17 +4193,37 @@ public class Storage
         boolean fJournal = !fInvoke && (nQueryType != QUERY_KEYS || lIdxVersion == -1L)
                 && isJournalPartition(partMask);
         boolean fKeyOnly = fJournal && isJournalComparison(filter, true);
+        // QUERY_KEYS with an index version is the selection pass of a mutable
+        // invoke. Do not propagate a borrowed conversion into a locked entry.
+        ObjectReader reader = null;
+        if (m_materializations != null && !fInvoke && !fKeyOnly && (nQueryType != QUERY_KEYS || lIdxVersion == -1L)
+                && (fSame || fKeys) && filter instanceof ExtractorFilter comparison && objectFilter(filter))
+            {
+            // A reduced predicate suffices only for the key-selection pass.
+            // A returned entry may still undergo an original-filter recheck.
+            ValueExtractor extractor = comparison.getValueExtractor();
+            if (objectExtractor(extractor) && !getIndexExtractorMap().containsKey(extractor))
+                {
+                reader = new ObjectReader(extractor, true);
+                }
+            }
 
         // Note: for QUERY_INVOKE the keys are sorted to avoid a deadlock
         for (int i = 0, c = aoResult.length; i < c && cResults < cLimit; i++)
             {
             Binary binKey   = (Binary) aoResult[i];
-            Binary binValue = fKeyOnly ? null : (Binary) mapPrime.get(binKey);
+            BinaryEntry observed = reader == null ? null : reader.read(binKey, !fKeys);
+            Binary binValue = observed != null
+                    ? (fKeys || !observed.isPresent() ? null : observed.getBinaryValue())
+                    : fKeyOnly ? null : (Binary) mapPrime.get(binKey);
 
-            if (fKeyOnly ? mapPrime.containsKey(binKey) : binValue != null)
+            if (observed != null ? observed.isPresent() : fKeyOnly ? mapPrime.containsKey(binKey) : binValue != null)
                 {
-                tmpEntry.reset(binKey, binValue);
-                if (fJournal)
+                if (observed == null)
+                    {
+                    tmpEntry.reset(binKey, binValue);
+                    }
+                if (fJournal && observed == null)
                     {
                     if (fKeyOnly)
                         {
@@ -3356,7 +4238,7 @@ public class Storage
                 // we should only lock and re-evaluate entry if it matches the remaining filter,
                 // in order to prevent contention caused by locking all entries outside of index before filter
                 // evaluation, as described in COH-5727 (and verified by ContentionTests.testContention)
-                if (InvocableMapHelper.evaluateEntry(filter, tmpEntry))
+                if (InvocableMapHelper.evaluateEntry(filter, observed == null ? tmpEntry : observed))
                     {
                     if (fKeys)
                         {
@@ -3381,12 +4263,12 @@ public class Storage
 
                         // Note that because we already evaluated tmpEntry, we likely have, and can reuse,
                         // deserialized key and value, in order to avoid double deserialization
-                        if (tmpEntry.isKeyConverted())
+                        if (observed == null && tmpEntry.isKeyConverted())
                             {
                             entry.setConvertedKey(tmpEntry.getConvertedKey())
                                     .setState(entry.getState() | BinaryEntry.KEY_CONVERTED);
                             }
-                        if (tmpEntry.isValueConverted())
+                        if (observed == null && tmpEntry.isValueConverted())
                             {
                             entry.setConvertedValue(tmpEntry.getConvertedValue())
                                     .setState(entry.getState() | BinaryEntry.VALUE_CONVERTED);
@@ -3452,6 +4334,7 @@ public class Storage
             scanner.setFilter(filter);
             scanner.setPartitions(partMask);
             scanner.setReuseAllowed(!agent.isRetainsEntries());
+            scanner.m_reader = sumReader(agent, filter, true);
             if (filter == null)
                 {
                 scanner.m_entryCovered = instantiateCoveredEntry(agent);
@@ -3471,6 +4354,7 @@ public class Storage
             advancer.setSize(result.getCount());
             advancer.setFilter(result.getFilterRemaining());
             advancer.setFilterOriginal(filter);
+            advancer.m_reader = sumReader(agent, filter, true);
             advancer.setVersion(lVersion);
             advancer.setPresentOnly(true); // filter-based aggregation uses only "present" entries
             advancer.setReuseAllowed(!agent.isRetainsEntries());
@@ -3505,6 +4389,8 @@ public class Storage
             // use the negative value as an indication that
             // the size could be way off
             advancer.setSize(-setKeys.size());
+            // Explicit keys are demand reads, even for a large batch.
+            advancer.m_reader = sumReader(agent, null, false);
             advancer.m_entryCovered = instantiateCoveredEntry(agent);
 
             // disallow read-through for read-only entries
@@ -3573,6 +4459,138 @@ public class Storage
                 }
             }
         return true;
+        }
+
+    /**
+     * Only a closed consumer can use an entry without bytes. In particular
+     * neither an arbitrary AbstractExtractor nor a POF field qualifies.
+     */
+    private static boolean objectExtractor(ValueExtractor extractor)
+        {
+        Class type = extractor.getClass();
+        return (type == IdentityExtractor.class || type == ReflectionExtractor.class || type == UniversalExtractor.class)
+                && extractor.getTarget() == AbstractExtractor.VALUE;
+        }
+
+    private static boolean objectFilter(Filter filter)
+        {
+        if (filter == null || !isJournalComparison(filter, false))
+            {
+            return false;
+            }
+        if (filter instanceof AllFilter all)
+            {
+            for (Filter child : all.getFilters())
+                {
+                if (!objectFilter(child))
+                    {
+                    return false;
+                    }
+                }
+            return true;
+            }
+        ValueExtractor extractor = ((ExtractorFilter) filter).getValueExtractor();
+        return objectExtractor(extractor) || extractor.getClass() == KeyExtractor.class;
+        }
+
+    private ObjectReader sumReader(InvocableMap.StreamingAggregator agent, Filter filter, boolean scan)
+        {
+        if (m_materializations == null || agent.getClass() != LongSum.class || !agent.isPresentOnly()
+                || agent.isRetainsEntries() || filter != null && !objectFilter(filter))
+            {
+            return null;
+            }
+        ValueExtractor extractor = ((LongSum) agent).getValueExtractor();
+        // An index on the sum extractor takes precedence. Even if a
+        // partition is still building it, the ordinary fallback is safe.
+        return objectExtractor(extractor) && !getIndexExtractorMap().containsKey(extractor)
+                ? new ObjectReader(extractor, scan) : null;
+        }
+
+    /**
+     * Request-local cursor. Never hand its reusable entry to an open consumer.
+     * A null return means bypass; an absent entry is a completed observation,
+     * not permission to fetch a second version.
+     */
+    private final class ObjectReader
+        {
+        ObjectReader(ValueExtractor extractor, boolean scan)
+            {
+            f_extractor = extractor;
+            f_scan = scan;
+            }
+
+        BinaryEntry read(Binary key, boolean requireBytes)
+            {
+            int part = getService().getKeyPartition(key);
+            if (part != m_part)
+                {
+                MaterializationCache controller = m_materializations;
+                m_part = part;
+                m_map = getDirectInvocationMap(part);
+                m_state = controller == null ? null : materializationState(controller, part, m_map);
+                }
+            Materializations state = m_state;
+            if (state == null || isIndexed() && getPartitionIndexMap(part).containsKey(f_extractor))
+                {
+                return null;
+                }
+            Materializations.Slot slot = f_scan ? state.acquireForScan(key) : state.acquire(key);
+            if (slot == null)
+                {
+                state.statistics().bypasses.increment();
+                return null;
+                }
+            try
+                {
+                Object value = slot.value;
+                Binary bytes = null;
+                if (value == null || requireBytes)
+                    {
+                    bytes = readMaterializationValue(m_map, key);
+                    if (bytes == null)
+                        {
+                        state.statistics().bypasses.increment();
+                        f_entry.reset(key);
+                        f_entry.setState(f_entry.getState() | BinaryEntry.ORIG_NONE);
+                        return f_entry;
+                        }
+                    if (value == null || !state.current(key, slot))
+                        {
+                        value = getConverterUp().convert(bytes);
+                        state.statistics().misses.increment();
+                        if (slot.value == null && ExternalizableHelper.decodeExpiry(bytes) <= 0)
+                            {
+                            state.publish(key, slot, value, bytes.length(), f_scan);
+                            }
+                        }
+                    else
+                        {
+                        state.statistics().hits.increment();
+                        }
+                    }
+                else
+                    {
+                    state.statistics().hits.increment();
+                    }
+                f_entry.reset(key, bytes);
+                f_entry.setConvertedValue(value);
+                f_entry.setState(f_entry.getState() | BinaryEntry.VALUE_CONVERTED | BinaryEntry.ORIG_PRESENT);
+                f_entry.setForceExtract(true);
+                return f_entry;
+                }
+            finally
+                {
+                state.cancel(key, slot);
+                }
+            }
+
+        private final ValueExtractor f_extractor;
+        private final boolean f_scan;
+        private final BinaryEntry f_entry = instantiateBinaryEntry(null, null, true);
+        private int m_part = -1;
+        private Map m_map;
+        private Materializations m_state;
         }
 
     private boolean hasUnindexedComparison(Filter filter)
@@ -3931,7 +4949,16 @@ public class Storage
             // register the UEM dispatcher and EventInterceptors
             service.getEventsHelper().onCacheConfigured(this);
 
-            setValid(true);
+            try
+                {
+                startMaterialization();
+                setValid(true);
+                }
+            catch (RuntimeException | Error e)
+                {
+                invalidate();
+                throw e;
+                }
             }
         }
 
@@ -6498,6 +7525,8 @@ public class Storage
             }
         else
             {
+            MaterializationConfig config = manager instanceof MaterializationConfig.Provider provider
+                    ? provider.getMaterializationConfig(sCacheName) : null;
             Map mapNew = null;
             try
                 {
@@ -6505,6 +7534,18 @@ public class Storage
                 setSubjectProofRequired(manager instanceof StorageAccessAuthorizerPolicyResolver
                         && ((StorageAccessAuthorizerPolicyResolver) manager).isSubjectProofRequired(sCacheName));
                 mapNew = manager.instantiateBackingMap(sCacheName);
+                if (config != null)
+                    {
+                    boolean heap = mapNew != null && mapNew.getClass() == ObservableHashMap.class
+                            && (service.getPersistenceManager() == null || !manager.isBackingMapPersistent(sCacheName));
+                    boolean journal = mapNew instanceof PartitionAwareBackingMap && isPersistentBackingMap(mapNew)
+                            && !(mapNew instanceof ObservableMap);
+                    if (!(heap || journal) || getAccessAuthorizer() != null || isSubjectProofRequired())
+                        {
+                        throw new ConfigurationException("Unsupported primary map for materialization-cache: " + sCacheName,
+                                "Use a non-persistent ObservableHashMap or journal-scheme without storage authorization.");
+                        }
+                    }
                 if (mapNew == null)
                     {
                     _trace("BackingMapManager " + manager.getClass().getName() +
@@ -6520,6 +7561,22 @@ public class Storage
                 }
             catch (RuntimeException e)
                 {
+                // never substitute the default map for a failed opt-in configuration
+                if (config != null)
+                    {
+                    if (mapNew != null)
+                        {
+                        try
+                            {
+                            manager.releaseBackingMap(sCacheName, mapNew);
+                            }
+                        catch (RuntimeException cleanup)
+                            {
+                            e.addSuppressed(cleanup);
+                            }
+                        }
+                    throw e;
+                    }
                 _trace("BackingMapManager " + manager.getClass().getName() +
                        ": failed to instantiate a cache: " + sCacheName, 1);
                 _trace(e);
@@ -6540,6 +7597,7 @@ public class Storage
                 setPreferPutAllPrimary(com.tangosol.net.DefaultConfigurableCacheFactory.isPutAllOptimized(mapResource));
                 setBackingMapInternal(mapResource);
                 setBackingInternalCache(mapResource);
+                m_materializationConfig = config;
 
                 int cDefaultExpiry = 0;  // 0 means never here
                 if (mapResource instanceof ReadWriteBackingMap)
@@ -6830,6 +7888,7 @@ public class Storage
      */
     public void invalidate()
         {
+        disposeMaterialization();
         // import com.tangosol.net.BackingMapManager;
         // import com.tangosol.net.management.Registry;
         // import com.tangosol.util.MapListener;
@@ -6977,7 +8036,12 @@ public class Storage
         if (type == ExtractorProcessor.class)
             {
             extractor = ((ExtractorProcessor) agent).getExtractor();
-            if (extractor == null || isPersistentBackingMap()
+            // An unindexed value projection necessarily loads every selected
+            // value. Only this closed case can afford a frozen JBM snapshot;
+            // retain lazy key, binary, custom and index-covered projections.
+            if (extractor == null || (isPersistentBackingMap()
+                    && (m_materializations == null || !objectExtractor(extractor) || !isJournalQuery()
+                        || getIndexExtractorMap().containsKey(extractor) || !hasJournalPartitions(parts)))
                     || (extractor instanceof AbstractExtractor && !isJournalExtractor(extractor)
                         && extractor.getClass() != FragmentExtractor.class
                         && extractor.getClass() != ChainedFragmentExtractor.class))
@@ -7046,6 +8110,12 @@ public class Storage
      * the map monitor; never hold that monitor across application callbacks.
      */
     public BinaryEntry snapshotReadOnlyEntry(Binary binKey, Map map)
+        {
+        return m_materializations == null ? snapshotPrivateEntry(binKey, map)
+                : captureReadOnly(binKey, map, getService().getKeyPartition(binKey), true, false);
+        }
+
+    private BinaryEntry snapshotPrivateEntry(Binary binKey, Map map)
         {
         Binary binValue;
         long   lExpiry;
@@ -7809,6 +8879,7 @@ public class Storage
      */
     public void movePartition(int iPartition, boolean fToBackup)
         {
+        retireMaterialization(iPartition);
         // import com.tangosol.util.ConverterCollections;
         // import com.tangosol.util.FilterEnumerator;
         // import com.tangosol.util.InvocableMapHelper;
@@ -8093,6 +9164,18 @@ public class Storage
         int               iPartition    = service.getKeyPartition(binKey);
         PartitionedCache.PartitionControl ctrlPartition = (PartitionedCache.PartitionControl) service.getPartitionControl(iPartition);
         PartitionedCache.TransferControl  ctrlTransfer  = (PartitionedCache.TransferControl) service.getTransferControl();
+        MaterializationCache controller = m_materializations;
+        if (controller != null && controller.f_refresh != null && isPersistentBackingMap()
+                && evt.getId() != com.tangosol.util.MapEvent.ENTRY_DELETED
+                && service.isPrimaryOwner(iPartition))
+            {
+            // A newly created journal extent could not be observed while empty.
+            Materializations state = controller.f_states.get(iPartition);
+            if (state == null || state.retired())
+                {
+                controller.f_refresh.changed(binKey);
+                }
+            }
 
         //
         // Observed backing-map events are generally handled immediately by calling
@@ -9569,6 +10652,10 @@ public class Storage
      */
     public void preparePartition(int iPartition, boolean fPrimary)
         {
+        if (fPrimary)
+            {
+            retireMaterialization(iPartition);
+            }
         // import com.tangosol.net.partition.PartitionAwareBackingMap;
         // import java.util.Map;
 
@@ -10303,7 +11390,10 @@ public class Storage
                 {
                 continue;
                 }
-            BinaryEntry entry = snapshotReadOnlyEntry(key, map);
+            // Filter selection must not mark a hit while capturing the snapshot,
+            // even if a residual rejects it before the processor runs.
+            BinaryEntry entry = m_materializations == null ? snapshotPrivateEntry(key, map)
+                    : captureReadOnly(key, map, part, true, true);
             if (entry.isPresent() && (remaining == null || keyOnly || InvocableMapHelper.evaluateEntry(remaining, entry)))
                 {
                 candidates[count++] = entry;
@@ -10782,6 +11872,7 @@ public class Storage
      */
     protected void releasePrimaryResources(int iPartition)
         {
+        retireMaterialization(iPartition);
         // import com.tangosol.net.partition.PartitionAwareBackingMap as com.tangosol.net.partition.PartitionAwareBackingMap;
         // import com.tangosol.util.ObservableMap;
         // import java.util.Iterator;
@@ -11169,6 +12260,12 @@ public class Storage
         getStatsContinuousAggregationFallbacks().set(0L);
         getStatsContinuousAggregationRebuilds().set(0L);
         getStatsContinuousAggregationDirty().set(0L);
+
+        MaterializationCache controller = m_materializations;
+        if (controller != null)
+            {
+            controller.resetStatistics();
+            }
 
         getStatsIndexingTotalMillis().set(0L);
 
@@ -12324,6 +13421,8 @@ public class Storage
      */
     public Storage truncate()
         {
+        // configured storage is rebuilt by ensureInitialized with a fresh budget
+        disposeMaterialization();
         // import com.tangosol.util.ValueExtractor;
         // import java.util.Comparator;
         // import java.util.Iterator;
@@ -12482,13 +13581,24 @@ public class Storage
             }
         }
 
-    public void updateConverters()
+    private synchronized void disposeMaterialization()
         {
+        m_materializationConfig = null;
+        stopMaterialization();
+        }
+
+    public synchronized void updateConverters()
+        {
+        stopMaterialization();
         PartitionedCache.BackingMapContext ctx = getService().getBackingMapContext();
 
         setConverterUp       (ctx.getValueFromInternalConverter());
         setConverterKeyDown  (ctx.getKeyToInternalConverter());
         setConverterValueDown(ctx.getValueToInternalConverter());
+        if (isValid())
+            {
+            startMaterialization();
+            }
         }
 
     /**
@@ -13063,6 +14173,7 @@ public class Storage
             m_parts    = parts;
             m_cTotal   = storage.calculateSize(parts, false);
             m_covered  = storage.instantiateCoveredEntry(agent);
+            super.m_reader = storage.sumReader(agent, filter, true);
             setFilterOriginal(filter);
             setVersion(storage.getVersion().getCommittedVersion());
             setPresentOnly(true);
@@ -13153,6 +14264,8 @@ public class Storage
          * True if query should be reevaluated when storage version changed.
          */
         private boolean __m_CheckVersion;
+
+        private ObjectReader m_reader;
 
         private CoveredEntry m_entryCovered;
 
@@ -13366,6 +14479,29 @@ public class Storage
                             return m_entryCovered;
                             }
                         continue;
+                        }
+
+                    if (m_reader != null && (filter == null || objectFilter(filter)))
+                        {
+                        BinaryEntry observed = m_reader.read(binKey, false);
+                        if (observed != null)
+                            {
+                            if (!observed.isPresent())
+                                {
+                                continue;
+                                }
+                            // A reduced predicate is valid only for a stable
+                            // partition. Recheck against this very observation.
+                            boolean suspect = isCheckVersion() && (storage.getEntryStatusMap().containsKey(binKey)
+                                    || version.isPartitionModified(lVersion, observed.getKeyPartition()));
+                            Filter check = suspect ? getFilterOriginal() : filter;
+                            observed.setVersionTrint(Trint.makeTrint14(lVersion));
+                            if (check == null || InvocableMapHelper.evaluateEntry(check, observed))
+                                {
+                                return observed;
+                                }
+                            continue;
+                            }
                         }
 
                     if (fInit)
@@ -15207,6 +16343,12 @@ public class Storage
             // import com.tangosol.util.InvocableMapHelper;
             // import com.tangosol.util.MapIndex;
 
+            // extract(identity) and getValue() must see the same private working copy
+            if (extractor instanceof IdentityExtractor && !isReadOnly() && getStorage().m_materializations != null)
+                {
+                return getValue();
+                }
+
             if (canExtractFromIndex())
                 {
                 MapIndex index = (MapIndex) getStorage()
@@ -15694,8 +16836,12 @@ public class Storage
                 return getConvertedValue();
                 }
 
-            Storage storage  = getStorage();
-            MapIndex indexFwd = storage.getDeserializationAccelerator(getKeyPartition());
+            Storage              storage    = getStorage();
+            MaterializationCache controller = storage.m_materializations;
+
+            // writable entries must never borrow the shared value of an ordinary identity index
+            MapIndex indexFwd = controller != null && (nState & VALUE_READONLY) == 0
+                    ? null : storage.getDeserializationAccelerator(getKeyPartition());
 
             // if the value is updated or removed "in place", we should not use the forward index
             Object oValue = indexFwd == null || (nState & (VALUE_FORCE_EXTRACT | VALUE_UPDATED | VALUE_REMOVED)) != 0
@@ -15703,7 +16849,12 @@ public class Storage
                             : indexFwd.get(getBinaryKey());
             if (oValue == MapIndex.NO_VALUE)
                 {
-                oValue = storage.getConverterUp().convert(getBinaryValue());
+                oValue = controller != null && indexFwd == null
+                        && (nState & (VALUE_READONLY | VALUE_UPDATED | VALUE_REMOVED | VALUE_LOADED
+                                      | VALUE_NONE | VALUE_STALE | VALUE_FORCE_EXTRACT)) == 0
+                        && __m_BinaryValue == null && get_Sink() == null
+                        ? storage.workingValue(this, controller)
+                        : storage.getConverterUp().convert(getBinaryValue());
                 }
             else
                 {
@@ -18617,6 +19768,9 @@ public class Storage
 
         private CoveredEntry m_entryCovered;
 
+        private ObjectReader m_reader;
+
+
         /**
          * Property Count
          *
@@ -18804,6 +19958,18 @@ public class Storage
                         continue;
                         }
 
+                    if (m_reader != null)
+                        {
+                        BinaryEntry observed = m_reader.read(binKey, false);
+                        if (observed != null)
+                            {
+                            if (observed.isPresent() && (filter == null || InvocableMapHelper.evaluateEntry(filter, observed)))
+                                {
+                                return observed;
+                                }
+                            continue;
+                            }
+                        }
                     Binary binValue = (Binary) mapPrime.get(binKey);
                     if (binValue == null) // must've expired
                         {

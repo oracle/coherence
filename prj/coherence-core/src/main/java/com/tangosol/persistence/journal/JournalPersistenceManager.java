@@ -14,6 +14,7 @@ import com.oracle.coherence.persistence.PersistenceTools;
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
 
+import com.tangosol.internal.util.Materializations;
 import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
 
@@ -2892,6 +2893,17 @@ public class JournalPersistenceManager
                 m_dirExtent = dirExtent;
                 }
 
+            private Materializations m_observer;
+
+            private void retireMaterializations()
+                {
+                if (m_observer != null)
+                    {
+                    m_observer.retire();
+                    m_observer = null;
+                    }
+                }
+
             /**
              * Open this extent state.
              *
@@ -2930,6 +2942,7 @@ public class JournalPersistenceManager
                         throw new IllegalStateException("extent is not open");
                         }
 
+                    retireMaterializations();
                     m_journal.closeForMove();
                     m_compactor = null;
                     }
@@ -3051,7 +3064,22 @@ public class JournalPersistenceManager
                 f_lockExtentRead.lock();
                 try
                     {
-                    request.read(m_tree);
+                    if (request.observer != null)
+                        {
+                        // multiple metadata readers can arrive under the shared lock
+                        synchronized (this)
+                            {
+                            if (m_observer == null || m_observer.retired())
+                                {
+                                m_observer = request.observer;
+                                }
+                            request.attached = m_observer == request.observer;
+                            }
+                        }
+                    else
+                        {
+                        request.read(m_tree);
+                        }
                     }
                 finally
                     {
@@ -3188,6 +3216,14 @@ public class JournalPersistenceManager
                         return;
                         }
 
+                    // a subsequent miss cannot load until the extent write lock is released
+                    if (m_observer != null)
+                        {
+                        for (Binary key : mapKeyState.keySet())
+                            {
+                            m_observer.invalidate(key);
+                            }
+                        }
                     long[] alNewTickets = m_journal.appendBatch(listAppend);
                     long[] alRelease    = new long[listMutation.size()];
                     int    cRelease     = 0;
@@ -4289,6 +4325,7 @@ public class JournalPersistenceManager
             private void closeInternal()
                     throws IOException
                 {
+                retireMaterializations();
                 if (m_journal != null)
                     {
                     m_journal.close();

@@ -137,6 +137,7 @@ import com.tangosol.config.xml.ProcessingContext;
 import com.tangosol.config.xml.SimpleElementProcessor;
 import com.tangosol.internal.net.service.peer.acceptor.DefaultGrpcAcceptorDependencies;
 import com.tangosol.internal.net.service.peer.acceptor.DefaultMemcachedAcceptorDependencies;
+import com.tangosol.internal.util.MaterializationConfig;
 import com.tangosol.internal.net.service.peer.acceptor.DefaultTcpAcceptorDependencies;
 
 import com.tangosol.net.CacheFactory;
@@ -342,6 +343,7 @@ public class CacheConfigNamespaceHandler
         registerProcessor("caffeine-scheme", new CustomizableBuilderProcessor<>(CaffeineScheme.class));
 
         registerProcessor("low-units", new LowUnitsProcessor());
+        registerProcessor("materialization-cache", new MaterializationConfig.Processor());
 
         registerProcessor("max-message-size", new MemorySizeProcessor());
         registerProcessor("message-codec", new SpecificInstanceProcessor<>(Codec.class));

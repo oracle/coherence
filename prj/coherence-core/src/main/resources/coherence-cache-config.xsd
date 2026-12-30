@@ -375,6 +375,7 @@
             <xsd:element ref="member-listener" minOccurs="0" />
             <xsd:element ref="operation-bundling" minOccurs="0" />
             <xsd:element ref="backing-map-scheme" minOccurs="0" />
+            <xsd:element ref="materialization-cache" minOccurs="0" />
             <xsd:element ref="persistence" minOccurs="0" />
             <xsd:element ref="partitioned-quorum-policy-scheme" minOccurs="0"/>
             <xsd:element ref="listener" minOccurs="0" />
@@ -387,6 +388,44 @@
         </xsd:sequence>
         <xsd:anyAttribute namespace="##other" processContents="lax" />
     </xsd:complexType>
+
+    <xsd:element name="materialization-cache">
+        <xsd:annotation>
+            <xsd:documentation>
+                Opt in to shared materialized values on storage members. Read-only
+                consumers must not mutate these values. An empty element selects
+                lazy population and unlimited retention. Omission disables retention.
+                Population is lazy or eager. High units is a positive count per
+                cache per member: entries for fixed (default), or estimated bytes
+                for binary (64 plus serialized key and value lengths). Only set
+                assume-immutable to true for deeply immutable values. A value-copier
+                instance implements com.tangosol.util.ValueCopier and excludes
+                assume-immutable=true. A custom unit-calculator instance implements
+                com.tangosol.util.MaterializationUnitCalculator and requires high-units.
+            </xsd:documentation>
+        </xsd:annotation>
+        <xsd:complexType>
+            <xsd:all>
+                <xsd:element name="population" type="coherence-string-type" minOccurs="0"/>
+                <xsd:element name="high-units" type="coherence-string-type" minOccurs="0"/>
+                <xsd:element name="unit-calculator" minOccurs="0">
+                    <xsd:complexType mixed="true">
+                        <xsd:sequence>
+                            <xsd:element ref="instance" minOccurs="0"/>
+                        </xsd:sequence>
+                    </xsd:complexType>
+                </xsd:element>
+                <xsd:element name="value-copier" minOccurs="0">
+                    <xsd:complexType>
+                        <xsd:sequence>
+                            <xsd:element ref="instance"/>
+                        </xsd:sequence>
+                    </xsd:complexType>
+                </xsd:element>
+                <xsd:element name="assume-immutable" type="coherence-boolean-type" minOccurs="0"/>
+            </xsd:all>
+        </xsd:complexType>
+    </xsd:element>
 
     <xsd:element name="distributed-scheme" substitutionGroup="clustered-caching-scheme">
         <xsd:annotation>

@@ -10,6 +10,8 @@ import com.oracle.coherence.persistence.PersistenceException;
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 
+import com.tangosol.internal.util.Materializations;
+
 import com.tangosol.io.ReadBuffer;
 import com.tangosol.io.journal2.PartitionJournal;
 import com.tangosol.io.journal2.PartitionJournalConfig;
@@ -863,6 +865,89 @@ public class JournalPersistentStoreTest
             {
             FileHelper.deleteDir(fileDir);
             }
+        }
+
+    /**
+     * Hold publication across a real asynchronous ticket relocation. A move
+     * alone preserves a ready value and a pending fill. A logical replacement
+     * after the same move must invalidate the old reader before it resumes.
+     */
+    @Test
+    public void testMaterializationsAcrossQueuedCompaction() throws Exception
+        {
+        var store = (JournalPersistenceManager.JournalPersistentStore) m_store;
+        store.ensureExtent(1L);
+        Binary readyKey = toKey(0);
+        Binary fillKey  = toKey(1);
+        Binary raceKey  = toKey(2);
+        Binary original = new Binary(new byte[512]);
+        Binary updated  = new Binary(new byte[] {42});
+        for (int i = 0; i < 40; ++i)
+            {
+            store.store(1L, toKey(i), original, null);
+            }
+        store.getJournal().forceRotate();
+        for (int i = 3; i < 40; ++i)
+            {
+            store.erase(1L, toKey(i), null);
+            }
+
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(store);
+        map.setExtentId(1L);
+        Materializations slots = new Materializations();
+        assertTrue(map.observeMaterializations(slots));
+        assertTrue(slots.publish(readyKey, slots.acquire(readyKey), 512L));
+        var ready = slots.acquire(readyKey);
+
+        CountDownLatch captured = new CountDownLatch(1);
+        CountDownLatch resume   = new CountDownLatch(1);
+        FutureTask<Boolean> reader = new FutureTask<>(() ->
+            {
+            var fill = slots.acquire(fillKey);
+            var race = slots.acquire(raceKey);
+            try
+                {
+                Binary stable = map.get(fillKey);
+                Binary stale  = map.get(raceKey);
+                assertEquals(original, stable);
+                assertEquals(original, stale);
+                captured.countDown();
+                assertTrue(resume.await(30, TimeUnit.SECONDS));
+                assertTrue(slots.publish(fillKey, fill, (long) stable.length()));
+                return slots.publish(raceKey, race, (long) stale.length());
+                }
+            finally
+                {
+                slots.cancel(fillKey, fill);
+                slots.cancel(raceKey, race);
+                }
+            });
+        File old = new File(extentDir(store.getDataDirectory(), 1L), "journal-000001.coh");
+        assertTrue(old.isFile());
+        Thread.ofPlatform().daemon().start(reader);
+        try
+            {
+            assertTrue(captured.await(10, TimeUnit.SECONDS));
+            Object extent = getExtentState(store, 1L);
+            invokeMethod(extent, "writeCheckpoint", new Class<?>[0]);
+            Eventually.assertDeferred(old::exists, is(false), within(10, TimeUnit.SECONDS));
+            assertEquals(original, map.get(readyKey));
+            assertEquals(original, map.get(fillKey));
+            assertEquals(original, map.get(raceKey));
+            assertTrue(slots.current(readyKey, ready));
+            store.store(1L, raceKey, updated, null);
+            assertTrue(slots.publish(raceKey, slots.acquire(raceKey), (long) map.get(raceKey).length()));
+            }
+        finally
+            {
+            resume.countDown();
+            }
+        assertFalse(reader.get(10, TimeUnit.SECONDS));
+        assertSame(ready, slots.acquire(readyKey));
+        assertEquals(512L, slots.acquire(fillKey).value);
+        assertEquals(1L, slots.acquire(raceKey).value);
+        assertEquals(updated, map.get(raceKey));
         }
 
     /**

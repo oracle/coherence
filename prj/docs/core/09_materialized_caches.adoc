@@ -1,0 +1,464 @@
+///////////////////////////////////////////////////////////////////////////////
+    Copyright (c) 2026, Oracle and/or its affiliates.
+
+    Licensed under the Universal Permissive License v 1.0 as shown at
+    https://oss.oracle.com/licenses/upl.
+///////////////////////////////////////////////////////////////////////////////
+= Materialized Caches
+:description: Reuse deserialized values on storage members and measure the effect on server-side processing.
+:keywords: coherence, materialization, deserialization, aggregation, entry processors
+:toc: left
+:toclevels: 2
+:sectnums:
+
+If you aggregate the same inventory every minute, a storage member can spend
+more time turning bytes into Java objects than adding up the quantities.
+Enable a *Materialized Cache* to keep those objects on the Java heap of
+the member that owns each primary partition. The next aggregation can reuse
+the objects that haven't changed.
+
+The serialized value in the backing map remains authoritative. Updating an
+entry invalidates its old materialization. Evicting a materialization doesn't
+remove the entry. Coherence doesn't send the retained objects to backups or
+clients, persist them, or transfer them to a new owner.
+
+This guide targets the Coherence 27.1 commercial and 27.01 Community Edition
+development lines. Use a build that includes Materialized Caches and LocalMap.
+The example uses JDK 21. The XML element is `<materialization-cache>`;
+configuration and management identifiers use `materialization` even though
+the feature is called Materialized Cache.
+
+== Decide Whether to Materialize Values
+
+* Try materialization when filters, extractors, aggregators, or read-only
+  entry processors repeatedly need the same deserialized values.
+* Keep ordinary indexes. An index that answers the query without reading
+  values can avoid more work than reusing the objects.
+* Leave materialization off if your workload mostly retrieves serialized
+  values with `get`, updates entries frequently, or seldom reads an object
+  twice. Compare CPU, allocation, heap occupancy, and latency with your
+  own workload. A hit doesn't guarantee that a journal read was avoided.
+
+IMPORTANT: Read-only code can receive the same object concurrently. Don't
+modify it, including nested objects, or keep a reference after the operation.
+A read-only entry prevents entry updates; it can't prevent a setter call on
+the value. Review application code before enabling sharing.
+
+[[try-materialization]]
+== Verify Reuse with Two Aggregations
+
+Run this example in an empty directory. It starts one storage member. It uses
+small numbers so you can check the results, not to measure performance.
+The cache holds inventory counts for three products. The limit of 10,000
+entries per member applies only to the retained objects.
+
+=== Configure the Inventory Cache
+
+Save the following file as `inventory-cache-config.xml`. The distributed
+service partitions the data. `<local-map/>` selects one concurrent heap
+backing map on each storage member, shared by its primary partitions.
+You don't need to specify a class or add `<partitioned>false</partitioned>`.
+
+.Bounded, on-demand materialization
+[source,xml]
+----
+<?xml version="1.0" encoding="UTF-8"?>
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config"
+              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xsi:schemaLocation="http://xmlns.oracle.com/coherence/coherence-cache-config coherence-cache-config.xsd">
+  <caching-scheme-mapping>
+    <cache-mapping>
+      <cache-name>inventory</cache-name>
+      <scheme-name>inventory-distributed</scheme-name>
+    </cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>inventory-distributed</scheme-name>
+      <service-name>InventoryService</service-name>
+      <backing-map-scheme>
+        <local-map/>
+      </backing-map-scheme>
+      <materialization-cache>
+        <population>lazy</population>
+        <high-units>10000</high-units>
+      </materialization-cache>
+      <autostart>true</autostart>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>
+----
+
+=== Run the Aggregations
+
+Save the following file as `Inventory.java`. The program starts a cluster
+member, sums the values twice, and reads the local `StorageManager` MBean
+after each pass. There is only one matching MBean in this example.
+
+.Inventory totals and materialization counters
+[source,java]
+----
+import com.tangosol.net.Coherence;
+import com.tangosol.net.NamedMap;
+import com.tangosol.util.Aggregators;
+import com.tangosol.util.Extractors;
+
+import java.util.Map;
+
+public class Inventory {
+    public static void main(String[] args) {
+        try (var coherence = Coherence.clusterMember()) {
+            coherence.start().join();
+            NamedMap<String, Long> inventory =
+                    coherence.getSession().getMap("inventory");
+            inventory.putAll(Map.of("pens", 10L, "pads", 20L, "folders", 5L));
+
+            var server = coherence.getManagement().getMBeanServerProxy();
+            var name = server.queryNames(
+                    "type=StorageManager,cache=inventory,*", null)
+                    .iterator().next();
+
+            for (int pass = 1; pass <= 2; pass++) {
+                long total = inventory.aggregate(
+                        Aggregators.longSum(Extractors.<Long>identity()));
+                var hits = server.getAttribute(name, "MaterializationCacheHits");
+                var size = server.getAttribute(name, "MaterializationCacheSize");
+                System.out.printf("pass=%d total=%d size=%s hits=%s%n",
+                        pass, total, size, hits);
+            }
+        }
+    }
+}
+----
+
+Set `COHERENCE_JAR` to the absolute path of the Coherence JAR. Run the
+following commands in a POSIX shell. Choose another unused cluster port
+if 28741 is in use. The loopback addresses restrict discovery and cluster
+traffic to this machine.
+
+.Compile and start the example
+[source,shell]
+----
+javac -cp "$COHERENCE_JAR" Inventory.java
+java -cp ".:$COHERENCE_JAR" \
+  -Dcoherence.cluster=inventory-demo-$$ -Dcoherence.clusterport=28741 \
+  -Dcoherence.wka=127.0.0.1 -Dcoherence.localhost=127.0.0.1 \
+  -Dcoherence.cacheconfig=inventory-cache-config.xml \
+  -Dcoherence.management=all Inventory
+----
+
+Look for these two lines among the startup and shutdown messages:
+
+[source,text]
+----
+pass=1 total=35 size=3 hits=0
+pass=2 total=35 size=3 hits=3
+----
+
+The first pass deserializes and retains all three values. The second
+pass reuses all three. To compare, remove the entire `materialization-cache`
+element and run the program again. Both totals remain 35, but `size` and
+`hits` stay at zero.
+
+To see what happens when the values don't all fit, restore the element and
+change `high-units` to `2`. The second pass reuses two objects, but the
+total still includes all three products.
+
+IMPORTANT: An empty `<materialization-cache/>` *enables* lazy population
+with *no limit*. To disable materialization, omit the element and make
+sure the scheme doesn't inherit it.
+
+== Choose a Backing Map
+
+In a `distributed-scheme`, place `materialization-cache` immediately after
+`backing-map-scheme` and before `persistence`, if present. The same choices
+apply to eligible application caches in a commercial federated scheme.
+Each site maintains its own materializations. Replication still uses
+serialized data. Federation isn't available in Community Edition.
+
+Use one of these primary backing maps:
+
+* A direct, nonpersistent LocalMap selected with `<local-map/>`, as in
+  <<try-materialization,the inventory example>>.
+* A direct, nonpersistent `com.tangosol.util.ObservableHashMap`, configured
+  with the class scheme below.
+* A Unified Persistence Journal backing map. Configure a journal persistence
+environment first, as described in <<docs/core/01_unified_persistence.adoc,Unified Persistence>>.
+  A journal used only for backups doesn't qualify the primary map.
+
+=== Use LocalMap for Heap Storage Without Expiry or Eviction
+
+LocalMap holds the authoritative serialized entries. It isn't the
+Materialized Cache: you can use LocalMap with materialization disabled,
+and supported journal maps can materialize values without LocalMap.
+
+Use `<local-map/>` only as the direct primary backing map of a partitioned
+cache. It has no configuration children. It doesn't provide read-through,
+write-through, expiry, eviction, or a bound on authoritative entries.
+Positive per-entry expiry requests are rejected; ordinary writes and
+explicit never-expire writes work. Size the heap for owned primary data,
+backups, and additional ownership after a member failure. Backup storage
+is configured independently.
+
+LocalMap isn't supported as a standalone local cache, near-cache front,
+overflow tier, read-write backing-map child, or active-persistence backing
+map. Don't request partition-splitting or sliding expiry. Existing
+`local-scheme` configurations continue to use LocalCache; they aren't
+automatically replaced with LocalMap when limits are omitted.
+
+The Cache MBean exposes LocalMap capacity: `Size` and `Units` count entries,
+`UnitFactor` is 1, and `MemoryUnits` is false. These are not retained-heap
+measurements. LocalMap doesn't collect cache hits, misses, puts, hit ratio,
+or per-access timings; those statistics report the unavailable value, -1.
+Use service task timing and the separate `StorageManager` materialization
+metrics to measure processing and object reuse.
+
+=== Keep an Existing ObservableHashMap Configuration
+
+An existing direct heap map remains supported. To use it in the example,
+replace only `backing-map-scheme` with this fragment:
+
+.Direct observable heap map
+[source,xml]
+----
+<backing-map-scheme>
+  <partitioned>false</partitioned>
+  <class-scheme>
+    <class-name>com.tangosol.util.ObservableHashMap</class-name>
+  </class-scheme>
+</backing-map-scheme>
+----
+
+The explicit `partitioned` setting selects one direct map per member,
+not a separate map per partition. This map also has no expiry or eviction.
+
+=== Use Unified Persistence Journal Storage
+
+For example, if your environment is named `journal-active`, replace the
+`backing-map-scheme` and `materialization-cache` elements in the inventory
+example with this fragment. Keep the surrounding distributed scheme.
+
+.Unified Persistence Journal primary with the same entry limit
+[source,xml]
+----
+<backing-map-scheme>
+  <journal-scheme/>
+</backing-map-scheme>
+<materialization-cache>
+  <high-units>10000</high-units>
+</materialization-cache>
+<persistence>
+  <environment>journal-active</environment>
+</persistence>
+----
+
+Other primary maps, including `local-scheme`, read-through maps, and Elastic
+Data Journal (`ramjournal-scheme` and `flashjournal-scheme`), aren't supported.
+Don't replace a backing map that provides expiry, eviction, or store
+integration just to enable materialization. A materialization limit doesn't
+bound the underlying data.
+
+Sliding expiry, storage access authorizers, and policies requiring subject
+proof are incompatible with materialization. Keep required access controls
+in place and leave materialization off for these caches. Reads associated
+with a security subject bypass reuse. Don't share values whose deserialized
+form depends on caller-specific context.
+
+== Choose When and How Much to Retain
+
+Choose population and capacity independently. A scheme reference inherits
+the entire `materialization-cache` element. If a child supplies the element,
+it *replaces* the parent's settings. Repeat any limit, copier, or other
+setting you want to keep.
+
+[cols="1,2,2",options="header"]
+|===
+|Population |Without `high-units` |With `high-units`
+
+|`lazy` (default)
+|Retain eligible values as operations request them. Eventually all local
+primary values can be resident.
+|Use for a frequently accessed subset. When the budget is full, a scan
+can reuse existing values but skips new ones to avoid displacing that subset.
+
+|`eager`
+|Warm local primary values in the background and refresh them on writes.
+Use for small, frequently read reference data.
+|Warm and refresh within the same limit. If the data doesn't fit, some
+first reads still need to deserialize values.
+|===
+
+For example, replace the inventory policy with this fragment to warm the
+entire local primary set. Warm-up is asynchronous, including after a member
+takes ownership of partitions. Reads can proceed before warm-up finishes.
+
+.Eager population without a limit
+[source,xml]
+----
+<materialization-cache>
+  <population>eager</population>
+</materialization-cache>
+----
+
+For a finite limit, specify a positive whole number in `high-units`.
+Don't use zero or a suffix such as `MB`. The default `fixed` calculator
+charges one unit per retained entry. A limit of 10,000 on each of three
+storage members allows up to 30,000 retained values for that cache. Members
+don't pool unused capacity. Two caches that use the same scheme have
+separate limits.
+
+For values of different sizes, the `binary` calculator charges 64 units
+plus the lengths in bytes of the serialized key and value. The following
+fragment sets a budget equivalent to 64 MiB of *estimated* cost.
+
+.Lazy population with a binary estimate
+[source,xml]
+----
+<materialization-cache>
+  <high-units>67108864</high-units>
+  <unit-calculator>binary</unit-calculator>
+</materialization-cache>
+----
+
+Neither calculator measures retained heap. Allow space for nested objects,
+keys, temporary copies, and increased primary ownership after a failure.
+Unlimited retention can keep the entire local primary data set on heap,
+even if the backing map is on disk.
+
+If your application knows a better measure of cost, configure an
+`instance` inside `unit-calculator` that implements
+`com.tangosol.util.MaterializationUnitCalculator<T>`. Specify a finite
+`high-units` in the same units. Return a positive `long` from
+`calculateUnits(T value)`. A nonpositive result, a cost greater than the
+limit, or a runtime exception prevents retention without failing the read.
+
+== Isolate Updates in Entry Processors
+
+Use `com.tangosol.util.Processors.readOnly(...)` only for an entry processor that never
+updates an entry or its value. For example, return a computed total,
+not a reference to a mutable list inside the value.
+
+A writable entry normally gets a privately deserialized value. To avoid
+that conversion when a materialization is available, choose one of the
+following options. The interfaces are in `com.tangosol.util`.
+
+* If you own the value class, implement `Copyable<T>` and return a private
+  working copy from `copyForUpdate()`.
+* For a class you can't change, configure a `ValueCopier<T>` as an
+  `instance` inside `value-copier`. Its `copyForUpdate(T original)` takes
+  precedence over `Copyable`.
+* Only if *every* value and all its reachable state are immutable, set
+  `<assume-immutable>true</assume-immutable>`. Writable processors can
+  then share the original and replace it with a new value. You can't
+  combine this setting with a configured copier.
+
+A copy must preserve the original state and isolate every mutable object.
+For example, copying a list of mutable order lines isn't enough. Copy each
+line too. Coherence can't detect a shallow copy. A null copy, the original
+reference, or a runtime exception causes private deserialization instead.
+After modifying a working copy, call `entry.setValue(copy)` to store it.
+
+Custom copiers and calculators must be thread-safe. Don't modify or retain
+their inputs. Deploy their classes to every storage member and register
+trusted classes in `META-INF/coherence/security-config.xml` as described in
+<<docs/core/04_security_hardening.adoc,Security Hardening>>.
+
+== Monitor and Manage Materializations
+
+Inspect the `StorageManager` MBean for each cache and storage member. The
+example selects the only owner. In a cluster, check each owner rather than
+selecting the first result. Match the service as well as the cache name.
+
+[cols="2,3",options="header"]
+|===
+|What to check |How to interpret the attributes
+
+|Is the intended policy active?
+|Check `MaterializationCacheEnabled`, `MaterializationCachePopulation`,
+`MaterializationCacheLimited`, `MaterializationCacheHighUnits`, and
+`MaterializationCacheUnitCalculator`. A zero limit means unlimited only
+when the feature is enabled.
+
+|How much is resident?
+|`MaterializationCacheSize` counts ready values. `MaterializationCacheUnits`
+reports their logical cost, or the entry count if unlimited.
+`MaterializationCacheWarmingPartitions` shows remaining scan work. Zero
+doesn't guarantee full coverage. Check `MaterializationCacheWarmupFailures`.
+
+|Are requests reusing objects?
+|Compare changes in `MaterializationCacheHits` and `MaterializationCacheMisses`.
+Add each counter's change across owners before dividing hits by hits plus
+misses. If both are zero, check for binary or index-only operations.
+`MaterializationCacheBypasses` includes skipped scan fills at capacity.
+
+|Why isn't a value retained?
+|Compare `MaterializationCacheAdmissions` with
+`MaterializationCacheRejections` (budget or calculator),
+`MaterializationCacheEvictions` (capacity), and
+`MaterializationCacheInvalidations` (writes).
+`MaterializationCacheCancelledFills` counts fills that lost their reservation.
+
+|Are writable processors benefiting?
+|Compare `MaterializationCacheCopies`, `MaterializationCacheCopyFailures`,
+and `MaterializationCachePrivateConversions`. A successful copy also
+counts as a hit.
+|===
+
+With writable management access, use these MBean operations:
+
+* `warmUpMaterializationCache()` requests a background scan. It doesn't
+  change a lazy policy to eager.
+* `resizeMaterializationCache(long highUnits)` changes an existing finite
+  limit. Specify a positive integer. Shrinking evicts excess objects;
+  growing doesn't trigger a scan. Update the XML to keep the change
+  after a restart.
+* `clearMaterializationCache()` cancels pending fills and drops retained
+  objects. It leaves the inventory intact and doesn't disable future
+  population. Don't use `clearCache()`, which removes the actual entries.
+* `resetStatistics()` resets storage statistics, including materialization
+  counters, without dropping retained values.
+
+For REST management, send a POST to the service-specific storage resource
+with the operation name. For example, this request changes the limit to
+20,000 units on each matching member:
+
+[source,text]
+----
+POST /management/coherence/cluster/services/InventoryService/storage/inventory/resizeMaterializationCache?highUnits=20000
+----
+
+The request isn't a cluster-wide transaction. Verify the limit on every
+member. Read-only management permits observation but rejects changes.
+
+== Enable or Disable Materialization During an Upgrade
+
+. Upgrade all configuration readers with `materialization-cache` and `local-map` *absent*.
++
+This includes storage members and management nodes. Older parsers reject
+the new elements. Clients with separate, unchanged
+configuration don't need a new setting. A missing management attribute
+on an older member doesn't mean that materialization is disabled.
+. (Optional) Switch eligible heap caches to LocalMap, restarting one storage member at a time.
++
+Keep materialization disabled during this change. Wait for service health
+and required backups between members. Retain the previous backing-map
+configuration for rollback.
+. Remove any `DeserializationAccelerator` index and Repository
+  `@Accelerated` annotation for the cache before enabling materialization.
++
+The two mechanisms can't coexist on the same cache. Use lazy population
+for on-demand acceleration or eager population for proactive acceleration.
+Ordinary indexes can stay in place.
+. Add the policy and restart one storage member at a time.
+  Wait for service health and the required backups before continuing.
+. Check the active policy and counter changes on each owner under typical
+  load. A cold owner can still read the backing map.
+
+To disable materialization, remove the element, including inherited
+settings, and repeat the rolling restart. Verify that all owners report
+`MaterializationCacheEnabled=false`. Before reverting binaries that don't
+support LocalMap, also restore the previous supported backing-map
+configuration and complete that rolling restart on the current binaries.
+Don't pass either new element to an older parser. Materializations require
+no data migration. Normal product and persistent-store downgrade restrictions
+still apply.

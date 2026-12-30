@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -47,6 +47,11 @@ public class StorageManagerResource
         router.addPost(sPathRoot + "/" + TRUNCATE, this::truncateCache);
         router.addPost(sPathRoot + "/" + DESTROY, this::destroyCache);
         router.addPost(sPathRoot + "/" + RESET_STATS, this::resetStatistics);
+        router.addPost(sPathRoot + "/clearMaterializationCache",
+                request -> materialization(request, "clearMaterializationCache", null, null));
+        router.addPost(sPathRoot + "/warmUpMaterializationCache",
+                request -> materialization(request, "warmUpMaterializationCache", null, null));
+        router.addPost(sPathRoot + "/resizeMaterializationCache", this::resizeMaterializationCache);
         router.addGet(sPathRoot  + "/" + PARTITION_STATS, this::reportPartitionStats);
         }
 
@@ -100,6 +105,33 @@ public class StorageManagerResource
         QueryBuilder queryBuilder = getQuery(request, sCacheName, sServiceName);
 
         return executeMBeanOperation(request, queryBuilder, RESET_STATS, null, null);
+        }
+
+    private Response resizeMaterializationCache(HttpRequest request)
+        {
+        long highUnits;
+        try
+            {
+            highUnits = Long.parseLong(request.getFirstQueryParameter("highUnits"));
+            }
+        catch (NumberFormatException e)
+            {
+            highUnits = 0;
+            }
+        if (highUnits <= 0)
+            {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "highUnits must be a positive integer")).build();
+            }
+        return materialization(request, "resizeMaterializationCache",
+                new Object[] {highUnits}, new String[] {"long"});
+        }
+
+    private Response materialization(HttpRequest request, String operation, Object[] args, String[] signature)
+        {
+        QueryBuilder query = getQuery(request, request.getFirstPathParameter(CACHE_NAME),
+                request.getPathParameters().getFirst(SERVICE_NAME));
+        return executeMBeanOperation(request, query, operation, args, signature);
         }
 
     // ----- GET API(reportPartitionStats) --------------------------------------------

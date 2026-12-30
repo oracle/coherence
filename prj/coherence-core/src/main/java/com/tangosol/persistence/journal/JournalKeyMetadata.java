@@ -8,6 +8,7 @@ package com.tangosol.persistence.journal;
 
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
 
+import com.tangosol.internal.util.Materializations;
 import com.tangosol.io.ReadBuffer;
 import com.tangosol.util.Binary;
 import com.tangosol.util.BinaryRadixTree;
@@ -26,7 +27,10 @@ import java.util.List;
 final class JournalKeyMetadata
         implements Visitor<ReadBuffer>
     {
-    enum Operation {SIZE, EMPTY, CONTAINS, KEYS}
+    enum Operation {SIZE, EMPTY, CONTAINS, KEYS, OBSERVE}
+
+    Materializations observer;
+    boolean          attached;
 
     JournalKeyMetadata(long lExtentId, Operation operation)
         {

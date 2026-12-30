@@ -12,15 +12,20 @@ import com.oracle.coherence.common.base.Lockable;
 import com.oracle.coherence.common.base.Logger;
 
 import com.tangosol.coherence.config.CacheConfig;
+import com.tangosol.coherence.config.ParameterMacroExpressionParser;
 import com.tangosol.coherence.config.ResolvableParameterList;
 import com.tangosol.coherence.config.SchemeMappingRegistry;
 
 import com.tangosol.coherence.config.builder.NamedEventInterceptorBuilder;
 import com.tangosol.coherence.config.builder.InstanceBuilder;
 
+import com.tangosol.config.ConfigurationException;
 import com.tangosol.config.expression.NullParameterResolver;
 import com.tangosol.config.expression.Parameter;
+import com.tangosol.config.xml.DefaultProcessingContext;
+import com.tangosol.config.xml.DocumentProcessor;
 
+import com.tangosol.internal.util.MaterializationConfig;
 import com.tangosol.internal.util.security.RemoteInstallGate;
 
 import com.tangosol.io.AsyncBinaryStore;
@@ -94,6 +99,7 @@ import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.MapListener;
 import com.tangosol.util.MapSet;
 import com.tangosol.util.NullImplementation;
+import com.tangosol.util.ObservableHashMap;
 import com.tangosol.util.ObservableMap;
 import com.tangosol.util.RegistrationBehavior;
 import com.tangosol.util.ResourceRegistry;
@@ -278,6 +284,7 @@ public class DefaultConfigurableCacheFactory
             }
 
         m_xmlConfig = xmlConfig;
+        m_fMaterialization = hasMaterialization(xmlConfig.getSafeElement("caching-schemes"));
 
         ResourceRegistry registry = m_registry;
         if (registry != null)
@@ -1455,6 +1462,7 @@ public class DefaultConfigurableCacheFactory
                 break;
 
             case SCHEME_DISTRIBUTED:
+                resolveMaterialization(info, xmlScheme);
                 // TODO: move it up along with other schemes when bundling is
                 //       implemented by the service itself
             case SCHEME_REMOTE_CACHE:
@@ -4205,6 +4213,53 @@ public class DefaultConfigurableCacheFactory
                     + sDefault + '\n', e);
         }
 
+    // ----- materialization configuration ----------------------------------
+
+    /** Check once during configuration, including nested back schemes. */
+    private static boolean hasMaterialization(XmlElement xml)
+        {
+        for (Object child : xml.getElementList())
+            {
+            XmlElement element = (XmlElement) child;
+            if ("materialization-cache".equals(element.getName()) || hasMaterialization(element))
+                {
+                return true;
+                }
+            }
+        return false;
+        }
+
+    /**
+     * The legacy factory expands scheme references and mapping parameters
+     * before this point. Only its direct heap map has the necessary hooks.
+     */
+    private MaterializationConfig resolveMaterialization(CacheInfo info, XmlElement scheme)
+        {
+        XmlElement xml = scheme.getElement("materialization-cache");
+        if (xml == null)
+            {
+            return null;
+            }
+
+        XmlElement backing = scheme.getSafeElement("backing-map-scheme");
+        XmlElement map     = resolveScheme(backing, info, true, true);
+        if (!"distributed-scheme".equals(scheme.getName()) || !"class-scheme".equals(map.getName())
+                || !ObservableHashMap.class.getName().equals(map.getSafeElement("class-name").getString())
+                || isPartitioned(backing.getSafeElement("partitioned").getString(), SCHEME_CLASS)
+                || backing.getSafeElement("sliding-expiry").getBoolean()
+                || backing.getElement("storage-authorizer") != null)
+            {
+            throw new ConfigurationException("Unsupported legacy backing map for materialization-cache",
+                    "Use a direct, unpartitioned ObservableHashMap without sliding expiry or a storage authorizer.");
+            }
+
+        var deps = new DocumentProcessor.DefaultDependencies().setExpressionParser(ParameterMacroExpressionParser.INSTANCE);
+        var context = new DefaultProcessingContext(deps);
+        context.ensureNamespaceHandler("", new com.tangosol.coherence.config.xml.CacheConfigNamespaceHandler());
+        return new MaterializationConfig.Processor().process(context, xml)
+                .evaluate(new NullParameterResolver());
+        }
+
     // ----- inner classes --------------------------------------------------
 
     /**
@@ -4213,6 +4268,7 @@ public class DefaultConfigurableCacheFactory
     */
     public class Manager
             extends AbstractBackingMapManager
+            implements MaterializationConfig.Provider
         {
         // ----- constructors -------------------------------------------
 
@@ -4254,6 +4310,23 @@ public class DefaultConfigurableCacheFactory
         /**
         * {@inheritDoc}
         */
+        @Override
+        public MaterializationConfig getMaterializationConfig(String sName)
+            {
+            if (!m_fMaterialization)
+                {
+                return null;
+                }
+            CacheInfo  info = findSchemeMapping(sName);
+            XmlElement xml  = resolveScheme(info);
+            if ("near-scheme".equals(xml.getName()) || "versioned-near-scheme".equals(xml.getName()))
+                {
+                xml = resolveScheme(xml.getSafeElement("back-scheme"), info, true, true);
+                }
+            return resolveMaterialization(info, xml);
+            }
+
+        @Override
         public boolean isBackingMapPersistent(String sName)
             {
             CacheInfo  infoCache = findSchemeMapping(sName);
@@ -4800,6 +4873,9 @@ public class DefaultConfigurableCacheFactory
     * The configuration XML.
     */
     private XmlElement m_xmlConfig;
+
+    /** Avoid resolving an additional copy of every scheme in existing deployments. */
+    private boolean m_fMaterialization;
 
     /**
     * The class loader used to load the configuration.

@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.util;
+
+import com.tangosol.internal.util.MaterializationObserver;
 
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -66,6 +68,7 @@ public class ObservableHashMap<K, V>
         {
         // COH-6009: map mutations must be synchronized with event dispatch
         // to ensure in-order delivery
+        invalidateMaterialization(key);
         return super.put(key, value);
         }
 
@@ -88,6 +91,7 @@ public class ObservableHashMap<K, V>
             }
         else
             {
+            invalidateMaterialization(oKey);
             removeEntryInternal(entry);
             entry.onRemove();
             return entry.getValue();
@@ -293,6 +297,7 @@ public class ObservableHashMap<K, V>
             synchronized (map)
                 {
                 // perform the entry update
+                map.invalidateMaterialization(getKey());
                 V oPrev = super.setValue(oValue);
 
                 // note: previous to Coherence 3.1, there was an optimization
@@ -334,6 +339,11 @@ public class ObservableHashMap<K, V>
         // COH-6009: map mutations must be synchronized with event dispatch
         // to ensure in-order delivery
 
+        if (m_materializations != null)
+            {
+            m_materializations.retire();
+            m_materializations = null;
+            }
         if (fTruncate)
             {
             // clear the map
@@ -367,4 +377,42 @@ public class ObservableHashMap<K, V>
     * The MapListenerSupport object.
     */
     protected transient MapListenerSupport m_listenerSupport;
+
+    /**
+     * Attach a primary-only observer. The caller reads misses under
+     * this monitor, so no fill can read between invalidation and mutation.
+     */
+    public synchronized boolean observeMaterializations(MaterializationObserver state)
+        {
+        if (getClass() != ObservableHashMap.class || state.retired())
+            {
+            return false;
+            }
+        if (m_materializations == null || m_materializations.retired())
+            {
+            m_materializations = state;
+            }
+        return m_materializations == state;
+        }
+
+    public synchronized void stopObservingMaterializations(MaterializationObserver observer)
+        {
+        if (m_materializations == observer)
+            {
+            m_materializations = null;
+            }
+        }
+
+    private void invalidateMaterialization(Object key)
+        {
+        if (m_materializations != null && key instanceof Binary binary)
+            {
+            m_materializations.invalidate(binary);
+            }
+        }
+
+    private transient MaterializationObserver m_materializations;
+
+    // retain compatibility with the pre-observer serialized form
+    private static final long serialVersionUID = 8933681199196985911L;
     }

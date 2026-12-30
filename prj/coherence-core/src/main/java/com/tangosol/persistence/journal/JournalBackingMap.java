@@ -11,6 +11,7 @@ import com.oracle.coherence.common.collections.AbstractStableIterator;
 import com.oracle.coherence.persistence.PersistentStore;
 import com.oracle.coherence.persistence.PersistentStore.Visitor;
 
+import com.tangosol.internal.util.Materializations;
 import com.tangosol.internal.util.PartitionedCacheComponent;
 
 import com.tangosol.io.ReadBuffer;
@@ -92,6 +93,7 @@ public class JournalBackingMap
         store.ensureExtent(lExtentId);
         ensureCacheMetadata(store);
         store.store(lExtentId, key, value, null);
+        signalFirstWrite();
         sealStore(store);
 
         return binPrev;
@@ -134,7 +136,29 @@ public class JournalBackingMap
             }
 
         store.commit(token);
+        signalFirstWrite();
         sealStore(store);
+        }
+
+    /**
+     * Fabricated map events may precede the write that creates the extent.
+     * Retry an eager attach only after data is visible. Reconciliation skips
+     * partitions already scanned and never captures a key or a value here.
+     */
+    private void signalFirstWrite()
+        {
+        if (m_pendingRefresh != null)
+            {
+            synchronized (this)
+                {
+                Materializations.Refresh refresh = m_pendingRefresh;
+                if (refresh != null)
+                    {
+                    m_pendingRefresh = null;
+                    refresh.reconcile();
+                    }
+                }
+            }
         }
 
     @Override
@@ -327,9 +351,73 @@ public class JournalBackingMap
             }
         }
 
+    /**
+     * Bind only to the actual primary journal, through the store's normal
+     * lifecycle wrapper. Do not install a listener on a fallback store.
+     */
+    public boolean observeMaterializations(Materializations state)
+        {
+        return observeMaterializations(state, null);
+        }
+
+    /** Arm an eager retry before checking for an extent, so the first write cannot be missed. */
+    public synchronized boolean observeMaterializations(Materializations state, Materializations.Refresh refresh)
+        {
+        PersistentStore<ReadBuffer> store = resolveStoreForRead();
+        if (!m_fBackup && refresh != null && !state.retired() && !isReadableStore(store))
+            {
+            // publish before rechecking: a commit that saw no waiter is now visible
+            m_pendingRefresh = refresh;
+            store = resolveStoreForRead();
+            }
+        if (m_fBackup || state.retired() || !isReadableStore(store)
+                || !(SafePersistenceWrappers.unwrap(store) instanceof JournalPersistenceManager.JournalPersistentStore))
+            {
+            return false;
+            }
+        JournalKeyMetadata request = new JournalKeyMetadata(m_lExtentId, Operation.OBSERVE);
+        request.observer = state;
+        store.iterate(request);
+        if (request.attached && store == m_store)
+            {
+            m_observer = state;
+            signalFirstWrite();
+            return true;
+            }
+        state.retire(false);
+        return false;
+        }
+
+    /**
+     * Check the active store binding before a scan or snapshot, without
+     * reading a value. Extent retirement is signalled by the observer.
+     */
+    public boolean isObserving(Materializations state)
+        {
+        PersistentStore<ReadBuffer> store = m_store;
+        return state == m_observer && store != null && store.isOpen()
+                && (m_service == null || m_service.getPersistentStore(m_nPartition) == store)
+                && !state.retired();
+        }
+
+    private void retireObserver()
+        {
+        Materializations observer = m_observer;
+        if (observer != null)
+            {
+            observer.retire();
+            m_observer = null;
+            }
+        }
+
+    private volatile Materializations m_observer;
+    private volatile Materializations.Refresh m_pendingRefresh;
+
     public void setStore(PersistentStore<ReadBuffer> store)
         {
+        retireObserver();
         m_store = store;
+        m_pendingRefresh = null;
         m_fMetadataEnsured = false;
         m_fStoreSealed = false;
         }
@@ -341,11 +429,13 @@ public class JournalBackingMap
 
     public void setPartitionedCacheService(PartitionedCacheComponent service)
         {
+        retireObserver();
         m_service = service;
         }
 
     public void setPartition(int nPartition)
         {
+        retireObserver();
         m_nPartition = nPartition;
         }
 
@@ -367,6 +457,7 @@ public class JournalBackingMap
 
     public void setExtentId(long lExtentId)
         {
+        retireObserver();
         m_lExtentId = lExtentId;
         m_fMetadataEnsured = false;
         }
@@ -378,6 +469,7 @@ public class JournalBackingMap
 
     public void setCacheName(String sCacheName)
         {
+        retireObserver();
         m_sCacheName = sCacheName;
         m_fMetadataEnsured = false;
         }
@@ -442,6 +534,7 @@ public class JournalBackingMap
                 {
                 if (store != m_store)
                     {
+                    retireObserver();
                     m_fMetadataEnsured = false;
                     m_fStoreSealed = false;
                     }

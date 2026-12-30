@@ -5066,6 +5066,111 @@
         }
       }
     },
+    "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/clearMaterializationCache": {
+      "post": {
+        "tags": [
+          "Storage Managers"
+        ],
+        "summary": "Clear Materialization Cache",
+        "description": "Cancel outstanding work and discard derived values only. Applies to each matching storage member.",
+        "operationId": "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/clearMaterializationCache POST",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/serviceName"
+          },
+          {
+            "$ref": "#/parameters/cacheName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command accepted"
+          },
+          "400": {
+            "description": "Unsupported operation or invalid request"
+          },
+          "401": {
+            "description": "Operation not authorized"
+          }
+        }
+      }
+    },
+    "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/warmUpMaterializationCache": {
+      "post": {
+        "tags": [
+          "Storage Managers"
+        ],
+        "summary": "Warm Up Materialization Cache",
+        "description": "Schedule a local scan without changing the population policy. Applies to each matching storage member.",
+        "operationId": "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/warmUpMaterializationCache POST",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/serviceName"
+          },
+          {
+            "$ref": "#/parameters/cacheName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command accepted"
+          },
+          "400": {
+            "description": "Unsupported operation or invalid request"
+          },
+          "401": {
+            "description": "Operation not authorized"
+          }
+        }
+      }
+    },
+    "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/resizeMaterializationCache": {
+      "post": {
+        "tags": [
+          "Storage Managers"
+        ],
+        "summary": "Resize Materialization Cache",
+        "description": "Resize the finite local budget to a positive number of units. Applies to each matching storage member.",
+        "operationId": "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/resizeMaterializationCache POST",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/serviceName"
+          },
+          {
+            "$ref": "#/parameters/cacheName"
+          },
+          {
+            "name": "highUnits",
+            "in": "query",
+            "required": true,
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "New positive per-member limit."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command accepted"
+          },
+          "400": {
+            "description": "Unsupported operation or invalid request"
+          },
+          "401": {
+            "description": "Operation not authorized"
+          }
+        }
+      }
+    },
     "/management/coherence/cluster/services/{serviceName}/storage/{cacheName}/resetStatistics": {
       "post": {
         "tags": [
@@ -6133,6 +6238,102 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/management/coherence/cluster/storage/{cacheName}/clearMaterializationCache": {
+      "post": {
+        "tags": [
+          "Storage Managers"
+        ],
+        "summary": "Clear Materialization Cache",
+        "description": "Cancel outstanding work and discard derived values only. Applies to each matching storage member.",
+        "operationId": "/management/coherence/cluster/storage/{cacheName}/clearMaterializationCache POST",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/cacheName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command accepted"
+          },
+          "400": {
+            "description": "Unsupported operation or invalid request"
+          },
+          "401": {
+            "description": "Operation not authorized"
+          }
+        }
+      }
+    },
+    "/management/coherence/cluster/storage/{cacheName}/warmUpMaterializationCache": {
+      "post": {
+        "tags": [
+          "Storage Managers"
+        ],
+        "summary": "Warm Up Materialization Cache",
+        "description": "Schedule a local scan without changing the population policy. Applies to each matching storage member.",
+        "operationId": "/management/coherence/cluster/storage/{cacheName}/warmUpMaterializationCache POST",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/cacheName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command accepted"
+          },
+          "400": {
+            "description": "Unsupported operation or invalid request"
+          },
+          "401": {
+            "description": "Operation not authorized"
+          }
+        }
+      }
+    },
+    "/management/coherence/cluster/storage/{cacheName}/resizeMaterializationCache": {
+      "post": {
+        "tags": [
+          "Storage Managers"
+        ],
+        "summary": "Resize Materialization Cache",
+        "description": "Resize the finite local budget to a positive number of units. Applies to each matching storage member.",
+        "operationId": "/management/coherence/cluster/storage/{cacheName}/resizeMaterializationCache POST",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/cacheName"
+          },
+          {
+            "name": "highUnits",
+            "in": "query",
+            "required": true,
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "New positive per-member limit."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command accepted"
+          },
+          "400": {
+            "description": "Unsupported operation or invalid request"
+          },
+          "401": {
+            "description": "Operation not authorized"
           }
         }
       }
@@ -7793,6 +7994,122 @@
           "type": "integer",
           "format": "int32",
           "description": "The number of locks currently granted for the portion of the partitioned cache managed by the StorageManager.",
+          "readOnly": true
+        },
+        "materializationCacheEnabled": {
+          "type": "boolean",
+          "description": "Whether materialization is configured and active.",
+          "readOnly": true
+        },
+        "materializationCachePopulation": {
+          "type": "string",
+          "description": "Configured population policy: disabled, lazy or eager.",
+          "readOnly": true
+        },
+        "materializationCacheLimited": {
+          "type": "boolean",
+          "description": "Whether a finite local budget is enforced.",
+          "readOnly": true
+        },
+        "materializationCacheHighUnits": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Current local limit, or zero if unlimited or disabled.",
+          "readOnly": true
+        },
+        "materializationCacheUnitCalculator": {
+          "type": "string",
+          "description": "Logical units: fixed, binary estimate, custom or disabled.",
+          "readOnly": true
+        },
+        "materializationCacheSize": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Ready primary values, excluding reservations.",
+          "readOnly": true
+        },
+        "materializationCacheUnits": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Current logical weight (entry count when unlimited).",
+          "readOnly": true
+        },
+        "materializationCacheWarmingPartitions": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Partitions remaining in the active local scan, including the current partition.",
+          "readOnly": true
+        },
+        "materializationCacheWarmupFailures": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Background population failures.",
+          "readOnly": true
+        },
+        "materializationCacheEvictions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Capacity removals, including resize.",
+          "readOnly": true
+        },
+        "materializationCacheRejections": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Admission attempts rejected by the budget or calculator.",
+          "readOnly": true
+        },
+        "materializationCacheHits": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Demand accesses served by a shared value or successful private copy.",
+          "readOnly": true
+        },
+        "materializationCacheMisses": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Demand lookups requiring conversion; excludes warm-up and bypasses.",
+          "readOnly": true
+        },
+        "materializationCacheBypasses": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Skipped lookups at materialization entry points, including full-budget scan skips.",
+          "readOnly": true
+        },
+        "materializationCacheAdmissions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Successful fills, including background population.",
+          "readOnly": true
+        },
+        "materializationCacheInvalidations": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Ready values invalidated by individual data changes.",
+          "readOnly": true
+        },
+        "materializationCacheCancelledFills": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Completed conversions that lost their reservation before publication.",
+          "readOnly": true
+        },
+        "materializationCacheCopies": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Successful writable copies.",
+          "readOnly": true
+        },
+        "materializationCacheCopyFailures": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Failed or invalid copies requiring private conversion.",
+          "readOnly": true
+        },
+        "materializationCachePrivateConversions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Writable fallbacks to ordinary deserialization.",
           "readOnly": true
         },
         "indexTotalUnits": {
@@ -10773,6 +11090,142 @@
           "type": "integer",
           "format": "int32",
           "description": "The number of locks currently granted for the portion of the partitioned cache managed by the StorageManager.",
+          "readOnly": true
+        },
+        "materializationCacheEnabled": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "uniqueItems": true,
+          "description": "Whether materialization is configured and active.",
+          "readOnly": true
+        },
+        "materializationCachePopulation": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Configured population policy: disabled, lazy or eager.",
+          "readOnly": true
+        },
+        "materializationCacheLimited": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "uniqueItems": true,
+          "description": "Whether a finite local budget is enforced.",
+          "readOnly": true
+        },
+        "materializationCacheHighUnits": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uniqueItems": true,
+          "description": "Current local limit, or zero if unlimited or disabled.",
+          "readOnly": true
+        },
+        "materializationCacheUnitCalculator": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Logical units: fixed, binary estimate, custom or disabled.",
+          "readOnly": true
+        },
+        "materializationCacheSize": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Ready primary values, excluding reservations.",
+          "readOnly": true
+        },
+        "materializationCacheUnits": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Current logical weight (entry count when unlimited).",
+          "readOnly": true
+        },
+        "materializationCacheWarmingPartitions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Partitions remaining in the active local scan, including the current partition.",
+          "readOnly": true
+        },
+        "materializationCacheWarmupFailures": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Background population failures.",
+          "readOnly": true
+        },
+        "materializationCacheEvictions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Capacity removals, including resize.",
+          "readOnly": true
+        },
+        "materializationCacheRejections": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Admission attempts rejected by the budget or calculator.",
+          "readOnly": true
+        },
+        "materializationCacheHits": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Demand accesses served by a shared value or successful private copy.",
+          "readOnly": true
+        },
+        "materializationCacheMisses": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Demand lookups requiring conversion; excludes warm-up and bypasses.",
+          "readOnly": true
+        },
+        "materializationCacheBypasses": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Skipped lookups at materialization entry points, including full-budget scan skips.",
+          "readOnly": true
+        },
+        "materializationCacheAdmissions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Successful fills, including background population.",
+          "readOnly": true
+        },
+        "materializationCacheInvalidations": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Ready values invalidated by individual data changes.",
+          "readOnly": true
+        },
+        "materializationCacheCancelledFills": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Completed conversions that lost their reservation before publication.",
+          "readOnly": true
+        },
+        "materializationCacheCopies": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Successful writable copies.",
+          "readOnly": true
+        },
+        "materializationCacheCopyFailures": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Failed or invalid copies requiring private conversion.",
+          "readOnly": true
+        },
+        "materializationCachePrivateConversions": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Writable fallbacks to ordinary deserialization.",
           "readOnly": true
         },
         "indexTotalUnits": {

@@ -11,6 +11,7 @@ import com.oracle.coherence.persistence.PersistentStore;
 import com.tangosol.internal.util.DaemonPool;
 import com.tangosol.internal.util.Daemons;
 import com.tangosol.internal.util.DefaultDaemonPoolDependencies;
+import com.tangosol.internal.util.Materializations;
 import com.tangosol.internal.util.PartitionedCacheComponent;
 
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
@@ -118,6 +119,130 @@ public class JournalBackingMapTest
             {
             FileHelper.deleteDir(m_file);
             }
+        }
+
+    @Test
+    public void shouldReconcileAfterFirstWriteToUnobservedExtent()
+        {
+        for (boolean bulk : new boolean[] {false, true})
+            {
+            var map = new JournalBackingMap();
+            map.setStore(m_store);
+            map.setExtentId(bulk ? 3L : 2L);
+            var refresh = new Materializations.Refresh();
+            assertTrue(refresh.beginScan());
+            var before = new Materializations(null, refresh);
+            assertFalse(map.observeMaterializations(before, refresh));
+            before.retire(false);
+            assertTrue(refresh.idle());
+
+            Binary key   = new Binary(new byte[] {1});
+            Binary value = new Binary(new byte[] {2});
+            if (bulk) map.putAll(Map.of(key, value));
+            else map.put(key, value);
+
+            assertTrue(refresh.beginReconcile());
+            assertEquals(value, map.get(key));
+            var after = new Materializations(null, refresh);
+            assertTrue(map.observeMaterializations(after, refresh));
+            map.put(key, new Binary(new byte[] {3}));
+            assertFalse(refresh.beginReconcile());
+            assertEquals(key, refresh.poll());
+            assertTrue(refresh.idle());
+            }
+        }
+
+    @Test
+    public void shouldFenceFailedAppendAndMovedExtent() throws Exception
+        {
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+        Binary key = new Binary(new byte[] {1});
+        Binary one = new Binary(new byte[] {11});
+        Binary two = new Binary(new byte[] {22});
+        m_store.store(1L, key, one, null);
+        Materializations state = new Materializations();
+        assertTrue(map.observeMaterializations(state));
+        assertTrue(state.publish(key, state.acquire(key), 1L));
+        var ready = state.acquire(key);
+
+        Field states = m_store.getClass().getDeclaredField("m_mapExtentState");
+        states.setAccessible(true);
+        Object extent = ((Map<?, ?>) states.get(m_store)).get(1L);
+        Field field = extent.getClass().getDeclaredField("m_journal");
+        field.setAccessible(true);
+        PartitionJournal journal = (PartitionJournal) field.get(extent);
+        PartitionJournal probe   = spy(journal);
+        doAnswer(invocation ->
+            {
+            assertFalse(state.current(key, ready));
+            throw new IllegalStateException("injected append failure");
+            }).when(probe).appendBatch(any());
+        field.set(extent, probe);
+        try
+            {
+            assertThrows(RuntimeException.class, () -> m_store.store(1L, key, two, null));
+            verify(probe).appendBatch(any());
+            }
+        finally
+            {
+            field.set(extent, journal);
+            }
+        var fill = state.acquire(key);
+        assertEquals(one, map.get(key));
+        assertTrue(state.publish(key, fill, 1L));
+        m_store.store(1L, key, two, null);
+        var delayed = state.acquire(key);
+        assertEquals(two, map.get(key));
+        m_store.moveExtent(1L, 2L);
+        assertTrue(state.retired());
+        m_store.moveExtent(2L, 1L);
+        Materializations fresh = new Materializations();
+        assertTrue(map.observeMaterializations(fresh));
+        assertFalse(state.publish(key, delayed, 2L));
+        assertEquals(two, map.get(key));
+        assertTrue(fresh.publish(key, fresh.acquire(key), 2L));
+        }
+
+    @Test
+    public void shouldFenceDirectJournalWritesAndRetireOnTruncate()
+        {
+        JournalBackingMap map = new JournalBackingMap();
+        map.setStore(m_store);
+        map.setExtentId(1L);
+        Binary key = new Binary(new byte[] {1});
+        Binary one = new Binary(new byte[] {11});
+        Binary two = new Binary(new byte[] {22});
+        Materializations state = new Materializations();
+        m_store.store(1L, key, one, null);
+        assertTrue(map.observeMaterializations(state));
+        var first = state.acquire(key);
+        assertEquals(one, map.get(key));
+        Object token = m_store.begin();
+        m_store.store(1L, key, two, token);
+        m_store.abort(token);
+        assertTrue(state.publish(key, first, 1L));
+        var ready = state.acquire(key);
+        token = m_store.begin();
+        m_store.erase(1L, key, token);
+        m_store.store(1L, key, two, token);
+        assertTrue(state.current(key, ready));
+        m_store.commit(token);
+        assertFalse(state.current(key, ready));
+        assertEquals(two, map.get(key));
+        var delayed = state.acquire(key);
+        m_store.erase(1L, key, null);
+        m_store.store(1L, key, one, null);
+        assertFalse(state.publish(key, delayed, 2L));
+        assertTrue(state.publish(key, state.acquire(key), 1L));
+        m_store.truncateExtent(1L);
+        assertTrue(state.retired());
+        assertNull(state.acquire(key));
+        Materializations fresh = new Materializations();
+        assertTrue(map.observeMaterializations(fresh));
+        map.setStore(null);
+        assertTrue(fresh.retired());
         }
 
     @Test

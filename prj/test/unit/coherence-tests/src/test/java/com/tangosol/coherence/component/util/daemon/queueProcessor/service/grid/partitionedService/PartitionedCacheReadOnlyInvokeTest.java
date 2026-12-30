@@ -55,7 +55,7 @@ public class PartitionedCacheReadOnlyInvokeTest
         when(request.getKey()).thenReturn(key);
         when(request.deserializeProcessor()).thenReturn(agent);
         when(storage.getDirectInvocationMap(0)).thenReturn(map);
-        when(storage.snapshotReadOnlyEntry(key, map)).thenReturn(entry);
+        when(storage.snapshotSingleReadOnly(key, map, 0)).thenReturn(entry);
         when(entry.getStorage()).thenReturn(storage);
         doReturn(service).when(ctx).getService();
         }
