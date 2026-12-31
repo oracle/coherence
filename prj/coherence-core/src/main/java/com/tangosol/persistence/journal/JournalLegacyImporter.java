@@ -58,6 +58,11 @@ import java.util.TreeSet;
  * verification and an ordinary cold restart are required before client cutover.
  * A successful file publication alone does not certify the restored service.
  *
+ * <p>On Windows, publication and installation require JDK 25 or later, native
+ * access for Coherence and an elevated operator on local fixed NTFS volumes.
+ * Checked whole-volume flushes establish the namespace barriers. The importer
+ * never adjusts privileges, writes raw volume data, locks or dismounts a volume.
+ *
  * @author Aleks Seovic  2026.12.29
  * @since 27.01
  */
@@ -348,6 +353,8 @@ public final class JournalLegacyImporter
                                     FileOperations operations, Action populate, CheckedAction check) throws IOException
         {
         Path parent = target.getParent();
+        // verify Windows volume access before creating any lock or staging tree
+        operations.preflight(parent, staging);
         Path lock = parent.resolve("." + target.getFileName() + ".import.lock");
         if (Files.exists(lock, LinkOption.NOFOLLOW_LINKS)
                 && (!Files.isRegularFile(lock, LinkOption.NOFOLLOW_LINKS) || Files.size(lock) != 0))
@@ -629,12 +636,11 @@ public final class JournalLegacyImporter
                     operations.force(path);
                     operations.step("file-forced", path);
                     }
-            for (Path path : all.stream().filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
-                    .sorted(Comparator.reverseOrder()).toList())
-                {
-                operations.force(path);
+            List<Path> directories = all.stream().filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
+                    .sorted(Comparator.reverseOrder()).toList();
+            operations.forceDirectories(directories);
+            for (Path path : directories)
                 operations.step("directory-forced", path);
-                }
             }
         }
 
@@ -643,8 +649,28 @@ public final class JournalLegacyImporter
         {
         void step(String name, Path path) throws IOException {}
 
+        void preflight(Path parent, Path staging) throws IOException
+            {
+            if (WINDOWS)
+                JournalVolumeDurability.force(List.of(parent, staging), WindowsJournalDurability.access());
+            }
+
+        void forceDirectories(List<Path> directories) throws IOException
+            {
+            if (WINDOWS)
+                JournalVolumeDurability.force(directories, WindowsJournalDurability.access());
+            else
+                for (Path directory : directories)
+                    force(directory);
+            }
+
         void force(Path path) throws IOException
             {
+            if (WINDOWS && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                {
+                forceDirectories(List.of(path));
+                return;
+                }
             try (FileChannel channel = FileChannel.open(path, Files.isDirectory(path)
                     ? StandardOpenOption.READ : StandardOpenOption.WRITE))
                 {
@@ -656,6 +682,8 @@ public final class JournalLegacyImporter
             {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
             }
+
+        private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
         }
 
     @FunctionalInterface

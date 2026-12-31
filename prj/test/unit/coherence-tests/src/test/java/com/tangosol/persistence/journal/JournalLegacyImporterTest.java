@@ -13,6 +13,7 @@ import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.util.Binary;
 import com.tangosol.util.SparseArray;
 
+import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.File;
@@ -330,6 +331,11 @@ public class JournalLegacyImporterTest
                                 throw new IOException(fault);
                             super.force(path);
                             }
+                        @Override void forceDirectories(List<Path> paths) throws IOException
+                            {
+                            if (fault.equals("directory-force")) throw new IOException(fault);
+                            super.forceDirectories(paths);
+                            }
                         @Override void move(Path from, Path to) throws IOException
                             {
                             if (fault.equals("atomic-move"))
@@ -365,7 +371,8 @@ public class JournalLegacyImporterTest
             {
             var plan = f.plan();
             JournalLegacyImporter.publish(plan, f.attest(plan), f.bundle, f.staging);
-            Path invalid = f.snapshot.resolveSibling(" imported ");
+            // Leading whitespace is a valid Windows path but a noncanonical snapshot name.
+            Path invalid = f.snapshot.resolveSibling(" imported");
             refused(() -> JournalLegacyImporter.install(plan, f.attest(plan), f.bundle, invalid, f.staging), "noncanonical");
             assertFalse(Files.exists(invalid));
             }
@@ -457,7 +464,7 @@ public class JournalLegacyImporterTest
                     String cp = System.getProperty("java.class.path") + File.pathSeparator + System.getProperty("jdk.module.path", "");
                     Path log = f.root.resolve("child.log");
                     Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                            "-Xmx128m", "-XX:ActiveProcessorCount=2", "-cp", cp, JournalLegacyImporterTest.class.getName(),
+                            "-Xmx128m", "-XX:ActiveProcessorCount=2", "--enable-native-access=ALL-UNNAMED", "-cp", cp, JournalLegacyImporterTest.class.getName(),
                             mode, planFile.toString(), f.bundle.toString(), f.snapshot.toString(), f.staging.toString(), point)
                             .redirectErrorStream(true).redirectOutput(log.toFile()).start();
                     try
@@ -480,6 +487,65 @@ public class JournalLegacyImporterTest
                             + "\nmode=" + mode + "\nretry=PASS\nsourceUnchanged=true\n");
                     System.out.println("INTERRUPTION_RETRY_PASS " + mode + " " + point + " " + evidence);
                     }
+        }
+
+    @Test
+    public void shouldLeaveDestinationHiddenWhenDirectoryForceFails() throws Exception
+        {
+        try (Fixture f = new Fixture())
+            {
+            var plan = f.plan();
+            var original = f.sourceBytes();
+            var operations = new JournalLegacyImporter.FileOperations()
+                {
+                @Override void forceDirectories(List<Path> paths) throws IOException
+                    {
+                    throw new IOException("directory force unavailable");
+                    }
+                };
+            for (int attempt = 0; attempt < 2; attempt++)
+                {
+                refused(() -> JournalLegacyImporter.publish(plan, f.attest(plan), f.bundle, f.staging, operations),
+                        "directory force unavailable");
+                assertFalse(Files.exists(f.bundle));
+                assertFalse(Files.exists(f.snapshot));
+                assertEquals(original, f.sourceBytes());
+                }
+            }
+        }
+
+    @Test
+    public void shouldRefuseBeforeStagingWhenVolumeAccessFails() throws Exception
+        {
+        try (Fixture f = new Fixture())
+            {
+            var plan = f.plan();
+            var original = f.sourceBytes();
+            var operations = new JournalLegacyImporter.FileOperations()
+                {
+                @Override void preflight(Path parent, Path staging) throws IOException
+                    {
+                    throw new IOException("volume access denied");
+                    }
+                };
+            refused(() -> JournalLegacyImporter.publish(plan, f.attest(plan), f.bundle, f.staging, operations),
+                    "volume access denied");
+            assertFalse(Files.exists(f.bundle));
+            try (var paths = Files.list(f.staging)) { assertEquals(0, paths.count()); }
+            try (var paths = Files.list(f.bundle.getParent())) { assertEquals(0, paths.count()); }
+            assertEquals(original, f.sourceBytes());
+            }
+        }
+
+    @Test
+    public void shouldPropagateNativeWindowsOpenFailure() throws Exception
+        {
+        Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        var access = WindowsJournalDurability.access();
+        IOException failure = assertThrows(IOException.class, () -> access.open(
+                "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}"));
+        assertTrue(failure.toString(), failure.getMessage().contains("CreateFileW"));
+        assertTrue(failure.toString(), failure.getMessage().contains("Windows error"));
         }
 
     private static List<String> crashPoints(String mode)
