@@ -342,6 +342,57 @@ public class PartitionedServiceBackupOperationTest
         }
 
     @Test
+    public void shouldAdvanceAllDeferredQueuesBeforeReplayingMultiPartitionBackup() throws Exception
+        {
+        Service service = new Service();
+        service.requireCommit = true;
+
+        // Both requests are waiting for version 1. The multi is held only by
+        // partition 0 and will need to defer again on partition 1 for version 3.
+        var multi  = service.multi(0, 2, 1, 3);
+        var single = service.single(1, 2);
+        multi.onReceived();
+        single.onReceived();
+
+        // Completing both versions together must not allow the replay on
+        // partition 0 to overwrite the queued version 2 on partition 1.
+        service.multi(0, 1, 1, 1).onReceived();
+        service.drain();
+
+        assertEquals(List.of("0:1", "1:1", "0:2", "1:2", "1:3"), service.writes);
+        assertEquals(service.writes, service.published);
+        assertEquals(2L, service.version(0));
+        assertEquals(3L, service.version(1));
+        verify(single).forwardOrReply(single);
+        verify(multi).forwardOrReply(multi);
+        }
+
+    @Test
+    public void shouldAdvanceDeferredGapBeforeReplayingMultiPartitionBackup() throws Exception
+        {
+        Service service = new Service();
+
+        // Partition 1 has a hole before version 3. Its queue must advance
+        // even though completing version 1 cannot make a request ready yet.
+        var multi = service.multi(0, 2, 1, 4);
+        multi.onReceived();
+        service.single(1, 3).onReceived();
+        service.multi(0, 1, 1, 1).onReceived();
+        service.drain();
+
+        assertEquals(List.of("0:1", "1:1", "0:2"), service.writes);
+        verify(multi, never()).forwardOrReply(any());
+
+        service.single(1, 2).onReceived();
+        service.drain();
+
+        assertEquals(List.of("0:1", "1:1", "0:2", "1:2", "1:3", "1:4"), service.writes);
+        assertEquals(service.writes, service.published);
+        assertEquals(4L, service.version(1));
+        verify(multi).forwardOrReply(multi);
+        }
+
+    @Test
     public void shouldLetAnotherPartitionCompleteWhileIoIsBlocked() throws Exception
         {
         Service service = new Service();
