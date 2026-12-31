@@ -16349,7 +16349,18 @@ public class ClusterService
          */
         public void setMemberSet(com.tangosol.coherence.component.net.MemberSet setMember)
             {
-            __m_MemberSet = setMember;
+            if (setMember == null)
+                {
+                __m_MemberSet = null;
+                }
+            else
+                {
+                // Keep the serialized heartbeat body aligned with its cached proof across retries.
+                com.tangosol.coherence.component.net.MemberSet setSnapshot =
+                        new com.tangosol.coherence.component.net.MemberSet();
+                setSnapshot.addAll(setMember);
+                __m_MemberSet = setSnapshot;
+                }
             }
         
         // Accessor for the property "WkaEnabled"
