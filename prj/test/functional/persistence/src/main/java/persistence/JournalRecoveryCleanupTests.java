@@ -15,6 +15,7 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.
 import com.tangosol.io.FileHelper;
 import com.tangosol.io.ReadBuffer;
 import com.tangosol.io.journal2.JournalRecoveryGuard;
+import com.tangosol.io.journal2.PartitionJournalConfig;
 import com.tangosol.net.BackingMapManagerContext;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.Coherence;
@@ -24,6 +25,9 @@ import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.net.partition.SimpleAssignmentStrategy;
 import com.tangosol.persistence.CachePersistenceHelper;
 import com.tangosol.persistence.GUIDHelper;
+import com.tangosol.persistence.SafePersistenceWrappers;
+import com.tangosol.persistence.journal.JournalPersistenceEnvironment;
+import com.tangosol.persistence.journal.JournalPersistenceManager;
 import com.tangosol.util.Binary;
 
 import java.io.File;
@@ -418,7 +422,7 @@ public class JournalRecoveryCleanupTests
                 "-Djava.net.preferIPv4Stack=true", "-cp", sClassPath,
                 "-Dcoherence.cluster=" + sCluster, "-Dcoherence.wka=127.0.0.1", "-Dcoherence.localhost=127.0.0.1",
                 "-Dcoherence.clusterport=" + nPort, "-Dcoherence.management=none", "-Dcoherence.log.level=7",
-                "-Dcoherence.override=journal-sparse-recovery-override.xml",
+                "-Dcoherence.override=journal-recovery-cleanup-override.xml",
                 "-Dcoherence.cacheconfig=recovery-cleanup-cache-config.xml",
                 "-Dcoherence.persistence.recovery.timing=true",
                 "-Dtest.sparse.active=" + memberDir.resolve("active"),
@@ -479,6 +483,19 @@ public class JournalRecoveryCleanupTests
             }
         }
 
+    /**
+     * These tests halt members immediately after acknowledged writes. Configure
+     * both journal managers to force the data before completing those writes.
+     */
+    public static class Environment extends JournalPersistenceEnvironment
+        {
+        public Environment(File active, File backup, File snapshots, File trash) throws IOException
+            {
+            super(active, backup, null, snapshots, trash);
+            setJournalConfig(new PartitionJournalConfig().setWriteSynchronous(true).validate());
+            }
+        }
+
     public static class RecoveryMember
         {
         public static void main(String[] args) throws Exception
@@ -499,6 +516,12 @@ public class JournalRecoveryCleanupTests
                 SafeService safe = (SafeService) coherence.getSession().getService(SERVICE);
                 PartitionedService service = (PartitionedService) safe.getRunningService();
                 assertNotNull(service);
+                JournalPersistenceManager active = (JournalPersistenceManager)
+                        SafePersistenceWrappers.unwrap(service.getPersistenceManager());
+                JournalPersistenceManager backup = (JournalPersistenceManager)
+                        SafePersistenceWrappers.unwrap(service.getPersistenceControl().getBackupManager());
+                assertTrue("crash recovery requires a synchronous active journal", active.isWriteSynchronous());
+                assertTrue("crash recovery requires a synchronous backup journal", backup.isWriteSynchronous());
                 int nThis = service.getThisMember().getId();
                 System.out.printf("MEMBER_READY id=%d join=%d%n", nThis,
                         service.getServiceMemberSet().getServiceJoinTime(nThis));
