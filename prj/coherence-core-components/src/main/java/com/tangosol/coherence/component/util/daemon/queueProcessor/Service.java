@@ -1456,22 +1456,7 @@ public abstract class Service
         
         super.onExit();
         
-        // Stop the daemon pool
-        com.tangosol.coherence.component.util.DaemonPool pool = getDaemonPool();
-        if (pool.isStarted())
-            {
-            pool.stop();
-        
-            // give the pool a chance to drain it's queue
-            if (!pool.join(1000L))
-                {
-                int cActive = pool.getActiveDaemonCount();
-                if (cActive > 0)
-                    {
-                    _trace("failed to stop " + cActive + " worker threads; abandoning", 2);
-                    }
-                }
-            }
+        stopDaemonPool();
         
         // Set the service-state to STOPPED
         try
@@ -1511,6 +1496,30 @@ public abstract class Service
             }
         }
     
+    /**
+     * Stop the worker pool and give in-flight tasks a bounded opportunity to
+     * finish. Services that release worker-owned resources during onExit must
+     * call this before releasing those resources. Repeated calls have no effect.
+     */
+    protected void stopDaemonPool()
+        {
+        com.tangosol.coherence.component.util.DaemonPool pool = getDaemonPool();
+        if (pool.isStarted())
+            {
+            pool.stop();
+
+            // retain the existing bounded wait for in-flight workers
+            if (!pool.join(1000L))
+                {
+                int cActive = pool.getActiveDaemonCount();
+                if (cActive > 0)
+                    {
+                    _trace("failed to stop " + cActive + " worker threads; abandoning", 2);
+                    }
+                }
+            }
+        }
+
     // Declared at the super level
     /**
      * Event notification for performing low frequency periodic maintenance
@@ -5882,6 +5891,54 @@ public abstract class Service
             }
 
         // Declared at the super level
+        public boolean join(long cMillis)
+            {
+            Set setThreads = getThreads();
+            if (setThreads == null)
+                {
+                return true;
+                }
+
+            long ldtTimeout = cMillis == 0 ? Long.MAX_VALUE : Base.getSafeTimeMillis() + cMillis;
+            try
+                {
+                while (!setThreads.isEmpty())
+                    {
+                    for (Object oThread : setThreads.toArray())
+                        {
+                        Thread thread = (Thread) oThread;
+                        long cWait = Base.computeSafeWaitTime(ldtTimeout);
+                        if (thread == Thread.currentThread() || cWait < 0)
+                            {
+                            return false;
+                            }
+                        thread.join(cWait);
+                        if (thread.isAlive())
+                            {
+                            return false;
+                            }
+                        }
+
+                    // registration precedes Thread.start(); allow an unstarted thread to finish
+                    if (!setThreads.isEmpty())
+                        {
+                        if (Base.computeSafeWaitTime(ldtTimeout) < 0)
+                            {
+                            return false;
+                            }
+                        Thread.sleep(1L);
+                        }
+                    }
+                return true;
+                }
+            catch (InterruptedException e)
+                {
+                Thread.currentThread().interrupt();
+                return false;
+                }
+            }
+
+        // Declared at the super level
         public void stop()
             {
             // import com.oracle.coherence.common.base.Disposable;
@@ -5918,7 +5975,7 @@ public abstract class Service
 
                 logMailboxBurstStats();
                 logTaskTypeStats();
-                getThreads().clear();
+                // retain in-flight threads for join(); their finally blocks remove them
                 getKeyedMailboxes().clear();
                 getBacklogCount().set(0);
                 getMailboxDrainerWaiterCount().set(0);
