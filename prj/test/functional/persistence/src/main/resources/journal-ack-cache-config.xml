@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2026, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>writes</cache-name><scheme-name>catalog</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <distributed-scheme>
+      <scheme-name>catalog</scheme-name>
+      <service-name>Probe</service-name>
+      <thread-count>2</thread-count>
+      <partition-count>31</partition-count>
+      <backup-count>1</backup-count>
+      <backing-map-scheme><local-scheme/></backing-map-scheme>
+      <persistence><environment>catalog</environment><active-failure-mode>stop-service</active-failure-mode></persistence>
+    </distributed-scheme>
+  </caching-schemes>
+</cache-config>

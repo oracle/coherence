@@ -980,7 +980,7 @@ public abstract class PartitionedService
                     com.tangosol.persistence.CachePersistenceHelper.seal(storeEvents, this, /*oToken*/ null);
                     }
         
-                com.tangosol.persistence.CachePersistenceHelper.seal(ctrl.ensurePersistentStore(), this, /*oToken*/ null);
+                sealOwnershipStore(ctrl, false);
                 }
             }
         
@@ -4498,6 +4498,11 @@ public abstract class PartitionedService
                 reportJournalRecoveryRefusal("missing last known ownership information for a populated journal recovery");
                 return false;
                 }
+            if (info != null && !supportsRecoveryQuorum(getOwnershipMemberSet()))
+                {
+                reportJournalRecoveryRefusal("ownership evidence requires recovery-quorum support on every storage member");
+                return false;
+                }
             m_sJournalRecoveryRefusal = null;
             }
 
@@ -4563,6 +4568,87 @@ public abstract class PartitionedService
         }
 
     static final String STORED_EVIDENCE = "journal-stored-evidence-v1";
+    static final String RECOVERY_QUORUM = "journal-recovery-quorum-v1";
+
+    /** The phase-two request whose inventory this member most recently supplied. */
+    private volatile OwnershipRequest m_requestRecoveryOwnership;
+    private final ThreadLocal<PartitionRecoverRequest> m_tloRecoveryRequest = new ThreadLocal<>();
+    private final List<Runnable> m_listQuorumBackups = new ArrayList<>();
+    private int m_cPendingBackupQuorums;
+
+    /** True only when every target understands attempt-bound ownership evidence. */
+    protected boolean supportsRecoveryQuorum(MemberSet members)
+        {
+        if (members == null || members.isEmpty())
+            {
+            return false;
+            }
+        for (int id : members.toIdArray())
+            {
+            Map config = getServiceMemberSet().getMemberConfigMap(id);
+            if (config == null || !Boolean.TRUE.equals(config.get(RECOVERY_QUORUM)))
+                {
+                return false;
+                }
+            }
+        return true;
+        }
+
+    /** Validate the attempt again after worker I/O, before publishing ownership. */
+    protected boolean isRecoveryQuorumCurrent(PartitionRecoverRequest request)
+        {
+        RecoveryQuorum quorum = request.m_recoveryQuorum;
+        OwnershipRequest accepted = m_requestRecoveryOwnership;
+        if (quorum == null)
+            {
+            return true;
+            }
+        if (accepted == null || accepted != request.m_requestOwnership
+                || !quorum.attempt.equals(accepted.m_idRecoveryAttempt)
+                || accepted.getSnapshotToRecover() != null || request.getSnapshotToRecover() != null
+                || getServiceState() >= SERVICE_STOPPING || isExiting()
+                || request.getFromMember() != getOwnershipSenior(true)
+                || getOwnershipMemberSet().size() != quorum.members.length)
+            {
+            return false;
+            }
+        for (int i = 0; i < quorum.members.length; i++)
+            {
+            int id = quorum.members[i];
+            if (!getOwnershipMemberSet().contains(id)
+                    || getServiceMemberSet().getServiceJoinTime(id) != quorum.joined[i])
+                {
+                return false;
+                }
+            }
+        return Arrays.equals(quorum.guids, request.getGUIDs())
+                && Arrays.equals(quorum.versions, request.getRecoveryVersions());
+        }
+
+    /** Immutable evidence accepted for one inventory and ownership poll, never a data authority. */
+    protected static final class RecoveryQuorum
+        {
+        RecoveryQuorum(Binary raw, java.util.UUID attempt, int[] members, long[] joined,
+                String[] guids, int[] versions)
+            {
+            this.raw = raw;
+            this.attempt = attempt;
+            this.members = members.clone();
+            this.joined = joined.clone();
+            this.guids = guids.clone();
+            this.versions = versions == null ? null : versions.clone();
+            }
+
+        final Binary raw;
+        final java.util.UUID attempt;
+        final int[] members;
+        final long[] joined;
+        final String[] guids;
+        final int[] versions;
+        static final int MAX_BYTES = 8 * 1024 * 1024;
+        static final int MARKER = 0x4a525131;
+        }
+
 
     /** Only request the typed comparison when every storage member supports it. */
     protected boolean canCompareStoredEvidence(MemberSet owners)
@@ -5046,7 +5132,7 @@ public abstract class PartitionedService
         
                     if (!isExiting() && getServiceState() != SERVICE_STOPPING)
                         {
-                        com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                        store = sealOwnershipStore(ctrl, iBackupTo > 0);
                         if (journalBackup && store.isOpen())
                             {
                             ctrl.deletePersistentStore();
@@ -5070,7 +5156,7 @@ public abstract class PartitionedService
 
                     // even an empty promoted store must be opened before it can be sealed
                     com.oracle.coherence.persistence.PersistentStore store = ctrl.ensureOpenPersistentStore();
-                    com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                    store = sealOwnershipStore(ctrl, iBackupTo > 0);
 
                     if (store.isOpen() && isBackupPersistence())
                         {
@@ -5450,6 +5536,7 @@ public abstract class PartitionedService
             Integer.valueOf(fOwnershipEnabled ? OWNERSHIP_PENDING : OWNERSHIP_DISABLED));
 
         getThisMemberConfigMap().put(STORED_EVIDENCE, Boolean.TRUE);
+        getThisMemberConfigMap().put(RECOVERY_QUORUM, Boolean.TRUE);
 
         // Advertise feature support explicitly because the encoded calendar
         // version cannot distinguish individual releases within a half-year.
@@ -5823,11 +5910,67 @@ public abstract class PartitionedService
         boolean                  fSnapshot         = mgrRecover != getPersistenceManager();
         PartitionedService.Response                msgResponse       = (PartitionedService.Response) instantiateMessage("Response");
         
+        if (msgRequest.m_recoveryQuorum != null)
+            {
+            if (!isRecoveryQuorumCurrent(msgRequest))
+                {
+                for (Object part : mapConfig.keySet())
+                    {
+                    partsFailed.add((Integer) part);
+                    }
+                partsFailed.add(msgRequest.getPartsAssign());
+                info.getListRequests().clear();
+                }
+            PartitionSet globals = CachePersistenceHelper.getGlobalPartitions(this);
+            for (int part = globals.next(0); part >= 0; part = globals.next(part + 1))
+                {
+                if (!partsFailed.contains(part)
+                        && (mapConfig.containsKey(part) || msgRequest.getMapAssigned() != null
+                            && msgRequest.getMapAssigned().containsKey(part)))
+                    {
+                    getPersistenceControl().setQuorumRaw(msgRequest.m_recoveryQuorum.raw);
+                    }
+                }
+            for (Map.Entry<Integer, Runnable> entry : msgRequest.m_mapRetire.entrySet())
+                {
+                if (!partsFailed.contains(entry.getKey()))
+                    {
+                    try
+                        {
+                        entry.getValue().run();
+                        }
+                    catch (RuntimeException failure)
+                        {
+                        // replacement is durable; retaining the source is safe on cleanup failure
+                        _trace("Retained recovery source for partition " + entry.getKey()
+                                + " after replacement was forced: " + failure, 2);
+                        }
+                    }
+                }
+            }
+
         // release / revert local changes for failed partitions
         for (int iPart = partsFailed.next(0); iPart >= 0;
                  iPart = partsFailed.next(iPart + 1))
             {
             mapConfig.remove(Integer.valueOf(iPart));
+            if (msgRequest.m_recoveryQuorum != null)
+                {
+                if (msgRequest.getMapAssigned() != null)
+                    {
+                    msgRequest.getMapAssigned().remove(Integer.valueOf(iPart));
+                    }
+                msgRequest.getPartsAssign().remove(iPart);
+                if (msgRequest.getPartsAssigned() != null)
+                    {
+                    msgRequest.getPartsAssigned().remove(iPart);
+                    }
+                if (msgRequest.getPartsLost() != null)
+                    {
+                    msgRequest.getPartsLost().remove(iPart);
+                    }
+                partsRecovered.remove(iPart);
+                }
             assignPartitionOwner(iPart, 0, 0);
             releasePartition(iPart, 0);
             getPartitionControl(iPart).unlock();
@@ -6573,6 +6716,8 @@ public abstract class PartitionedService
         // import Component.Net.MemberSet;
         // import com.tangosol.net.partition.PartitionSet;
         
+        // a later query, snapshot or rejected cohort invalidates queued worker completion
+        m_requestRecoveryOwnership = null;
         MemberSet setMemberThis = getOwnershipMemberSet();
         MemberSet setMemberThat = msgRequest.getSenderMemberSet();
         
@@ -6646,6 +6791,10 @@ public abstract class PartitionedService
             else
                 {
                 // phase 2 - restore
+                if (msgRequest.getFromMember() == getOwnershipSenior(true))
+                    {
+                    m_requestRecoveryOwnership = msgRequest;
+                    }
                 restoreOrphans(msgRequest);
         
                 // message will be responded to when the restoreOrphans continuation
@@ -6720,6 +6869,10 @@ public abstract class PartitionedService
                     msg.setSenderMemberSet(setOwners);
                     msg.setSnapshotToRecover(sSnapshot);
                     msg.setQuery(false);
+                    if (sSnapshot == null && supportsRecoveryQuorum(setOwners))
+                        {
+                        msg.m_idRecoveryAttempt = java.util.UUID.randomUUID();
+                        }
                     msg.setRecoveryPartitions(partsRecover);
                     if (partsRecover != null && sSnapshot == null && canCompareStoredEvidence(setOwners))
                         {
@@ -6779,7 +6932,7 @@ public abstract class PartitionedService
                             // Note: the next distribution cycle will be scheduled when the
                             //       recovery process is complete
                             getDistributionStrategy().recoverOrphans(partsRecover, setOwners,
-                                    setLeaving, resolver, sSnapshot);
+                                    setLeaving, resolver, sSnapshot, msgRequest);
                             }
                         else
                             {
@@ -7351,6 +7504,23 @@ public abstract class PartitionedService
         boolean                 fSparseSnapshot = fSnapshot && msgRequest.getSnapshotToRecover() != null &&
                 com.tangosol.persistence.CachePersistenceHelper.isLocalSnapshotSparse(
                         ctrl.getPersistenceEnvironment(), msgRequest.getSnapshotToRecover());
+
+        if (msgRequest.m_recoveryQuorum != null)
+            {
+            try
+                {
+                checkRecoveryQuorum(msgRequest);
+                }
+            catch (PersistenceException failure)
+                {
+                for (String guid : asGUID)
+                    {
+                    partsFail.add(GUIDHelper.getPartition(guid));
+                    }
+                recoverPartitions(job, mapStoresFrom, java.util.Collections.emptyMap(), partsFail, partsEventsFail);
+                return;
+                }
+            }
 
         if (mgrRecover != null)
             {
@@ -8893,7 +9063,8 @@ public abstract class PartitionedService
         // Note: the caller guarantees that we are a backup-owner for the corresponding partition
         
         int               iPartition = msgBackup.getPartition();
-        if (deferBackupAction(iPartition, msgBackup::onReceived))
+        if (deferJournalQuorumBackup(msgBackup::onReceived)
+                || deferBackupAction(iPartition, msgBackup::onReceived))
             {
             return;
             }
@@ -8928,7 +9099,7 @@ public abstract class PartitionedService
             }
         else // lVersionExpect == lVersionNew
             {
-            boolean fWait = isJournalBackupRequired();
+            boolean fWait = isJournalBackupRequired() || isSynchronousBackupJournal();
             if (!fWait)
                 {
                 msgBackup.forwardOrReply(msgBackup);
@@ -8990,7 +9161,8 @@ public abstract class PartitionedService
         // Note: the caller guarantees that we are a backup-owner for the corresponding partitions
         
         PartitionSet         parts      = msgBackup.getPartitionSet();
-        if (deferBackupAction(parts, msgBackup::onReceived))
+        if (deferJournalQuorumBackup(msgBackup::onReceived)
+                || deferBackupAction(parts, msgBackup::onReceived))
             {
             return;
             }
@@ -9040,7 +9212,7 @@ public abstract class PartitionedService
         
         PartitionSet partsSkip = msgBackup.getSkipPartitions();
         
-        boolean fWait  = isJournalBackupRequired();
+        boolean fWait  = isJournalBackupRequired() || isSynchronousBackupJournal();
         boolean fReply = partsDefer == null;
         if (fReply)
             {
@@ -9143,7 +9315,16 @@ public abstract class PartitionedService
      */
     protected boolean isJournalBackupRequired()
         {
-        return f_fRequireJournalBackup && !isAsyncBackup() && !isScheduledBackups();
+        return f_fRequireJournalBackup
+                && !isAsyncBackup() && !isScheduledBackups();
+        }
+
+    /** Synchronous service journals must complete backup persistence before replying. */
+    protected boolean isSynchronousBackupJournal()
+        {
+        PersistenceControl control = getPersistenceControl();
+        return !isAsyncBackup() && !isScheduledBackups() && control != null && SafePersistenceWrappers.unwrap(control.getBackupManager())
+                instanceof JournalPersistenceManager journal && journal.isWriteSynchronous();
         }
 
     /**
@@ -9488,7 +9669,7 @@ public abstract class PartitionedService
                         com.tangosol.persistence.CachePersistenceHelper.seal(storeEvents, this, /*oToken*/ null);
                         }
         
-                    com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                    store = sealOwnershipStore(ctrl, iBackup > 0);
                     retireSupersededJournalBackups(iPartition, store, false);
                     }
                 }
@@ -9503,12 +9684,50 @@ public abstract class PartitionedService
         
                     if (!isExiting() && getServiceState() != SERVICE_STOPPING)
                         {
-                        com.tangosol.persistence.CachePersistenceHelper.seal(store, this, /*oToken*/ null);
+                        store = sealOwnershipStore(ctrl, iBackup > 0);
                         retireSupersededJournalBackups(iPartition, store, true);
                         }
                     }
                 }
             }
+        }
+
+    /**
+     * Seal the completed ownership image, including an otherwise lazy empty journal.
+     * A published ownership version must not refer only to an unopened placeholder
+     * while older, sealed images remain visible on another member.
+     */
+    protected PersistentStore sealOwnershipStore(PartitionControl control, boolean backup)
+        {
+        PersistenceManager manager = backup ? getPersistenceControl().getBackupManager() : getPersistenceManager();
+        boolean journal = SafePersistenceWrappers.unwrap(manager) instanceof JournalPersistenceManager;
+        PersistentStore store = journal
+                ? control.ensureOpenPersistentStore(null, false, backup)
+                : control.ensurePersistentStore(null, !backup, backup);
+        if (journal)
+            {
+            prepareJournalOwnershipMetadata(store);
+            saveQuorum(-1, store);
+            }
+        CachePersistenceHelper.seal(store, this, null);
+        if (journal)
+            {
+            if (Thread.currentThread().isInterrupted())
+                {
+                throw new PersistenceException("Interrupted before forcing ownership store", new InterruptedException());
+                }
+            ((JournalPersistenceManager) SafePersistenceWrappers.unwrap(manager)).sync(store);
+            if (Thread.currentThread().isInterrupted())
+                {
+                throw new PersistenceException("Interrupted after forcing ownership store", new InterruptedException());
+                }
+            }
+        return store;
+        }
+
+    /** Populate service metadata before forcing even an empty journal ownership image. */
+    protected void prepareJournalOwnershipMetadata(PersistentStore store)
+        {
         }
 
     /**
@@ -9624,8 +9843,11 @@ public abstract class PartitionedService
                 // copy the quorum info in case this node fails before restore completes
                 com.tangosol.persistence.CachePersistenceHelper.writeQuorumRaw(storeTo, binQuorum);
 
-                // cache it for ease of use (see onFinalizeRestorePrimary())
-                getPersistenceControl().setQuorumRaw(binQuorum);
+                // attempt-bound evidence is cached only after service-thread completion validation
+                if (m_tloRecoveryRequest.get() == null)
+                    {
+                    getPersistenceControl().setQuorumRaw(binQuorum);
+                    }
                 }
             }
         
@@ -9650,6 +9872,56 @@ public abstract class PartitionedService
         return true;
         }
     
+    /**
+     * Preserve the accepted ownership bytes before exposing a replacement journal.
+     * The caller retains every source until the service thread validates completion.
+     */
+    protected void forceRecoveryQuorum(PartitionRecoverRequest request, int partition,
+            PersistentStore store, String source)
+        {
+        RecoveryQuorum quorum = request.m_recoveryQuorum;
+        if (quorum == null)
+            {
+            return;
+            }
+        checkRecoveryQuorum(request);
+        if (source != null && !Arrays.asList(quorum.guids).contains(source))
+            {
+            throw new PersistenceException("Recovery source changed after ownership validation: " + source);
+            }
+        if (CachePersistenceHelper.isGlobalPartitioningSchemePID(partition))
+            {
+            CachePersistenceHelper.writeQuorumRaw(store, quorum.raw);
+            }
+        forceRecoveryStore(store);
+        checkRecoveryQuorum(request);
+        }
+
+    /** Force all replacement extents, including the ownership record and seal. */
+    protected void forceRecoveryStore(PersistentStore store)
+        {
+        PersistenceManager manager = getPersistenceControl().getActiveManager();
+        if (!(SafePersistenceWrappers.unwrap(manager) instanceof JournalPersistenceManager journal))
+            {
+            throw new PersistenceException("Journal recovery evidence requires a journal replacement");
+            }
+        journal.sync(store);
+        }
+
+    protected void checkRecoveryQuorum(PartitionRecoverRequest request)
+        {
+        if (Thread.currentThread().isInterrupted())
+            {
+            // isInterrupted deliberately preserves the worker's interrupt status
+            throw new PersistenceException("Interrupted while preserving recovery ownership evidence",
+                    new InterruptedException());
+            }
+        if (!isRecoveryQuorumCurrent(request))
+            {
+            throw new PersistenceException("Ownership recovery attempt is no longer current");
+            }
+        }
+
     /**
      * Recover the orphaned partitions from the specified map of
     * PersistentStores (indexed by partition-id)
@@ -9677,6 +9949,8 @@ public abstract class PartitionedService
         PartitionSet         partsRecovered = instantiatePartitionSet(false);
         PersistenceManager   mgrRecover     = info.getManager();
         PersistenceManager   mgrBackup      = getPersistenceControl().getBackupManager();
+        PartitionRecoverRequest request = (PartitionRecoverRequest) info.getRequest();
+        boolean preserveSources = request.m_recoveryQuorum != null;
 
         if (!mapStoresTo.isEmpty())
             {
@@ -9703,12 +9977,30 @@ public abstract class PartitionedService
 
                     PersistentStore storeTo = isActivePersistence() ? storeToOpen : NullImplementation.getPersistentStore();
 
-                    boolean fRecovered = recoverPartition(nPartition, storeToOpen, storeTo, listRequests, fSparseSnapshot);
+                    forceRecoveryQuorum(request, nPartition, storeTo, sGUID);
+                    boolean fRecovered;
+                    if (preserveSources)
+                        {
+                        m_tloRecoveryRequest.set(request);
+                        }
+                    try
+                        {
+                        fRecovered = recoverPartition(nPartition, storeToOpen, storeTo, listRequests, fSparseSnapshot);
+                        }
+                    finally
+                        {
+                        m_tloRecoveryRequest.remove();
+                        }
 
                     if (fRecovered)
                         {
-                        // finished with the recovery; close or delete the old store
-                        if (isSnapshotManager(mgrRecover))
+                        // force the seal before a source can be retired or ownership exposed
+                        forceRecoveryQuorum(request, nPartition, storeTo, sGUID);
+                        if (preserveSources)
+                            {
+                            request.m_mapRetire.put(nPartition, () -> mgrSource.delete(sGUID, false));
+                            }
+                        else if (isSnapshotManager(mgrRecover))
                             {
                             mgrRecover.close(sGUID);
                             }
@@ -9732,7 +10024,7 @@ public abstract class PartitionedService
                         }
                     else
                         {
-                        onRecoverFailed(mgrSource, sGUID, /*fDelete*/ true);
+                        onRecoverFailed(mgrSource, sGUID, /*fDelete*/ !preserveSources);
                         partsFail.add(nPartition);
                         }
         
@@ -9749,7 +10041,8 @@ public abstract class PartitionedService
                     // in all cases revert the local-assignments to reflect the
                     // still-orphaned partition and drop storeTo
                    
-                    onRecoverFailed(mgrSource, sGUID, t instanceof PersistenceException);
+                    onRecoverFailed(mgrSource, sGUID, !preserveSources && t instanceof PersistenceException);
+                    getPartitionControl(nPartition).setRecovered(false);
                     partsFail.add(nPartition);
         
                     // Note: we do not output the stack as the ActiveFailureHandler will
@@ -9768,7 +10061,6 @@ public abstract class PartitionedService
             info.getListRequests().addAll(listRequests);   
             }
         
-        PartitionedService.PartitionRecoverRequest request = (PartitionedService.PartitionRecoverRequest) info.getRequest();
         if (request.getRecoverJobs().decrementAndGet() == 0)
             {
             PartitionSet partsAssign = request.getPartsAssign();
@@ -9778,7 +10070,29 @@ public abstract class PartitionedService
                      iPartition >= 0 && getServiceState() < SERVICE_STOPPING;
                      iPartition = partsAssign.next(iPartition + 1))
                     {
-                    assignOrphan(iPartition);
+                    try
+                        {
+                        if (preserveSources)
+                            {
+                            checkRecoveryQuorum(request);
+                            }
+                        assignOrphan(iPartition);
+                        if (preserveSources)
+                            {
+                            forceRecoveryQuorum(request, iPartition,
+                                    getPartitionControl(iPartition).ensureOpenPersistentStore(), null);
+                            }
+                        }
+                    catch (RuntimeException failure)
+                        {
+                        if (!preserveSources)
+                            {
+                            throw failure;
+                            }
+                        info.getFailedPartitions().add(iPartition);
+                        _trace("Retained recovery sources after assignment failed for partition "
+                                + iPartition + ": " + failure, 2);
+                        }
             
                     if ((c++ & 0xF) == 0xF)
                         {
@@ -10580,6 +10894,21 @@ public abstract class PartitionedService
             }
         }
 
+    /** Hold synchronous data replies until the local ownership evidence can survive a crash. */
+    protected boolean deferJournalQuorumBackup(Runnable retry)
+        {
+        if (!isSynchronousBackupJournal())
+            {
+            return false;
+            }
+        if (getPersistenceControl().getQuorumRaw() == null || m_cPendingBackupQuorums > 0)
+            {
+            m_listQuorumBackups.add(retry);
+            return true;
+            }
+        return false;
+        }
+
     /**
      * Retain the last stable ownership record on an existing journal backup.
      * Order the metadata write with backup mutations and partition lifecycle work.
@@ -10594,24 +10923,45 @@ public abstract class PartitionedService
             return;
             }
 
+        ++m_cPendingBackupQuorums;
+        persistBackupQuorumOrdered(binQuorum);
+        }
+
+    private void persistBackupQuorumOrdered(Binary binQuorum)
+        {
+        PersistenceManager manager = getPersistenceControl().getBackupManager();
         PartitionSet parts = CachePersistenceHelper.getGlobalPartitions(this);
-        if (deferBackupAction(parts, () -> persistBackupQuorum(binQuorum)))
+        if (deferBackupAction(parts, () -> persistBackupQuorumOrdered(binQuorum)))
             {
             return;
             }
 
         for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
             {
-            PartitionControl control = getPartitionControl(part);
-            PersistentStore store = control == null ? null : control.getPersistentBackupStore();
-            if (isBackupOwner(part) && store != null && store.isOpen())
+            if (isBackupOwner(part))
                 {
+                PartitionControl control = ensurePartitionControl(part);
                 PartitionSet pending = instantiatePartitionSet(false);
                 pending.add(part);
-                submitBackupOperation(new BackupOperation(
-                        () -> CachePersistenceHelper.writeQuorumRaw(store, binQuorum), () -> {}),
-                        pending, null, () -> {});
+                ++m_cPendingBackupQuorums;
+                submitBackupOperation(new BackupOperation(() ->
+                    {
+                    PersistentStore store = control.ensureOpenPersistentStore(null, false, true);
+                    CachePersistenceHelper.writeQuorumRaw(store, binQuorum);
+                    ((JournalPersistenceManager) SafePersistenceWrappers.unwrap(manager)).sync(store);
+                    }, () -> {}), pending, null, this::onBackupQuorumPersisted);
                 }
+            }
+        onBackupQuorumPersisted();
+        }
+
+    private void onBackupQuorumPersisted()
+        {
+        if (--m_cPendingBackupQuorums == 0 && !m_listQuorumBackups.isEmpty())
+            {
+            List<Runnable> retries = new ArrayList<>(m_listQuorumBackups);
+            m_listQuorumBackups.clear();
+            retries.forEach(Runnable::run);
             }
         }
     
@@ -14275,6 +14625,12 @@ public abstract class PartitionedService
          */
         public void recoverOrphans(com.tangosol.net.partition.PartitionSet partsOrphan, com.tangosol.coherence.component.net.MemberSet setOwners, java.util.Set setLeaving, com.tangosol.persistence.GUIDHelper.GUIDResolver resolverGUID, String sSnapshot)
             {
+            recoverOrphans(partsOrphan, setOwners, setLeaving, resolverGUID, sSnapshot, null);
+            }
+
+        protected void recoverOrphans(PartitionSet partsOrphan, MemberSet setOwners, Set setLeaving,
+                GUIDHelper.GUIDResolver resolverGUID, String sSnapshot, OwnershipRequest ownership)
+            {
             // import Component.Net.Member;
             // import com.tangosol.net.partition.Ownership;
             // import com.tangosol.net.partition.PartitionSet;
@@ -14456,6 +14812,19 @@ public abstract class PartitionedService
                     if (sSnapshot == null && resolverGUID.hasJournalBackups())
                         {
                         msgRequest.setRecoveryVersions(resolverGUID.getRecoveryVersions(msgRequest.getGUIDs()));
+                        }
+                    if (sSnapshot == null && resolverGUID.hasJournalBackups()
+                            && ownership != null && ownership.m_binQuorum != null)
+                        {
+                        int[] ids = setOwners.toIdArray();
+                        long[] joined = new long[ids.length];
+                        for (int i = 0; i < ids.length; i++)
+                            {
+                            joined[i] = service.getServiceMemberSet().getServiceJoinTime(ids[i]);
+                            }
+                        msgRequest.m_recoveryQuorum = new RecoveryQuorum(ownership.m_binQuorum,
+                                ownership.m_idRecoveryAttempt, ids, joined,
+                                msgRequest.getGUIDs(), msgRequest.getRecoveryVersions());
                         }
                     msgRequest.setPartsRecovered(partsFailed);
                     msgRequest.setPartsRecoveryRequested(partsRecoveryRequested);
@@ -19723,6 +20092,15 @@ public abstract class PartitionedService
          * the "global" partitoin during the recovery phase.
          */
         private com.tangosol.net.internal.QuorumInfo __m_QuorumInfo;
+        private Binary m_binQuorum;
+        private java.util.UUID m_idRecoveryAttempt;
+
+        public void setQuorumRaw(Binary raw)
+            {
+            m_binQuorum = raw;
+            __m_QuorumInfo = raw == null ? null : CachePersistenceHelper.readQuorum(raw);
+            }
+
         
         /**
          * Property RecoveryPartitions
@@ -20142,20 +20520,46 @@ public abstract class PartitionedService
                 }
             if (!fQuery && input.available() > 0)
                 {
+                int marker = input.readInt();
+                if (marker == RecoveryQuorum.MARKER)
+                    {
+                    readRecoveryAttempt(input);
+                    return;
+                    }
                 if (getRecoveryPartitions() == null || getSnapshotToRecover() != null
-                        || input.readInt() != STORED_MARKER)
+                        || marker != STORED_MARKER)
                     {
                     throw new java.io.IOException("Invalid journal evidence request");
                     }
                 PartitionSet logical = new PartitionSet();
                 logical.readExternal(input);
-                if (input.available() != 0 || logical.getPartitionCount() != getRecoveryPartitions().getPartitionCount()
+                if (logical.getPartitionCount() != getRecoveryPartitions().getPartitionCount()
                         || !getRecoveryPartitions().contains(logical))
                     {
                     throw new java.io.IOException("Invalid logical comparison set");
                     }
                 setLogicalComparisons(logical);
+                if (input.available() > 0)
+                    {
+                    if (input.readInt() != RecoveryQuorum.MARKER)
+                        {
+                        throw new java.io.IOException("Invalid recovery attempt marker");
+                        }
+                    readRecoveryAttempt(input);
+                    }
                 }
+            }
+
+        private void readRecoveryAttempt(com.tangosol.io.ReadBuffer.BufferInput input)
+                throws java.io.IOException
+            {
+            PartitionedService service = (PartitionedService) getService();
+            if (getSnapshotToRecover() != null || input.available() != 16
+                    || !service.supportsRecoveryQuorum(getSenderMemberSet()))
+                {
+                throw new java.io.IOException("Invalid journal recovery attempt");
+                }
+            m_idRecoveryAttempt = new java.util.UUID(input.readLong(), input.readLong());
             }
         
         // Accessor for the property "ConflictResolver"
@@ -20356,6 +20760,16 @@ public abstract class PartitionedService
                 output.writeInt(STORED_MARKER);
                 m_partsLogical.writeExternal(output);
                 }
+            if (!fQuery && m_idRecoveryAttempt != null)
+                {
+                if (sSnapshot != null || !service.supportsRecoveryQuorum(getToMemberSet()))
+                    {
+                    throw new java.io.IOException("Unsupported journal recovery attempt");
+                    }
+                output.writeInt(RecoveryQuorum.MARKER);
+                output.writeLong(m_idRecoveryAttempt.getMostSignificantBits());
+                output.writeLong(m_idRecoveryAttempt.getLeastSignificantBits());
+                }
             }
 
         // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService$OwnershipRequest$Poll
@@ -20531,9 +20945,10 @@ public abstract class PartitionedService
                     // if the persistence control has the copy of the last QuorumInfo, use it instead
                     // of anything we got from the outside
                     Binary binQuorum = service.getPersistenceControl().getQuorumRaw();
-                    if (binQuorum != null)
+                    if (binQuorum != null && (msgRequest.isQuery() || msgRequest.getSnapshotToRecover() != null
+                            || !msgRequest.getPersistentIdResolver().hasJournalBackups()))
                         {
-                        msgRequest.setQuorumInfo(deserializeQuorumInfo(binQuorum));
+                        msgRequest.setQuorumRaw(binQuorum);
                         }
                 
                     // Note: in phase 2, cConflicts can only be 0, or -1 (due to member-set skew)
@@ -20608,7 +21023,7 @@ public abstract class PartitionedService
                             if (msgRequest.getQuorumInfo() == null)
                                 {
                                 // the only one so far; use DefaultSerializer unconditionally
-                                msgRequest.setQuorumInfo(deserializeQuorumInfo(binQuorum));
+                                msgRequest.setQuorumRaw(binQuorum);
                                 }
                             else
                                 {
@@ -20621,7 +21036,7 @@ public abstract class PartitionedService
                                 if (partsNew != null && partsNew.intersects(com.tangosol.persistence.CachePersistenceHelper.getGlobalPartitions(service)))
                                     {
                                     // this one is newer; override
-                                    msgRequest.setQuorumInfo(deserializeQuorumInfo(binQuorum));
+                                    msgRequest.setQuorumRaw(binQuorum);
                                     }
                                 }
                             }
@@ -25190,7 +25605,7 @@ public abstract class PartitionedService
                     com.tangosol.persistence.CachePersistenceHelper.seal(storeEvents, service, /*oToken*/ null);
                     }
             
-                com.tangosol.persistence.CachePersistenceHelper.seal(storeNew, service, /*oToken*/ null);
+                service.sealOwnershipStore(this, false);
             
                 service.getPersistenceManager().delete(sStoreId, false);
                 }
@@ -25758,6 +26173,10 @@ public abstract class PartitionedService
             extends    com.tangosol.coherence.component.net.message.RequestMessage
         {
         // ---- Fields declarations ----
+
+        private RecoveryQuorum m_recoveryQuorum;
+        private OwnershipRequest m_requestOwnership;
+        private final Map<Integer, Runnable> m_mapRetire = new java.util.concurrent.ConcurrentHashMap<>();
         
         /**
          * Property EventsPartsFailed
@@ -26237,6 +26656,53 @@ public abstract class PartitionedService
                     setRecoveryVersions(versions);
                     }
                 }
+            if (input.available() > 0)
+                {
+                PartitionedService service = (PartitionedService) getService();
+                if (getSnapshotToRecover() != null || input.readInt() != RecoveryQuorum.MARKER
+                        || !service.supportsRecoveryQuorum(service.getOwnershipMemberSet()))
+                    {
+                    throw new java.io.IOException("Unsupported recovery quorum payload");
+                    }
+                java.util.UUID attempt = new java.util.UUID(input.readLong(), input.readLong());
+                int count = input.readInt();
+                if (count <= 0 || count > 65535 || count > input.available() / 12)
+                    {
+                    throw new java.io.IOException("Invalid recovery quorum cohort");
+                    }
+                int[] ids = new int[count];
+                long[] joined = new long[count];
+                java.util.Set<Integer> unique = new java.util.HashSet<>();
+                for (int i = 0; i < count; i++)
+                    {
+                    ids[i] = input.readInt();
+                    joined[i] = input.readLong();
+                    if (ids[i] <= 0 || joined[i] <= 0 || !unique.add(ids[i]))
+                        {
+                        throw new java.io.IOException("Invalid recovery quorum member");
+                        }
+                    }
+                int length = input.readInt();
+                if (length <= 0 || length > RecoveryQuorum.MAX_BYTES || length != input.available())
+                    {
+                    throw new java.io.IOException("Invalid recovery quorum length");
+                    }
+                Binary raw = input.readBuffer(length).toBinary();
+                try
+                    {
+                    com.tangosol.net.internal.QuorumInfo info = CachePersistenceHelper.readQuorum(raw);
+                    if (info == null || info.getOwners().length != service.getPartitionCount()
+                            || info.getVersions().length != service.getPartitionCount())
+                        {
+                        throw new IllegalArgumentException("Wrong recovery quorum partition count");
+                        }
+                    }
+                catch (RuntimeException e)
+                    {
+                    throw new java.io.IOException("Invalid recovery quorum record", e);
+                    }
+                m_recoveryQuorum = new RecoveryQuorum(raw, attempt, ids, joined, getGUIDs(), getRecoveryVersions());
+                }
             }
         
         /**
@@ -26263,6 +26729,29 @@ public abstract class PartitionedService
             if (service.deferBackupAction((PartitionSet) null, this::scheduleRecoveryJobs))
                 {
                 return;
+                }
+            boolean missingEvidence = getSnapshotToRecover() == null && getGUIDs().length > 0
+                    && service.isActivePersistence()
+                    && SafePersistenceWrappers.unwrap(service.getPersistenceControl().getBackupManager())
+                            instanceof JournalPersistenceManager
+                    && m_recoveryQuorum == null;
+            if (m_recoveryQuorum != null || missingEvidence)
+                {
+                m_requestOwnership = service.m_requestRecoveryOwnership;
+                if (missingEvidence || !service.isRecoveryQuorumCurrent(this))
+                    {
+                    service.reportJournalRecoveryRefusal("missing or stale attempt-bound ownership evidence");
+                    Response response = (Response) service.instantiateMessage("Response");
+                    PartitionSet failed = new PartitionSet(getPartsAssign());
+                    for (String guid : getGUIDs())
+                        {
+                        failed.add(GUIDHelper.getPartition(guid));
+                        }
+                    response.respondTo(this);
+                    response.setValue(new Object[] {failed, service.instantiatePartitionSet(false)});
+                    service.post(response);
+                    return;
+                    }
                 }
             String[]  asGUIDs = getGUIDs();
             int       cGUIDs  = asGUIDs.length;                                    
@@ -26559,6 +27048,30 @@ public abstract class PartitionedService
                         output.writeInt(version);
                         }
                     }
+                }
+            if (m_recoveryQuorum != null)
+                {
+                RecoveryQuorum quorum = m_recoveryQuorum;
+                PartitionedService service = (PartitionedService) getService();
+                if (getSnapshotToRecover() != null || quorum.attempt == null
+                        || !service.supportsRecoveryQuorum(getToMemberSet())
+                        || quorum.raw.length() == 0 || quorum.raw.length() > RecoveryQuorum.MAX_BYTES
+                        || !Arrays.equals(quorum.guids, getGUIDs())
+                        || !Arrays.equals(quorum.versions, getRecoveryVersions()))
+                    {
+                    throw new java.io.IOException("Unsupported recovery quorum payload");
+                    }
+                output.writeInt(RecoveryQuorum.MARKER);
+                output.writeLong(quorum.attempt.getMostSignificantBits());
+                output.writeLong(quorum.attempt.getLeastSignificantBits());
+                output.writeInt(quorum.members.length);
+                for (int i = 0; i < quorum.members.length; i++)
+                    {
+                    output.writeInt(quorum.members[i]);
+                    output.writeLong(quorum.joined[i]);
+                    }
+                output.writeInt(quorum.raw.length());
+                output.writeBuffer(quorum.raw);
                 }
             }
 
