@@ -50,6 +50,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import static org.hamcrest.Matchers.arrayContainingInAnyOrder;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 import static org.junit.Assert.assertFalse;
@@ -290,6 +291,38 @@ public class JournalPersistenceManagerTest
 
         manager.close(TEST_STORE_ID);
         assertFalse(manager.isEmpty(TEST_STORE_ID));
+        }
+
+    /**
+     * A missing store directory is empty. A path that exists but cannot be
+     * listed must not be recovered as an empty partition.
+     *
+     * @throws IOException on test failure
+     */
+    @Test
+    public void testIsEmptyThrowsWhenStorePathCannotBeListed()
+            throws IOException
+        {
+        assertTrue(m_manager.isEmpty("missing-store"));
+
+        byte[] abContent = new byte[] {1, 2, 3};
+        Files.write(m_fileStore.toPath(), abContent);
+
+        try
+            {
+            m_manager.isEmpty(TEST_STORE_ID);
+            fail("expected PersistenceException when the store path cannot be listed");
+            }
+        catch (PersistenceException e)
+            {
+            assertTrue("store emptiness check must report the listing failure",
+                    e.getCause() instanceof IOException);
+            assertTrue("failure must identify the store path",
+                    e.getCause().getMessage().contains(m_fileStore.toString()));
+            }
+
+        assertTrue("failed emptiness check must preserve the blocking file", m_fileStore.isFile());
+        assertArrayEquals(abContent, Files.readAllBytes(m_fileStore.toPath()));
         }
 
     /**
