@@ -1275,22 +1275,7 @@ public abstract class Service
         
         super.onExit();
         
-        // Stop the daemon pool
-        com.tangosol.coherence.component.util.DaemonPool pool = getDaemonPool();
-        if (pool.isStarted())
-            {
-            pool.stop();
-        
-            // give the pool a chance to drain it's queue
-            if (!pool.join(1000L))
-                {
-                int cActive = pool.getActiveDaemonCount();
-                if (cActive > 0)
-                    {
-                    _trace("failed to stop " + cActive + " worker threads; abandoning", 2);
-                    }
-                }
-            }
+        stopDaemonPool();
         
         // Set the service-state to STOPPED
         try
@@ -1330,6 +1315,30 @@ public abstract class Service
             }
         }
     
+    /**
+     * Stop the worker pool and give in-flight tasks a bounded opportunity to
+     * finish. Services that release worker-owned resources during onExit must
+     * call this before releasing those resources. Repeated calls have no effect.
+     */
+    protected void stopDaemonPool()
+        {
+        com.tangosol.coherence.component.util.DaemonPool pool = getDaemonPool();
+        if (pool.isStarted())
+            {
+            pool.stop();
+
+            // retain the existing bounded wait for in-flight workers
+            if (!pool.join(1000L))
+                {
+                int cActive = pool.getActiveDaemonCount();
+                if (cActive > 0)
+                    {
+                    _trace("failed to stop " + cActive + " worker threads; abandoning", 2);
+                    }
+                }
+            }
+        }
+
     // Declared at the super level
     /**
      * Event notification for performing low frequency periodic maintenance

@@ -5449,6 +5449,9 @@ public class PartitionedCache
      */
     protected void onExit()
         {
+        // finish admitted worker updates before revoking ownership and detaching storage listeners
+        stopDaemonPool();
+
         m_listRecoveryIndexRequests = null;
         releaseAllCache();
         releaseAllStorage();
