@@ -111,8 +111,9 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
                     {
                     props.setProperty("coherence.distributed.busOptimizedBackup", "false");
                     }
-                if (mode.equals("commit-chain"))
+                if (mode.equals("commit-chain") || mode.equals("commit-mixed") && i == 1)
                     {
+                    // without the explicit commit option, this peer confirms delivery only
                     props.setProperty("test.backup.io.write-sync", "false");
                     }
                 props.setProperty("coherence.log.level", "3");
@@ -177,7 +178,7 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
                 };
             waitUntil(() -> backup.invoke(() -> s_entered.getCount() == 0));
             assertFalse("journal sync ran on service thread", backup.invoke(() -> s_onService));
-            firstWrite.get(10, TimeUnit.SECONDS);
+            assertThrows(TimeoutException.class, () -> firstWrite.get(300, TimeUnit.MILLISECONDS));
             assertEquals(initialA, (long) backup.invoke(() -> serviceVersion(a)));
 
             if (mode.equals("progress") || mode.equals("no-workers"))
@@ -188,6 +189,7 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
                 assertEquals(initialA, (long) backup.invoke(() -> serviceVersion(a)));
                 assertEquals(1L, (long) backup.invoke(() -> s_release.getCount()));
                 backup.invoke(() -> {s_release.countDown(); return true;});
+                firstWrite.get(10, TimeUnit.SECONDS);
                 second.get(10, TimeUnit.SECONDS);
                 waitUntil(() -> backup.invoke(() -> serviceVersion(a)) == initialA + 2);
                 assertEquals("last", cache.get(first));
@@ -220,6 +222,7 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
                         (int) backup.invoke(() -> s_grid.getServiceState()));
                 assertEquals(initialA, (long) backup.invoke(() -> serviceVersion(a)));
                 backup.invoke(() -> {s_release.countDown(); return true;});
+                firstWrite.get(10, TimeUnit.SECONDS);
                 waitUntil(() -> backup.invoke(() -> s_grid.getServiceState() == PartitionedCache.SERVICE_STOPPED));
                 assertEquals(initialA + 1, (long) backup.invoke(() -> s_control.getVersionCounter().get()));
                 assertEquals(0L, (long) backup.invoke(() -> s_synced.getCount()));
@@ -237,12 +240,16 @@ public class JournalBackupIoTests extends AbstractFunctionalTest
                 waitUntil(() -> service.getPartitionOwner(a) != null
                         && service.getPartitionOwner(a).getId() == backupId);
                 assertEquals("fresh", cache.get(first));
+                firstWrite.get(10, TimeUnit.SECONDS);
                 assertEquals("witness-fresh", cache.get(witness));
                 assertEquals(0L, (long) backup.invoke(() -> s_synced.getCount()));
                 }
             else
                 {
                 backup.invoke(() -> {s_release.countDown(); return true;});
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> firstWrite.get(30, TimeUnit.SECONDS));
+                assertUnconfirmedCause(failure);
                 waitUntil(() -> backup.invoke(() -> !s_grid.isRunning()));
                 assertEquals(initialA, (long) backup.invoke(() -> s_control.getVersionCounter().get()));
                 assertEquals(1L, (long) backup.invoke(() -> s_synced.getCount()));
