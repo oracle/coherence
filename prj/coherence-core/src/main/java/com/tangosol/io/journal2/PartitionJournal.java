@@ -384,7 +384,7 @@ public class PartitionJournal
             long                 ofChunkStart = info.getSize();
             int                  cbChunk      = 0;
             int                  cbChunkLimit = getBufferedBatchChunkSize();
-            byte[]               abChunk      = ensureBufferedEntryCapacity(cbChunkLimit);
+            byte[]               abChunk      = m_abBufferedEntry;
             List<AppendPlan>     listPlan     = new ArrayList<>();
             DataOutput           raf          = info.ensureAppendFile();
 
@@ -404,9 +404,29 @@ public class PartitionJournal
                     break;
                     }
 
-                cbChunk = appendBufferedTo(abChunk, cbChunk, plan);
+                int cbEntry = plan.getEntrySize();
+                if (abChunk != null && cbChunk + cbEntry <= abChunk.length)
+                    {
+                    cbChunk = appendBufferedTo(abChunk, cbChunk, plan);
+                    }
+                else
+                    {
+                    cbChunk += cbEntry;
+                    }
                 listPlan.add(plan);
                 iRequest++;
+                }
+
+            // Reuse existing scratch in one pass. When it grows, size it to
+            // this chunk and encode the plans into the replacement buffer.
+            if (abChunk == null || abChunk.length < cbChunk)
+                {
+                abChunk = ensureBufferedEntryCapacity(cbChunk);
+                int ofChunk = 0;
+                for (int i = 0; i < listPlan.size(); i++)
+                    {
+                    ofChunk = appendBufferedTo(abChunk, ofChunk, listPlan.get(i));
+                    }
                 }
 
             info.seekAppend(ofChunkStart);
