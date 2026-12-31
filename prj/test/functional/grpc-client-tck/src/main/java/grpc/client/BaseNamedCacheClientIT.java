@@ -22,11 +22,20 @@ import com.tangosol.util.ValueExtractor;
 
 import com.tangosol.util.aggregator.CompositeAggregator;
 import com.tangosol.util.aggregator.Count;
+import com.tangosol.util.aggregator.DoubleAverage;
+import com.tangosol.util.aggregator.DoubleMax;
+import com.tangosol.util.aggregator.DoubleMin;
+import com.tangosol.util.aggregator.DoubleSum;
+import com.tangosol.util.aggregator.GroupAggregator;
+import com.tangosol.util.aggregator.LongMax;
+import com.tangosol.util.aggregator.LongMin;
+import com.tangosol.util.aggregator.LongSum;
 import com.tangosol.util.aggregator.PriorityAggregator;
 import com.tangosol.util.aggregator.ReducerAggregator;
 
 import com.tangosol.util.comparator.SafeComparator;
 import com.tangosol.util.extractor.IdentityExtractor;
+import com.tangosol.util.extractor.KeyExtractor;
 import com.tangosol.util.extractor.UniversalExtractor;
 
 import com.tangosol.util.filter.AlwaysFilter;
@@ -39,10 +48,12 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 
 import static org.hamcrest.collection.IsMapContaining.hasKey;
@@ -317,6 +328,121 @@ abstract class BaseNamedCacheClientIT
     public static Stream<Arguments> removeMappingSerializers()
         {
         return serializers().filter(arguments -> !"".equals(arguments.get()[0]));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("numericSerializers")
+    void shouldAggregatePrimitiveNumbers(String sSerializerName, Serializer serializer)
+        {
+        String                     sCacheName = createCacheName();
+        NamedCache<String, Number> cache      = ensureCache(sCacheName);
+        NamedCache<String, Number> client     = createClient(sCacheName, sSerializerName, serializer);
+        cache.clear();
+        cache.put("negative", -3L);
+        cache.put("other", -1L);
+        cache.put("null", null);
+
+        InvocableMap.StreamingAggregator[] aggregators = numericAggregators();
+        Number[] expected = {Long.valueOf(-3), Long.valueOf(-1), Long.valueOf(-4),
+                Double.valueOf(-3), Double.valueOf(-1), Double.valueOf(-4), Double.valueOf(-2)};
+        for (int i = 0; i < aggregators.length; i++)
+            {
+            assertNumericResult(expected[i], client.aggregate(AlwaysFilter.INSTANCE(), aggregators[i]));
+            assertNumericResult(expected[i], client.aggregate(Arrays.asList("negative", "other"), aggregators[i]));
+            assertThat(client.aggregate(NeverFilter.INSTANCE(), aggregators[i]), is((Object) null));
+            assertThat(client.aggregate(Collections.singleton("null"), aggregators[i]), is((Object) null));
+            }
+        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), new Count()), is(3));
+        assertThat(cache.get("negative"), is((Number) Long.valueOf(-3)));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("numericSerializers")
+    void shouldAggregateExactLongValues(String sSerializerName, Serializer serializer)
+        {
+        String                     sCacheName = createCacheName();
+        NamedCache<String, Number> cache      = ensureCache(sCacheName);
+        NamedCache<String, Number> client     = createClient(sCacheName, sSerializerName, serializer);
+        cache.clear();
+        cache.put("first", 1152921504606846977L);
+        cache.put("second", 1152921504606846976L);
+        assertNumericResult(2305843009213693953L,
+                client.aggregate(AlwaysFilter.INSTANCE(), new LongSum<>(IdentityExtractor.INSTANCE())));
+        cache.put("first", Long.MAX_VALUE);
+        cache.put("second", 1L);
+        assertNumericResult(Long.MIN_VALUE,
+                client.aggregate(AlwaysFilter.INSTANCE(), new LongSum<>(IdentityExtractor.INSTANCE())));
+        assertNumericResult(Long.MAX_VALUE,
+                client.aggregate(AlwaysFilter.INSTANCE(), new LongMax<>(IdentityExtractor.INSTANCE())));
+        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), new Count()), is(2));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("numericSerializers")
+    void shouldAggregateNestedPrimitiveNumbers(String sSerializerName, Serializer serializer)
+        {
+        String                     sCacheName = createCacheName();
+        NamedCache<String, Number> cache      = ensureCache(sCacheName);
+        NamedCache<String, Number> client     = createClient(sCacheName, sSerializerName, serializer);
+        cache.clear();
+        cache.put("negative", -3L);
+        cache.put("other", -1L);
+        cache.put("null", null);
+
+        InvocableMap.StreamingAggregator[] aggregators = numericAggregators();
+        Number[] expected = {Long.valueOf(-3), Long.valueOf(-1), Long.valueOf(-4),
+                Double.valueOf(-3), Double.valueOf(-1), Double.valueOf(-4), Double.valueOf(-2)};
+        CompositeAggregator composite = CompositeAggregator.createInstance(aggregators);
+        List<?> results = (List<?>) client.aggregate(AlwaysFilter.INSTANCE(), composite);
+        assertThat(results.size(), is(expected.length));
+        for (int i = 0; i < aggregators.length; i++)
+            {
+            assertNumericResult(expected[i], results.get(i));
+            assertNumericResult(expected[i], client.aggregate(AlwaysFilter.INSTANCE(),
+                    new PriorityAggregator(aggregators[i])));
+            GroupAggregator grouped = GroupAggregator.createInstance(new KeyExtractor(),
+                    new PriorityAggregator(aggregators[i]));
+            Map<?, ?> groups = (Map<?, ?>) client.aggregate(AlwaysFilter.INSTANCE(), grouped);
+            assertThat(groups.size(), is(3));
+            assertThat(groups.containsKey("null"), is(true));
+            assertThat(groups.get("null"), is((Object) null));
+            assertNumericResult(expected[i] instanceof Long ? (Number) Long.valueOf(-3) : Double.valueOf(-3),
+                    groups.get("negative"));
+            }
+        assertThat(client.aggregate(AlwaysFilter.INSTANCE(), new Count()), is(3));
+        }
+
+    private static InvocableMap.StreamingAggregator[] numericAggregators()
+        {
+        IdentityExtractor extractor = IdentityExtractor.INSTANCE();
+        return new InvocableMap.StreamingAggregator[] {new LongMin<>(extractor), new LongMax<>(extractor),
+                new LongSum<>(extractor), new DoubleMin<>(extractor), new DoubleMax<>(extractor),
+                new DoubleSum<>(extractor), new DoubleAverage<>(extractor)};
+        }
+
+    private static void assertNumericResult(Number expected, Object actual)
+        {
+        assertThat(actual, instanceOf(Number.class));
+        if (expected instanceof Long)
+            {
+            assertThat(((Number) actual).longValue(), is(expected.longValue()));
+            }
+        else
+            {
+            assertThat(Double.doubleToLongBits(((Number) actual).doubleValue()),
+                    is(Double.doubleToLongBits(expected.doubleValue())));
+            }
+        }
+
+    /**
+     * Return JSON and POF serializers for explicit numeric aggregation.
+     *
+     * @return the serializers
+     */
+    public static Stream<Arguments> numericSerializers()
+        {
+        return serializers().filter(arguments -> "json".equals(arguments.get()[0])
+                || "pof".equals(arguments.get()[0]));
         }
 
     // ----- helper methods -------------------------------------------------
