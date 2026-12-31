@@ -160,6 +160,12 @@ public class JournalPersistenceManager
         return this;
         }
 
+    /** Return whether this manager forces journal commits before completion. */
+    public boolean isWriteSynchronous()
+        {
+        return m_journalConfig.isWriteSynchronous();
+        }
+
     /**
      * Synchronize commits made by the current worker during a direct backup.
      * The active and backup managers may share a journal configuration. Leave
