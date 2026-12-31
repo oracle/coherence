@@ -32,9 +32,17 @@ public class CompressionRetryTests
     @Test public void explicitCrash() throws Exception {run("crash", true, false);}
     @Test public void explicitTransfer() throws Exception {run("transfer", true, false);}
 
+    @Test public void delayedAbsentCrash() throws Exception {run("crash", false, true, true);}
+    @Test public void delayedPresentCrash() throws Exception {run("crash", true, true, true);}
+
     static void run(String shape, boolean enabled, boolean indexed) throws Exception
         {
-        Path parent = Path.of(System.getProperty("retry.output", "target/compression-retry"));
+        run(shape, enabled, indexed, false);
+        }
+
+    static void run(String shape, boolean enabled, boolean indexed, boolean delayed) throws Exception
+        {
+        Path parent = Path.of(System.getProperty("retry.output", "target/test-output/compression-retry"));
         Files.createDirectories(parent);
         Path output = Files.createTempDirectory(parent, shape + "-" + enabled + "-" + indexed + "-").toAbsolutePath();
         String classpath = Path.of(CompressionRetryMember.class.getProtectionDomain().getCodeSource().getLocation().toURI())
@@ -54,6 +62,7 @@ public class CompressionRetryTests
                         "-Dcoherence.distributed.localstorage=" + (member != 0), "-Dcoherence.management=none", "-Dcoherence.log.level=3",
                         "-Dcoherence.cacheconfig=compression-retry-cache-config.xml", "-Djava.net.preferIPv4Stack=true",
                         "-Dpressure.enabled=true", "-Dretry.mode=" + shape, "-Dretry.present=" + enabled, "-Dretry.indexed=" + indexed,
+                        "-Dretry.delay.backup=" + delayed,
                         CompressionRetryMember.class.getName(), output.toString(), Integer.toString(member)));
                 Files.write(output.resolve(member + ".command.txt"), command);
                 children.add(new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.resolve(member + ".log").toFile()).start());
@@ -63,9 +72,23 @@ public class CompressionRetryTests
                 {
                 Process child = children.get(member);
                 assertTrue("timeout " + output, child.waitFor(Math.max(1, end - System.nanoTime()), TimeUnit.NANOSECONDS));
-                assertEquals("child " + member + " failed: " + output, 0, child.exitValue());
+                assertEquals("child " + member + " failed: " + output
+                        + (child.exitValue() == 0 ? "" : childLogs(output)), 0, child.exitValue());
                 assertTrue(Files.readString(output.resolve(member + ".log")).contains("RETRY PASS"));
                 assertTrue(Files.size(output.resolve(member + ".jfr")) > 0);
+                }
+            if (delayed)
+                {
+                int held = 0;
+                for (int member = 2; member < 4; member++)
+                    {
+                    if (Files.exists(output.resolve("held-" + member)))
+                        {
+                        held++;
+                        assertTrue("missing saved result was not observed", Files.exists(output.resolve("checked-" + member)));
+                        }
+                    }
+                assertEquals("hold the last backup after its acknowledgement", 1, held);
                 }
             Files.writeString(output.resolve("passed.txt"), "shape=" + shape + "\nenabled=" + enabled + "\n");
             }
@@ -80,5 +103,27 @@ public class CompressionRetryTests
                 }
             Files.write(output.resolve("exits.txt"), exits);
             }
+        }
+
+    private static String childLogs(Path output)
+        {
+        StringBuilder text = new StringBuilder();
+        for (int member = 0; member < 4; member++)
+            {
+            Path log = output.resolve(member + ".log");
+            text.append("\n--- ").append(log).append(" ---\n");
+            try (var file = new java.io.RandomAccessFile(log.toFile(), "r"))
+                {
+                byte[] tail = new byte[(int) Math.min(file.length(), 8192)];
+                file.seek(file.length() - tail.length);
+                file.readFully(tail);
+                text.append(new String(tail, java.nio.charset.StandardCharsets.UTF_8));
+                }
+            catch (java.io.IOException e)
+                {
+                text.append(e);
+                }
+            }
+        return text.toString();
         }
     }

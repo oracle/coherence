@@ -55,6 +55,8 @@ public class CompressionRetryMember
                 NamedCache<Integer,byte[]> cache=CacheFactory.getCache("pressure");
                 PartitionedCache service=(PartitionedCache)((SafeService)cache.getCacheService()).getService();
                 int local=service.getThisMember().getId();
+                if (ordinal>=2 && Boolean.getBoolean("retry.delay.backup"))
+                    delayBackupApplication(service,dir,ordinal);
                 AtomicBoolean dropped=new AtomicBoolean();
                 intercept(service, message ->
                     {
@@ -90,6 +92,14 @@ public class CompressionRetryMember
                     await(() -> Files.exists(dir.resolve("dropped")),"discarded reply");
                     if (ordinal>=2)
                         {
+                        // delivery can be acknowledged before the backup saves the result
+                        await(() ->
+                            {
+                            boolean saved=hasSavedResult(service,key,suid);
+                            if (!saved && Boolean.getBoolean("retry.delay.backup") && Files.exists(dir.resolve("held-"+ordinal)))
+                                mark(dir,"checked-"+ordinal,"");
+                            return saved;
+                            },"saved backup result");
                         verifySaved(service,key,suid);
                         mark(dir,"backup-"+ordinal,"");
                         await(() -> Files.exists(dir.resolve("done")),"done");
@@ -108,7 +118,12 @@ public class CompressionRetryMember
                     }
                 System.out.println("RETRY PASS member="+ordinal);
                 }
-            finally {CacheFactory.shutdown(); if (recording.getState()==jdk.jfr.RecordingState.RUNNING) recording.stop();}
+            finally
+                {
+                if (Boolean.getBoolean("retry.delay.backup")) mark(dir,"release-"+ordinal,"");
+                CacheFactory.shutdown();
+                if (recording.getState()==jdk.jfr.RecordingState.RUNNING) recording.stop();
+                }
             }
         }
 
@@ -168,6 +183,58 @@ public class CompressionRetryMember
                     ? result instanceof StoredValue s && s.isCompressed() : result instanceof Binary,
                     "unexpected backup result representation: "+(result==null ? "null" : result.getClass().getName()+" compressed="+(result instanceof StoredValue s && s.isCompressed())));
             }
+        }
+
+    private static boolean hasSavedResult(PartitionedCache service,int key,long suid)
+        {
+        Binary bin=(Binary)service.getBackingMapManager().getContext().getKeyToInternalConverter().convert(key);
+        var pending=service.getPendingResultInfo(suid);
+        PartitionedCache.ResultInfo info;
+        synchronized(pending) {info=(PartitionedCache.ResultInfo)pending.get(suid);}
+        if (info==null) return false;
+        synchronized(info)
+            {
+            var map=(java.util.Map)info.getPartitionResultMap().get(service.getKeyPartition(bin));
+            // a saved null is a result too; only an absent key is still pending
+            return map!=null && map.containsKey(bin);
+            }
+        }
+
+    /** Hold application after forwarding the ordinary backup acknowledgement. */
+    private static void delayBackupApplication(PartitionedCache service,Path dir,int ordinal)
+        {
+        MessagePublisher<Message,Member> original=service.getMessagePublisher();
+        AtomicBoolean held=new AtomicBoolean();
+        service.setMessagePublisher(new MessagePublisher<Message,Member>()
+            {
+            public boolean post(Message message)
+                {
+                if (message instanceof PartitionedCache.BackupSingleRequest backup
+                        && backup.getRequestContext()!=null && Files.exists(dir.resolve("operation")))
+                    {
+                    try
+                        {
+                        long suid=Long.parseLong(Files.readString(dir.resolve("operation")).split(" ")[0]);
+                        if (backup.getRequestContext().getRequestSUID()==suid)
+                            mark(dir,"delay-"+backup.getToMemberSet().getFirstId()+"-"+(backup.getFromPollId() & 0xFFFFFFL),Long.toString(suid));
+                        }
+                    catch (java.io.IOException e) {throw new java.io.UncheckedIOException(e);}
+                    }
+                boolean posted=original.post(message);
+                if (message instanceof com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid.Response response
+                        && Files.exists(dir.resolve("delay-"+service.getThisMember().getId()+"-"+(response.getToPollId() & 0xFFFFFFL)))
+                        && held.compareAndSet(false,true))
+                    {
+                    original.flush();
+                    mark(dir,"held-"+ordinal,message.getClass().getName());
+                    await(() -> Files.exists(dir.resolve("checked-"+ordinal)) || Files.exists(dir.resolve("release-"+ordinal)),
+                            "saved-result check before application");
+                    }
+                return posted;
+                }
+            public void flush() {original.flush();}
+            public long drainOverflow(Set<Member> members,long millis) throws InterruptedException {return original.drainOverflow(members,millis);}
+            });
         }
 
     /** The pressure suite separately verifies store callbacks; this fixture holds queued versions. */
