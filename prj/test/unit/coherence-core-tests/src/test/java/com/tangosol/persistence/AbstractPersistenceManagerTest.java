@@ -258,6 +258,52 @@ public abstract class AbstractPersistenceManagerTest
         }
 
     @Test
+    public void testOpenThrowsWhenStorePathCannotBeListed()
+            throws IOException
+        {
+        byte[] abContent = new byte[] {1, 2, 3};
+        Files.write(m_fileStore.toPath(), abContent);
+
+        try
+            {
+            m_manager.open(TEST_STORE_ID, null);
+            fail("expected PersistenceException when the store path cannot be listed");
+            }
+        catch (PersistenceException e)
+            {
+            assertTrue("store open must report the listing failure", e.getCause() instanceof IOException);
+            assertTrue("failure must identify the store path",
+                    e.getCause().getMessage().contains(m_fileStore.toString()));
+            }
+
+        assertTrue("failed open must preserve the blocking file", m_fileStore.isFile());
+        assertArrayEquals(abContent, Files.readAllBytes(m_fileStore.toPath()));
+        assertArrayEquals(AbstractPersistenceManager.NO_STRINGS, m_manager.listOpen());
+
+        // a failed open must not prevent retry after the path is corrected
+        Files.delete(m_fileStore.toPath());
+        AbstractPersistentStore store = (AbstractPersistentStore) m_manager.open(TEST_STORE_ID, null);
+        assertEquals(TEST_STORE_ID, store.getId());
+        assertArrayEquals(new String[] {TEST_STORE_ID}, m_manager.listOpen());
+        }
+
+    @Test
+    public void testOpenFromExistingEmptyDirectory()
+            throws IOException
+        {
+        assertTrue(m_fileStore.mkdir());
+        AbstractPersistentStore store = (AbstractPersistentStore) m_manager.open(TEST_STORE_ID, null);
+        assertEquals(TEST_STORE_ID, store.getId());
+        assertArrayEquals(new String[] {TEST_STORE_ID}, m_manager.listOpen());
+        assertTrue(new File(m_fileStore, CachePersistenceHelper.META_FILENAME).isFile());
+
+        m_manager.close(TEST_STORE_ID);
+        store = (AbstractPersistentStore) m_manager.open(TEST_STORE_ID, null);
+        assertEquals(TEST_STORE_ID, store.getId());
+        assertArrayEquals(new String[] {TEST_STORE_ID}, m_manager.listOpen());
+        }
+
+    @Test
     public void testOpenAndCopy()
             throws IOException
         {
