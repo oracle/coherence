@@ -1052,9 +1052,10 @@ public class NamedTopicSubscriber<V>
                     TopicChannel[] aChannel = m_aChannel;
 
                     int cChannel = alHead.length;
-                    if (cChannel > aChannel.length)
+                    if (aChannel == null || cChannel > aChannel.length)
                         {
-                        // this subscriber has fewer channels than the server so needs to be resized
+                        // A service callback can initialize the connection before
+                        // construction has obtained and initialized the channel count.
                         aChannel = initializeChannels(cChannel);
                         }
 
