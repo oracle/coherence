@@ -9113,9 +9113,18 @@ public abstract class PartitionedService
                             msgBackup.forwardOrReply(msgBackup);
                             }
                         }
+
+                    // Queue indices are relative to the version counter. Advance all
+                    // queues before onReceived can defer a request on another
+                    // partition in this batch and overwrite its next version.
+                    List<Message> ready = parts.cardinality() > 1 ? new ArrayList<>() : null;
                     for (int iPart = parts.next(0); iPart >= 0; iPart = parts.next(iPart + 1))
                         {
-                        getPartitionControl(iPart).flushDeferredBackups();
+                        getPartitionControl(iPart).flushDeferredBackups(ready);
+                        }
+                    if (ready != null)
+                        {
+                        ready.forEach(Message::onReceived);
                         }
                     });
                 }
@@ -23866,6 +23875,17 @@ public abstract class PartitionedService
          */
         public void flushDeferredBackups()
             {
+            flushDeferredBackups(null);
+            }
+
+        /**
+         * Advance one position, including a gap, after a version change.
+         *
+         * @param ready  messages to replay after all queues have advanced,
+         *               or null to replay immediately
+         */
+        private void flushDeferredBackups(List<Message> ready)
+            {
             // import com.tangosol.net.Guardian$GuardContext as com.tangosol.net.Guardian.GuardContext;
             // import Component.Net.Message;
             // import java.util.List;
@@ -23875,7 +23895,14 @@ public abstract class PartitionedService
             if (msgExpected != null)
                 {
                 setDeferredBackup(null);
-                msgExpected.onReceived();
+                if (ready == null)
+                    {
+                    msgExpected.onReceived();
+                    }
+                else
+                    {
+                    ready.add(msgExpected);
+                    }
                 }
             else
                 {
@@ -23887,8 +23914,14 @@ public abstract class PartitionedService
                     
                     if (msgDeferred != null)
                         {
-                        // Note: onReceived() will recurse back with the next deferred backup message
-                        msgDeferred.onReceived();
+                        if (ready == null)
+                            {
+                            msgDeferred.onReceived();
+                            }
+                        else
+                            {
+                            ready.add(msgDeferred);
+                            }
                         }
             
                     com.tangosol.net.Guardian.GuardContext ctx = getContext();
