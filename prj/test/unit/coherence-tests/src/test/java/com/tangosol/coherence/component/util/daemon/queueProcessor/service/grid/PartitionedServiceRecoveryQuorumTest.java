@@ -142,7 +142,8 @@ public class PartitionedServiceRecoveryQuorumTest
         Thread.currentThread().interrupt();
         assertThrows(PersistenceException.class,
                 () -> service.forceRecoveryQuorum(request, 0, target, source.getId()));
-        assertTrue(Thread.currentThread().isInterrupted());
+        // verify and clear the interrupt before reading through an interruptible channel
+        assertTrue(Thread.interrupted());
         assertNull(CachePersistenceHelper.readQuorumRaw(target));
         assertTrue(manager.contains(source.getId()));
         assertEquals(0, manager.forces);
@@ -165,7 +166,8 @@ public class PartitionedServiceRecoveryQuorumTest
         manager.interrupt = true;
         assertThrows(PersistenceException.class,
                 () -> service.forceRecoveryQuorum(request, 0, target, source.getId()));
-        assertTrue(Thread.currentThread().isInterrupted());
+        // verify and clear the interrupt before reading through an interruptible channel
+        assertTrue(Thread.interrupted());
         assertEquals(raw, CachePersistenceHelper.readQuorumRaw(target));
         assertTrue(manager.contains(source.getId()));
         verify(control, never()).setQuorumRaw(any());
@@ -337,7 +339,8 @@ public class PartitionedServiceRecoveryQuorumTest
         when(service.getThisMember()).thenReturn(request.getFromMember());
         doCallRealMethod().when(service).onFinalizeRecoverPrimary(any());
         service.onFinalizeRecoverPrimary(info);
-        assertTrue(Thread.currentThread().isInterrupted());
+        // verify and clear the interrupt before reading through an interruptible channel
+        assertTrue(Thread.interrupted());
         assertTrue(manager.contains(source.getId()));
         assertEquals(raw, CachePersistenceHelper.readQuorumRaw(target));
         assertEquals(2, manager.forces);
