@@ -18,6 +18,7 @@ import java.io.InvalidClassException;
 import java.io.ObjectInputFilter;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -153,6 +154,23 @@ public class BufferInputFilterSetupTest
         runProbe("explicit-null");
         }
 
+    @Test
+    public void shouldCaptureOutputLargerThanPipeCapacity() throws Exception
+        {
+        String output = runProbe("large-output");
+        assertTrue(output, output.contains("stdout-complete"));
+        assertTrue(output, output.contains("stderr-complete"));
+        }
+
+    @Test
+    public void shouldIncludeFailedProbeOutput() throws Exception
+        {
+        AssertionError error = assertThrows(AssertionError.class, () -> runProbe("large-output-failure"));
+        assertTrue(error.getMessage(), error.getMessage().contains("stdout-complete"));
+        assertTrue(error.getMessage(), error.getMessage().contains("stderr-complete"));
+        assertTrue(error.getMessage(), error.getMessage().contains("probe-failure"));
+        }
+
     private static List<ReadBuffer.BufferInput> inputs()
         {
         ReadBuffer[] parts = {new ByteArrayReadBuffer(new byte[1]), new ByteArrayReadBuffer(new byte[1])};
@@ -162,9 +180,10 @@ public class BufferInputFilterSetupTest
                 new WrapperBufferInput(new WrapperBufferInput(new ByteArrayReadBuffer(new byte[2]).getBufferInput())));
         }
 
-    private static void runProbe(String scenario) throws Exception
+    private static String runProbe(String scenario) throws Exception
         {
-        if (!scenario.equals("explicit-null"))
+        if (!scenario.equals("explicit-null")
+                && !scenario.equals("large-output") && !scenario.equals("large-output-failure"))
             {
             // JEP 415 filter factories are available starting with Java 17.
             boolean available;
@@ -180,21 +199,34 @@ public class BufferInputFilterSetupTest
             assumeTrue("filter factory requires Java 17", available);
             }
         String cp = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-        Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Dcoherence.security.mode=hardened", "-Dcoherence.cluster=filter-setup-" + System.nanoTime(),
-                "-cp", cp, Probe.class.getName(), scenario).redirectErrorStream(true).start();
+        Path outputFile = Files.createTempFile("filter-setup-", ".log");
+        Process process = null;
         try
             {
-            assertTrue("filter probe timed out", process.waitFor(30, TimeUnit.SECONDS));
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            // A child can fill a pipe while its parent waits for exit, especially on Windows.
+            process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "-Dcoherence.security.mode=hardened", "-Dcoherence.cluster=filter-setup-" + System.nanoTime(),
+                    "-cp", cp, Probe.class.getName(), scenario)
+                    .redirectErrorStream(true).redirectOutput(outputFile.toFile()).start();
+            boolean exited = process.waitFor(30, TimeUnit.SECONDS);
+            if (!exited)
+                {
+                process.destroyForcibly();
+                assertTrue("filter probe did not terminate", process.waitFor(5, TimeUnit.SECONDS));
+                }
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            assertTrue("filter probe timed out\n" + output, exited);
             assertEquals(output, 0, process.exitValue());
+            return output;
             }
         finally
             {
-            if (process.isAlive())
+            if (process != null && process.isAlive())
                 {
                 process.destroyForcibly();
+                assertTrue("filter probe did not terminate", process.waitFor(5, TimeUnit.SECONDS));
                 }
+            Files.deleteIfExists(outputFile);
             }
         }
 
@@ -203,6 +235,22 @@ public class BufferInputFilterSetupTest
         public static void main(String[] args) throws Exception
             {
             String scenario = args[0];
+            if (scenario.equals("large-output") || scenario.equals("large-output-failure"))
+                {
+                String block = "x".repeat(1024);
+                for (int i = 0; i < 256; i++)
+                    {
+                    System.out.print(block);
+                    System.err.print(block);
+                    }
+                System.out.println("stdout-complete");
+                System.err.println("stderr-complete");
+                if (scenario.equals("large-output-failure"))
+                    {
+                    throw new IllegalStateException("probe-failure");
+                    }
+                return;
+                }
             if (scenario.equals("explicit-null"))
                 {
                 ReadBuffer.BufferInput in = new ByteArrayReadBuffer(new byte[0]).getBufferInput();
