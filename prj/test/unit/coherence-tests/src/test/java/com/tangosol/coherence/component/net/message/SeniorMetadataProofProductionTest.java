@@ -30,6 +30,7 @@ import java.util.Arrays;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -91,6 +92,43 @@ public class SeniorMetadataProofProductionTest
 
         Binary binMixed = writeLegacyHeartbeat(heartbeat(service, true, true, true));
         assertEquals(binMixed, writeMessageBody(heartbeat(service, true, true, true)));
+        }
+
+    @Test
+    public void shouldCaptureHeartbeatMemberSetForRepeatedSerialization()
+            throws Exception
+        {
+        ProductionClusterService service = new ProductionClusterService(true, true);
+        ClusterService.SeniorMemberHeartbeat heartbeat = new ClusterService.SeniorMemberHeartbeat();
+        configureDiscovery(heartbeat, service, false, false);
+        heartbeat.setLastReceivedMillis(101L);
+
+        MemberSet setMember = new MemberSet();
+        setMember.add(member(1));
+        setMember.add(member(2));
+        heartbeat.setMemberSet(setMember);
+        heartbeat.setWkaEnabled(true);
+        heartbeat.setLastJoinTime(202L);
+
+        Binary binBefore = writeMessageBody(heartbeat);
+        setMember.add(member(3));
+
+        assertEquals(binBefore, writeMessageBody(heartbeat));
+        assertEquals(2, heartbeat.getMemberSet().size());
+        assertEquals(2, SeniorMetadataProof.fromByteArray(heartbeat.getSeniorMetadataProof())
+                .getPayload().getMemberSetCount());
+
+        setMember.remove(member(1));
+        assertEquals(binBefore, writeMessageBody(heartbeat));
+
+        ClusterService.SeniorMemberHeartbeat received = heartbeat(service, false, true, false);
+        received.read(binBefore.getBufferInput());
+
+        assertEquals(2, received.getMemberSet().size());
+        assertTrue(received.getMemberSet().contains(1));
+        assertTrue(received.getMemberSet().contains(2));
+        assertFalse(received.getMemberSet().contains(3));
+        assertArrayEquals(heartbeat.getSeniorMetadataProof(), received.getSeniorMetadataProof());
         }
 
     @Test
