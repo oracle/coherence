@@ -249,6 +249,76 @@ abstract class BaseNamedCacheClientIT
         return serializers().filter(arguments -> !"".equals(arguments.get()[0]));
         }
 
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("removeMappingSerializers")
+    void shouldNotRemoveMissingNullMapping(String sSerializerName, Serializer serializer)
+        {
+        String                     cacheName = createCacheName();
+        NamedCache<String, String> cache     = ensureCache(cacheName);
+        NamedCache<String, String> client    = createClient(cacheName, sSerializerName, serializer);
+        cache.clear();
+        cache.put("sibling", "marker");
+
+        assertThat(client.remove("missing", null), is(false));
+        assertThat(client.remove("missing", null), is(false));
+        assertThat(client.remove("missing", "value"), is(false));
+        assertThat(cache.containsKey("missing"), is(false));
+        assertThat(cache.size(), is(1));
+        assertThat(client.get("sibling"), is("marker"));
+        client.put("reuse", "value");
+        assertThat(cache.get("reuse"), is("value"));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("removeMappingSerializers")
+    void shouldRemovePresentNullMappingOnce(String sSerializerName, Serializer serializer)
+        {
+        String                     cacheName = createCacheName();
+        NamedCache<String, String> cache     = ensureCache(cacheName);
+        NamedCache<String, String> client    = createClient(cacheName, sSerializerName, serializer);
+        cache.clear();
+        cache.put("key", null);
+        assertThat(cache.containsKey("key"), is(true));
+
+        assertThat(client.remove("key", "different"), is(false));
+        assertThat(cache.containsKey("key"), is(true));
+        assertThat(client.remove("key", null), is(true));
+        assertThat(cache.containsKey("key"), is(false));
+        assertThat(client.remove("key", null), is(false));
+        assertThat(cache.size(), is(0));
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0}")
+    @MethodSource("removeMappingSerializers")
+    void shouldPreserveConditionalRemoveNonNullValues(String sSerializerName, Serializer serializer)
+        {
+        String                     cacheName = createCacheName();
+        NamedCache<String, String> cache     = ensureCache(cacheName);
+        NamedCache<String, String> client    = createClient(cacheName, sSerializerName, serializer);
+        cache.clear();
+        cache.put("key", "value");
+
+        assertThat(client.remove("key", null), is(false));
+        assertThat(client.remove("key", "different"), is(false));
+        assertThat(cache.get("key"), is("value"));
+        assertThat(client.remove("key", "value"), is(true));
+        assertThat(cache.containsKey("key"), is(false));
+        assertThat(client.remove("key", null), is(false));
+        assertThat(client.remove("key", "value"), is(false));
+        client.put("key", "reused");
+        assertThat(client.get("key"), is("reused"));
+        }
+
+    /**
+     * Return explicitly named serializers for conditional removal tests.
+     *
+     * @return the named serializers
+     */
+    public static Stream<Arguments> removeMappingSerializers()
+        {
+        return serializers().filter(arguments -> !"".equals(arguments.get()[0]));
+        }
+
     // ----- helper methods -------------------------------------------------
 
     protected <K, V> NamedCache<K, V> createClient(String sCacheName, String sSerializerName, Serializer serializer)
