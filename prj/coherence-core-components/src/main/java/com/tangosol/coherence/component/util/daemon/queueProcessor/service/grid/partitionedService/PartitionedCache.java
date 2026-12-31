@@ -2150,6 +2150,13 @@ public class PartitionedCache
         com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(store, getPersistentCacheNames(fSnapshot));
         }
     
+    @Override
+    protected void prepareJournalOwnershipMetadata(PersistentStore store)
+        {
+        // retain the complete cache dictionary even when no cache has an allocated extent
+        com.tangosol.persistence.CachePersistenceHelper.storeCacheNames(store, getPersistentCacheNames(false));
+        }
+
     /**
      * Return the $ResultInfo object associated with the specified context,
     * creating one if none exists.
@@ -5036,7 +5043,7 @@ public class PartitionedCache
         if (request instanceof PartitionedCache.BackupSingleRequest single)
             {
             Storage storage = getKnownStorage(single.getCacheId());
-            if (storage != null && storage.isPersistentBackup())
+            if (requiresJournalBackupCommit(storage))
                 {
                 List<Runnable> completions = new ArrayList<>();
                 return journalBackupOperation(() -> onBackupSingleRequest(single, completions::add),
@@ -5051,7 +5058,7 @@ public class PartitionedCache
                 for (Object id : all.getMap().keySet())
                     {
                     Storage storage = getKnownStorage((Long) id);
-                    if (storage != null && storage.isPersistentBackup())
+                    if (requiresJournalBackupCommit(storage))
                         {
                         direct = true;
                         break;
@@ -5061,7 +5068,7 @@ public class PartitionedCache
             else
                 {
                 Storage storage = getKnownStorage(all.getCacheId());
-                direct = storage != null && storage.isPersistentBackup();
+                direct = requiresJournalBackupCommit(storage);
                 }
             if (direct)
                 {
@@ -5073,6 +5080,12 @@ public class PartitionedCache
                 }
             }
         return null;
+        }
+
+    private boolean requiresJournalBackupCommit(Storage storage)
+        {
+        return storage != null && (storage.isPersistentBackup()
+                || isSynchronousBackupJournal() && shouldPersistBackup(storage));
         }
 
     /**
@@ -5117,7 +5130,7 @@ public class PartitionedCache
             {
             doBackupAll(context, partsSkip, cacheId, entries, events, results, owner);
             }
-        else if (getKnownStorage(cacheId).isPersistentBackup())
+        else if (requiresJournalBackupCommit(getKnownStorage(cacheId)))
             {
             writes.add(() -> doBackupAll(context, partsSkip, cacheId, entries, events, results, owner,
                     completions::add));
@@ -10703,7 +10716,8 @@ public class PartitionedCache
                 {
                 ctrlPart.ensureBackupPersistentExtent(lCacheId);
         
-                Object oToken = store.begin(null, ctrlPart); // persist is async
+                // synchronous journal work is already running on an ordered backup worker
+                Object oToken = isSynchronousBackupJournal() ? store.begin() : store.begin(null, ctrlPart);
                 try
                     {
                     if (fRemove)
@@ -10755,7 +10769,8 @@ public class PartitionedCache
                     {
                     ctrlPart.ensureBackupPersistentExtent(lCacheId);
         
-                    Object oToken = store.begin(null, ctrlPart); // persist is async
+                    // synchronous journal work is already running on an ordered backup worker
+                    Object oToken = isSynchronousBackupJournal() ? store.begin() : store.begin(null, ctrlPart);
                     try
                         {
                         for (Iterator keyIter = setPartKeys.iterator(); keyIter.hasNext();)
@@ -10803,7 +10818,8 @@ public class PartitionedCache
                     {
                     ctrlPart.ensureBackupPersistentExtent(lCacheId);
         
-                    Object oToken = store.begin(null, ctrlPart); // persist is async
+                    // synchronous journal work is already running on an ordered backup worker
+                    Object oToken = isSynchronousBackupJournal() ? store.begin() : store.begin(null, ctrlPart);
                     try
                         {
                         for (Iterator keyIter = setPartKeys.iterator(); keyIter.hasNext();)
@@ -11459,8 +11475,9 @@ public class PartitionedCache
             int     nPartition  = NPartition.intValue();
             List    listBackups = getBackupOwners(nPartition);
             Collection<Storage.EntryStatus> colPartStatus = (Collection) entry.getValue();
-            boolean fRequire = isJournalBackupRequired() && colPartStatus.stream()
-                    .anyMatch(status -> status.isAnyAction() && status.getStorage().isPersistentBackup());
+            boolean fRequire = (isJournalBackupRequired()
+                    || isSynchronousBackupJournal() && !listBackups.isEmpty()) && colPartStatus.stream()
+                    .anyMatch(status -> status.isAnyAction() && requiresJournalBackupCommit(status.getStorage()));
             if (fRequire && listBackups.isEmpty())
                 {
                 ctxBatch.m_fJournalCommitMissing = true;
@@ -11478,7 +11495,8 @@ public class PartitionedCache
                 msgBackup.getPartitionVersions().setPrimitive(nPartition, lVersion);
                 if (fRequire)
                     {
-                    msgBackup.requireJournalCommits(Math.max(getBackupCount(), listBackups.size()));
+                    msgBackup.requireJournalCommits(isJournalBackupRequired()
+                            ? Math.max(getBackupCount(), listBackups.size()) : listBackups.size());
                     fJournal = true;
                     }
         
@@ -11638,7 +11656,8 @@ public class PartitionedCache
         PartitionedCache.BackupSingleRequest msg         = null;
         int                  nPartition  = status.getPartition();
         List                 listBackups = getBackupOwners(nPartition);
-        boolean              fRequire    = isJournalBackupRequired() && status.getStorage().isPersistentBackup();
+        boolean              fRequire    = (isJournalBackupRequired()
+                || isSynchronousBackupJournal() && !listBackups.isEmpty()) && requiresJournalBackupCommit(status.getStorage());
 
         if (fRequire && listBackups.isEmpty())
             {
@@ -11660,7 +11679,8 @@ public class PartitionedCache
             msg = (PartitionedCache.BackupSingleRequest) instantiateMessage("BackupSingleRequest");
             if (fRequire)
                 {
-                msg.requireJournalCommits(Math.max(getBackupCount(), listBackups.size()));
+                msg.requireJournalCommits(isJournalBackupRequired()
+                            ? Math.max(getBackupCount(), listBackups.size()) : listBackups.size());
                 }
             msg.setPartitionVersion(lPartVersion);
             msg.setMapEventVersion(status.getMaxMapEventVersion());
