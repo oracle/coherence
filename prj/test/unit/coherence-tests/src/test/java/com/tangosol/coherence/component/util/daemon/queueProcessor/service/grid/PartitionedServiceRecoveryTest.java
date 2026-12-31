@@ -492,6 +492,7 @@ public class PartitionedServiceRecoveryTest
         when(control.getPersistentStore()).thenReturn(primary);
         when(control.getPersistentBackupStore()).thenReturn(backup);
         when(control.ensureOpenPersistentStore()).thenReturn(primary);
+        when(control.ensureOpenPersistentStore(null, false, false)).thenReturn(primary);
         when(control.ensureOpenPersistentStore(null, false, true)).thenReturn(backup);
         when(control.ensurePersistentStore(null, false, true)).thenReturn(backup);
         when(m_service.getPartitionControl(0)).thenReturn(control);
@@ -502,6 +503,8 @@ public class PartitionedServiceRecoveryTest
         doCallRealMethod().when(m_service).saveQuorum(0, true);
         doCallRealMethod().when(m_service).movePartition(0, 0);
         doCallRealMethod().when(m_service).movePartition(0, 1);
+        doCallRealMethod().when(m_service).sealOwnershipStore(control, false);
+        doCallRealMethod().when(m_service).sealOwnershipStore(control, true);
         return control;
         }
 
@@ -603,6 +606,14 @@ public class PartitionedServiceRecoveryTest
         parts.fill();
         var quorum = mock(com.tangosol.net.internal.QuorumInfo.class);
         doCallRealMethod().when(m_service).isRecoverPartitionsAllowed(parts, resolver, quorum);
+        var membership = mock(com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMemberSet.class);
+        when(m_service.getServiceMemberSet()).thenReturn(membership);
+        doCallRealMethod().when(m_service).supportsRecoveryQuorum(members);
+        assertFalse(m_service.isRecoverPartitionsAllowed(parts, resolver, quorum));
+
+        var config = new com.tangosol.util.ObservableHashMap();
+        config.put(PartitionedService.RECOVERY_QUORUM, Boolean.TRUE);
+        when(membership.getMemberConfigMap(1)).thenReturn(config);
         assertTrue(m_service.isRecoverPartitionsAllowed(parts, resolver, quorum));
         }
 
