@@ -27137,25 +27137,55 @@ public abstract class PartitionedService
          */
         public void release()
             {
-            // import com.oracle.coherence.persistence.PersistenceManager;
-            // import com.tangosol.net.management.Registry;
-            
+            Throwable failure = null;
             PartitionedService.PersistenceControl.SnapshotController ctrlSnapshot = getSnapshotController();
             if (ctrlSnapshot != null)
                 {
-                ctrlSnapshot.release();
-            
-                setSnapshotController(null);
+                try
+                    {
+                    ctrlSnapshot.release();
+                    setSnapshotController(null);
+                    }
+                catch (RuntimeException | Error e)
+                    {
+                    failure = e;
+                    }
                 }
-            
-            // release the active manager, if necessary
-            PersistenceManager mgr = getActiveManager();
-            if (mgr != null)
+
+            // A restarted service must not inherit handles held by any old role.
+            Set<PersistenceManager> released = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (PersistenceManager manager : new PersistenceManager[]
+                    {getActiveManager(), getBackupManager(), getEventsManager()})
                 {
-                mgr.release();
+                if (manager != null && released.add(SafePersistenceWrappers.unwrap(manager)))
+                    {
+                    try
+                        {
+                        manager.release();
+                        }
+                    catch (RuntimeException | Error e)
+                        {
+                        if (failure == null)
+                            {
+                            failure = e;
+                            }
+                        else if (failure != e)
+                            {
+                            failure.addSuppressed(e);
+                            }
+                        }
+                    }
+                }
+            if (failure instanceof Error)
+                {
+                throw (Error) failure;
+                }
+            if (failure != null)
+                {
+                throw (RuntimeException) failure;
                 }
             }
-        
+
         /**
          * Remove a persistent snapshot according to the specified
         * SnapshotRequest.

@@ -31,7 +31,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -354,17 +359,43 @@ public abstract class AbstractPersistenceEnvironment
     @Override
     public synchronized void release()
         {
-        AbstractPersistenceManager managerActive = m_managerActive;
-        if (managerActive != null)
-            {
-            managerActive.release();
-            }
+        // Capture snapshots before release callbacks remove their registrations.
+        List<AbstractPersistenceManager> managers = new ArrayList<>();
+        managers.add(m_managerActive);
+        managers.add(m_managerBackup);
+        managers.add(m_managerEvents);
+        managers.addAll(f_mapSnapshots.values());
 
-        AbstractPersistenceManager[] aSnapshots = new AbstractPersistenceManager[f_mapSnapshots.size()];
-        aSnapshots = f_mapSnapshots.values().toArray(aSnapshots);
-        for (int i = 0, c = aSnapshots.length; i < c; ++i)
+        Set<AbstractPersistenceManager> released = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable failure = null;
+        for (AbstractPersistenceManager manager : managers)
             {
-            aSnapshots[i].release();
+            if (manager != null && released.add(manager))
+                {
+                try
+                    {
+                    manager.release();
+                    }
+                catch (RuntimeException | Error e)
+                    {
+                    if (failure == null)
+                        {
+                        failure = e;
+                        }
+                    else if (failure != e)
+                        {
+                        failure.addSuppressed(e);
+                        }
+                    }
+                }
+            }
+        if (failure instanceof Error)
+            {
+            throw (Error) failure;
+            }
+        if (failure != null)
+            {
+            throw (RuntimeException) failure;
             }
         }
 
@@ -502,10 +533,15 @@ public abstract class AbstractPersistenceEnvironment
             {
             m_managerActive = null;
             }
-        else
+        if (manager == m_managerBackup)
             {
-            f_mapSnapshots.remove(manager.getName());
+            m_managerBackup = null;
             }
+        if (manager == m_managerEvents)
+            {
+            m_managerEvents = null;
+            }
+        f_mapSnapshots.remove(manager.getName(), manager);
         manager.setPersistenceEnvironment(null /*env*/);
         }
 
