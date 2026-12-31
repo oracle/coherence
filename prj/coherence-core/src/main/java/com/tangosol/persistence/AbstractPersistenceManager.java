@@ -1799,9 +1799,18 @@ public abstract class AbstractPersistenceManager<PS extends AbstractPersistentSt
                         }
                     fNew = true;
                     }
-                else if (f_dirStore.listFiles().length == 0)
+                else
                     {
-                    fNew = true;
+                    File[] aFile = f_dirStore.listFiles();
+                    if (aFile == null)
+                        {
+                        throw ensurePersistenceException(new IOException(
+                            "unable to list data directory \"" + f_dirStore + '"'));
+                        }
+                    if (aFile.length == 0)
+                        {
+                        fNew = true;
+                        }
                     }
 
                 // lock the data directory
