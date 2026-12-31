@@ -10363,15 +10363,17 @@ public class Storage
     /**
      * A replacement with an explicit, non-default expiry cannot be
      * elided as an equal-value update. Leave the old snapshot lazy for
-     * any listeners or indexes that actually need the original bytes.
+     * any listeners or indexes that actually need the original bytes. Otherwise
+     * compare the immutable logical view: an early difference need not decode
+     * the remaining blocks or allocate a full old Binary.
      */
-    private Binary originalForCommit(BinaryEntry entry)
+    private ReadBuffer originalForCommit(BinaryEntry entry)
         {
         return (m_sStoredCapability != null || supportsStoredHeapUpdates(getBackingMapInternal())
                 || getBackingMapInternal() instanceof CompressedJournalMap)
                 && entry.isValueUpdated() && entry.isExpireChanged()
                 && entry.getExpiry() != CacheMap.EXPIRY_DEFAULT
-                ? null : entry.getOriginalBinaryValue();
+                ? null : entry.getOriginalValueReadBuffer();
         }
 
     /** Handle deadline-only invocations without a logical read or replacement. */
@@ -10456,7 +10458,7 @@ public class Storage
                     {
                     // need to pull the new value from the entry after firing triggers
                     Binary  binValueNew = entry.getBinaryValue();
-                    Binary  binValueOld = originalForCommit(entry);
+                    ReadBuffer binValueOld = originalForCommit(entry);
                     long    cExpiry     = entry.getExpiry();
                     boolean fSynthetic  = entry.isSynthetic() ||
                                           entry.isExpireChanged() && !entry.isValueUpdated();
@@ -10475,7 +10477,8 @@ public class Storage
                             Binary key = getCanonicalKey(binKey);
                             ((ObservableSplittingBackingMap) getBackingMapInternal()).putAllWithOriginalValues(
                                     Collections.singletonMap(key, binValueNew),
-                                    Collections.singletonMap(key, binValueOld));
+                                    binValueOld == null || binValueOld instanceof Binary
+                                            ? Collections.singletonMap(key, binValueOld) : Collections.emptyMap());
                             }
                         else
                             {
@@ -10547,7 +10550,7 @@ public class Storage
                         {
                         // need to pull the new value from the entry after firing triggers
                         Binary  binValueNew = entry.getBinaryValue();
-                        Binary  binValueOld = originalForCommit(entry);
+                        ReadBuffer binValueOld = originalForCommit(entry);
                         long    cExpiry     = entry.getExpiry();
                         boolean fSynthetic  = entry.isSynthetic() ||
                                               entry.isExpireChanged() && !entry.isValueUpdated();
@@ -10566,7 +10569,8 @@ public class Storage
                             {
                             Binary key = getCanonicalKey(binKey);
                             mapUpdates.put(key, binValueNew);
-                            if (mapOriginals != null && isJournalPartition(entry.getKeyPartition()))
+                            if (mapOriginals != null && isJournalPartition(entry.getKeyPartition())
+                                    && (binValueOld == null || binValueOld instanceof Binary))
                                 {
                                 mapOriginals.put(key, binValueOld);
                                 }
@@ -10824,7 +10828,7 @@ public class Storage
                         {
                         // need to pull the new value from the entry after firing triggers
                         Binary  binValueNew = binEntry.getBinaryValue();
-                        Binary  binValueOld = originalForCommit(binEntry);
+                        ReadBuffer binValueOld = originalForCommit(binEntry);
                         long    cExpiry     = binEntry.getExpiry();
                         boolean fSynthetic  = binEntry.isSynthetic() ||
                                               binEntry.isExpireChanged() && !binEntry.isValueUpdated();

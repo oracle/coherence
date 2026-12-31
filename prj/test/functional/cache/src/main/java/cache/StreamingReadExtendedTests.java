@@ -61,6 +61,44 @@ public class StreamingReadExtendedTests extends AbstractFunctionalTest
         assertEquals(54321, cache.get(-999).last);
         assertNull(cache.get(-998));
         }
+    @Test
+    public void conditionalStringReplacementPreservesEventsAndIndexes() throws Exception
+        {
+        for (String name : new String[] {"journal", "heap", "split", "raw"})
+            {
+            NamedCache<Integer, String> cache = getNamedCache(name);
+            waitForBalanced(cache.getCacheService()); cache.clear();
+            String original = "a".repeat(262144);
+            String next = "b" + original.substring(1);
+            cache.put(1, original); cache.put(2, original);
+            assertTrue(cache.replace(1, original, next));
+            assertFalse(cache.replace(1, original, "stale"));
+            assertTrue(cache.replace(1, next, next));
+            var filter = new com.tangosol.util.filter.EqualsFilter<>(
+                    com.tangosol.util.extractor.IdentityExtractor.INSTANCE, original);
+            cache.invokeAll(java.util.Set.of(1, 2), new com.tangosol.util.processor.ConditionalPut<>(filter, next));
+            assertEquals(java.util.Map.of(1, next, 2, next), cache.getAll(java.util.Set.of(1, 2)));
+
+            var events = new java.util.concurrent.LinkedBlockingQueue<com.tangosol.util.MapEvent<? extends Integer, ? extends String>>();
+            var listener = new com.tangosol.util.listener.SimpleMapListener<Integer, String>().addUpdateHandler(events::add);
+            var extractor = com.tangosol.util.extractor.IdentityExtractor.INSTANCE;
+            cache.addIndex(extractor, false, null); cache.addMapListener(listener, 1, false);
+            try
+                {
+                assertTrue(cache.replace(1, next, original));
+                var event = events.poll(30, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull(name + " event", event);
+                assertEquals(next, event.getOldValue()); assertEquals(original, event.getNewValue());
+                assertEquals(java.util.Set.of(1), cache.keySet(new com.tangosol.util.filter.EqualsFilter<>(extractor, original)));
+                assertEquals(java.util.Set.of(2), cache.keySet(new com.tangosol.util.filter.EqualsFilter<>(extractor, next)));
+                }
+            finally
+                {
+                cache.removeMapListener(listener, 1); cache.removeIndex(extractor); cache.clear();
+                }
+            }
+        }
+
     void exercise(String name)
         {
         NamedCache<Integer, StreamingReadModel.Document> cache = getNamedCache(name);
