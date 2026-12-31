@@ -1145,7 +1145,7 @@ public class CacheProcessors
         public Boolean process(InvocableMap.Entry<K, V> entry)
             {
             V valueCurrent = entry.getValue();
-            if (Objects.equals(valueCurrent, m_oValue))
+            if (entry.isPresent() && Objects.equals(valueCurrent, m_oValue))
                 {
                 entry.remove(false);
                 return true;
