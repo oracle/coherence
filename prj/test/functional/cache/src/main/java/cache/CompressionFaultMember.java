@@ -70,7 +70,8 @@ public class CompressionFaultMember
                     .with("threshold", "0 ms").withStackTrace();
             recording.setDestination(Path.of(System.getProperty("fault.jfr")));
             recording.start();
-            connect();
+            CacheFactory.ensureCluster();
+            cluster = ((SafeCluster) CacheFactory.getCluster()).getCluster();
             for (int generation = 0; generation <= 3; generation++)
                 for (int key = 0; key < COUNT; key++)
                     {
@@ -78,7 +79,7 @@ public class CompressionFaultMember
                     logical.put(generation * COUNT + key, binary);
                     frames.put(generation * COUNT + key, ValueCompression.ENABLED.store(binary));
                     }
-            reply("ready " + cluster.getLocalMember().getId());
+            reply("cluster-ready " + cluster.getLocalMember().getId());
             try (var input = new BufferedReader(new InputStreamReader(System.in)))
                 {
                 for (String line; (line = input.readLine()) != null; )
@@ -86,6 +87,9 @@ public class CompressionFaultMember
                     String[] fields = line.split(" ");
                     switch (fields[0])
                         {
+                        case "bootstrap" -> reply(CacheFactory.getCluster().getMemberSet().size() + " "
+                                + (CacheFactory.getCluster().getService("CompressionFault") != null));
+                        case "start" -> {connect(); reply("ready " + cluster.getLocalMember().getId());}
                         case "phase" -> {Phase phase = new Phase(); phase.label = fields[1]; phase.commit(); reply("ok");}
                         case "state" -> reply(state());
                         case "activated" -> reply(Boolean.toString(service.getJournalActivation().canWrite(service.getStorage(cache.getCacheName()).getCacheId())));

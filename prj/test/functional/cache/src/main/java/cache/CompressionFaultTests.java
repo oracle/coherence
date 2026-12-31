@@ -34,6 +34,49 @@ public class CompressionFaultTests
     @Test public void journalPartitionAndRejoinStoredCopies() throws Exception {run("journal-default", true, true, true);}
     @Test public void journalPartitionAndRejoinCustomDeltas() throws Exception {run("journal-custom", true, true, true);}
 
+    @Test
+    public void shouldKeepDiagnosticsOutOfControlReplies() throws Exception
+        {
+        Path parent = Path.of(System.getProperty("fault.output", "target/compression-fault"));
+        Files.createDirectories(parent);
+        Path output = Files.createTempDirectory(parent, "control-output-").toAbsolutePath();
+        String classpath = Path.of(CompressionFaultMember.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                + java.io.File.pathSeparator + Path.of(CacheFactory.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(),
+                "-cp", classpath, ControlOutputProbe.class.getName());
+        try (Node node = new Node(command, output.resolve("probe.log")))
+            {
+            assertEquals("diagnostics must not hide the control reply", "ready",
+                    node.replies.poll(10, TimeUnit.SECONDS));
+            assertTrue(Files.readString(node.errorLog).contains("diagnostic without newline "));
+            assertFalse(Files.readString(node.log).contains("diagnostic without newline "));
+            }
+        }
+
+    /**
+     * Child process used to exercise stdout and stderr separation.
+     *
+     * @author Aleks Seovic  2026.12.30
+     * @since 27.01
+     */
+    public static class ControlOutputProbe
+        {
+        public static void main(String[] args) throws Exception
+            {
+            System.err.print("diagnostic without newline ");
+            System.err.flush();
+            System.out.println("FAULT ready");
+            System.out.flush();
+            try (var input = new BufferedReader(new InputStreamReader(System.in)))
+                {
+                for (String line; (line = input.readLine()) != null; )
+                    {
+                    if (line.equals("quit")) return;
+                    }
+                }
+            }
+        }
+
     private void run(String cache, boolean partitioned, boolean compressed, boolean network) throws Exception
         {
         boolean journal = cache.startsWith("journal-");
@@ -65,8 +108,21 @@ public class CompressionFaultTests
                         CompressionFaultMember.class.getName()));
                 Files.write(output.resolve(i + ".command.txt"), command);
                 Node node = new Node(command, output.resolve(i + ".log")); nodes.add(node);
-                assertTrue(node.receive().startsWith("ready "));
+                assertTrue(node.receive().startsWith("cluster-ready "));
                 }
+            await(() ->
+                {
+                boolean ready = true;
+                for (Node node : nodes)
+                    {
+                    String[] state = node.command("bootstrap").split(" ");
+                    assertEquals("storage must wait for the complete cluster", "false", state[1]);
+                    ready &= Integer.parseInt(state[0]) == nodes.size();
+                    }
+                return ready;
+                }, "cluster bootstrap incomplete");
+            for (Node node : nodes) node.send("start");
+            for (Node node : nodes) assertTrue(node.receive().startsWith("ready "));
             Node a = nodes.get(0), c = nodes.get(2);
             balanced(nodes, 3);
             if (journal) await(() -> nodes.stream().allMatch(n -> n.command("activated").equals("true")), "compression activation");
@@ -161,7 +217,9 @@ public class CompressionFaultTests
         {
         Node(List<String> command, Path log) throws Exception
             {
-            this.log = log; process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            this.log = log;
+            errorLog = log.resolveSibling(log.getFileName() + ".stderr.log");
+            process = new ProcessBuilder(command).redirectError(errorLog.toFile()).start();
             input = new PrintWriter(process.getOutputStream(), true);
             reader = new Thread(() ->
                 {
@@ -181,7 +239,7 @@ public class CompressionFaultTests
             try
                 {
                 String value = replies.poll(90, TimeUnit.SECONDS);
-                if (value == null || value.equals("EOF") || value.startsWith("ERROR")) throw new AssertionError("child unavailable " + log + " " + value);
+                if (value == null || value.equals("EOF") || value.startsWith("ERROR")) throw new AssertionError("child unavailable " + log + " stderr=" + errorLog + " " + value);
                 return value;
                 }
             catch (InterruptedException e) {Thread.currentThread().interrupt(); throw new AssertionError(e);}
@@ -197,7 +255,7 @@ public class CompressionFaultTests
                 }
             input.close(); reader.join(5000);
             }
-        final Process process; final Path log; final PrintWriter input; final Thread reader;
+        final Process process; final Path log; final Path errorLog; final PrintWriter input; final Thread reader;
         final LinkedBlockingQueue<String> replies = new LinkedBlockingQueue<>();
         }
     }
