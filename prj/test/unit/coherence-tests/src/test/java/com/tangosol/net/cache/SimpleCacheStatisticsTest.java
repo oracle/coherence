@@ -49,7 +49,7 @@ public class SimpleCacheStatisticsTest
     public void shouldNotLoseConcurrentRegistrations()
             throws Exception
         {
-        SimpleCacheStatistics stats = new SimpleCacheStatistics();
+        SimpleCacheStatistics stats = newStatistics();
         runConcurrently(i ->
             {
             for (int j = 0; j < ITERATIONS; j++)
@@ -82,7 +82,7 @@ public class SimpleCacheStatisticsTest
     public void shouldNotLoseConcurrentTimingUpdates()
             throws Exception
         {
-        SimpleCacheStatistics stats = new SimpleCacheStatistics();
+        SimpleCacheStatistics stats = newStatistics();
         long lBefore = Base.getSafeTimeMillis();
         runConcurrently(i ->
             {
@@ -176,7 +176,7 @@ public class SimpleCacheStatisticsTest
     public void shouldResetAllCountersAndAverages()
             throws Exception
         {
-        SimpleCacheStatistics stats = new SimpleCacheStatistics();
+        SimpleCacheStatistics stats = newStatistics();
         stats.registerHit(1);
         stats.registerMiss(1);
         stats.registerPut(1);
@@ -198,7 +198,7 @@ public class SimpleCacheStatisticsTest
     public void shouldAllowRegistrationsRacingWithReset()
             throws Exception
         {
-        SimpleCacheStatistics stats = new SimpleCacheStatistics();
+        SimpleCacheStatistics stats = newStatistics();
         runConcurrently(i ->
             {
             for (int j = 0; j < ITERATIONS; j++)
@@ -233,7 +233,7 @@ public class SimpleCacheStatisticsTest
         {
         assertEquals(4235773659525587475L,
                 ObjectStreamClass.lookup(SimpleCacheStatistics.class).getSerialVersionUID());
-        SimpleCacheStatistics stats = new SimpleCacheStatistics();
+        SimpleCacheStatistics stats = newStatistics();
         stats.registerHits(3, 1);
         stats.registerMisses(2, 1);
         stats.registerPuts(4, 1);
@@ -256,6 +256,14 @@ public class SimpleCacheStatisticsTest
         assertEquals(stats.getCachePrunesMillis(), copy.getCachePrunesMillis());
         copy.registerHit();
         assertEquals(6, copy.getTotalGets());
+        }
+
+    /**
+     * Return the implementation whose complete statistics contract is tested.
+     */
+    protected SimpleCacheStatistics newStatistics()
+        {
+        return new SimpleCacheStatistics();
         }
 
     private static void assertGets(CacheStatistics stats)

@@ -10,9 +10,12 @@ package com.tangosol.net.cache;
 
 import com.tangosol.util.Base;
 
+import java.io.IOException;
+import java.io.ObjectOutputStream;
 import java.io.Serializable;
 
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
+import java.util.function.Supplier;
 
 
 /**
@@ -40,6 +43,20 @@ public class SimpleCacheStatistics
     */
     public SimpleCacheStatistics()
         {
+        this(null);
+        }
+
+    /**
+    * Construct a serialization-only replacement for internal statistics.
+    * ObjectOutputStream caches writeReplace results even for writeUnshared;
+    * obtain a fresh snapshot on each serialization, not on each replacement.
+    * The supplier is never serialized and is not used by accounting methods.
+    *
+    * @param supplierSnapshot  the source of the current scalar snapshot
+    */
+    SimpleCacheStatistics(Supplier<SimpleCacheStatistics> supplierSnapshot)
+        {
+        f_supplierSnapshot = supplierSnapshot;
         }
 
 
@@ -408,6 +425,42 @@ public class SimpleCacheStatistics
         }
 
 
+    // ----- Serializable methods -------------------------------------------
+
+    /**
+    * Write the original eight scalar fields. Ordinary instances and subclasses
+    * retain default field serialization, without invoking overridden getters.
+    * A cached replacement obtains a current snapshot for every unshared write.
+    * Use stream-local fields rather than mutating the replacement, so separate
+    * streams can serialize the same source concurrently.
+    *
+    * @param out  the stream to write to
+    *
+    * @throws IOException if the stream cannot be written
+    */
+    private void writeObject(ObjectOutputStream out) throws IOException
+        {
+        if (f_supplierSnapshot == null)
+            {
+            out.defaultWriteObject();
+            }
+        else
+            {
+            SimpleCacheStatistics snapshot = f_supplierSnapshot.get();
+            ObjectOutputStream.PutField fields = out.putFields();
+            fields.put("m_cCacheHits",         snapshot.m_cCacheHits);
+            fields.put("m_cCacheMisses",       snapshot.m_cCacheMisses);
+            fields.put("m_cCachePuts",         snapshot.m_cCachePuts);
+            fields.put("m_cCachePrunes",       snapshot.m_cCachePrunes);
+            fields.put("m_cHitsMillis",        snapshot.m_cHitsMillis);
+            fields.put("m_cMissesMillis",      snapshot.m_cMissesMillis);
+            fields.put("m_cPutsMillis",        snapshot.m_cPutsMillis);
+            fields.put("m_cCachePrunesMillis", snapshot.m_cCachePrunesMillis);
+            out.writeFields();
+            }
+        }
+
+
     // ----- constants ------------------------------------------------------
 
     /**
@@ -465,6 +518,11 @@ public class SimpleCacheStatistics
 
 
     // ----- data members ---------------------------------------------------
+
+    /**
+    * Serialization-only snapshot source; null on ordinary and restored objects.
+    */
+    private final transient Supplier<SimpleCacheStatistics> f_supplierSnapshot;
 
     /**
     * The number of cache hits since the last statistics reset.

@@ -1658,6 +1658,12 @@ public class LocalCache
      */
     protected void tryEvict()
         {
+        // keep the already-cheap optimized clock on its original finite path
+        if (!m_fOptimizeGetTime && m_lNextFlush == Long.MAX_VALUE)
+            {
+            return;
+            }
+
         long lCurrent = getCurrentTimeMillis();
 
         if (lCurrent > m_lNextFlush &&
@@ -3357,7 +3363,7 @@ public class LocalCache
     /**
      * The CacheStatistics object maintained by this cache.
      */
-    protected SimpleCacheStatistics m_stats = new SimpleCacheStatistics();
+    protected SimpleCacheStatistics m_stats = new LocalCacheStatistics();
 
     /**
      * The MapListenerSupport object.
