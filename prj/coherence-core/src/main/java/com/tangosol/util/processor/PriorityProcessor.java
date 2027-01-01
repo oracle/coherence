@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -76,6 +76,13 @@ public class PriorityProcessor<K, V, T>
 
 
     // ----- InvocableMap.EntryProcessor interface --------------------------
+
+    @Override
+    public int characteristics()
+        {
+        // a subclass may override either invocation method
+        return getClass() == PriorityProcessor.class ? m_processor.characteristics() : 0;
+        }
 
     /**
     * {@inheritDoc}

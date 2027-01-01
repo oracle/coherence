@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -183,7 +183,7 @@ public class ReadOnlyBulkProcessorTests extends AbstractFunctionalTest
         NamedCache<String, Integer> cache = getNamedCache("roep-load");
         Set<String> keys = Set.of("one", "two", "three");
         ReadOnlyProcessorTests.Loader.calls.set(0);
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read = Processors.readOnly(entry ->
+        InvocableMap.EntryProcessor<String, Integer, Integer> read = Processors.readOnly(entry ->
             {
             BinaryEntry<String, Integer> binary = entry.asBinaryEntry();
             assertTrue(binary.isReadOnly());
@@ -241,8 +241,14 @@ public class ReadOnlyBulkProcessorTests extends AbstractFunctionalTest
         return (PartitionedCache) ((SafeService) cache.getCacheService()).getRunningService();
         }
 
-    public static class Projection implements InvocableMap.ReadOnlyEntryProcessor<Integer, Integer, Integer>
+    public static class Projection implements InvocableMap.EntryProcessor<Integer, Integer, Integer>
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         public Integer process(InvocableMap.Entry<Integer, Integer> entry)
             {
             throw new AssertionError("processAll must not be replaced by single-key calls");

@@ -923,41 +923,85 @@ public interface InvocableMap<K, V>
                 }
             return mapResults;
             }
-        }
 
+        /**
+         * Return the characteristics of this processor. The default of zero
+         * requests writable entries and automatic batch sizing. A partitioned
+         * cache applies the granularity before acquiring entry locks. A batch
+         * may be retried and other batches may commit independently.
+         * <p>
+         * Explicit characteristics require Coherence 27.01 (commercial
+         * 27.1.0.0.0) or later on all cluster members. With Extend or gRPC,
+         * the server uses the deserialized processor's declaration. Use
+         * compatible processor classes on clients and servers. The client
+         * protocol carries no separate flags.
+         *
+         * @return a bit mask of processor characteristics
+         * @see Processors#readOnly(EntryProcessor)
+         * @see Processors#byMember(EntryProcessor)
+         * @see Processors#byPartition(EntryProcessor)
+         * @since 27.01
+         */
+        default int characteristics()
+            {
+            return 0;
+            }
 
-    // ----- ReadOnlyEntryProcessor interface -------------------------------
+        /**
+         * @return true if this processor only reads entries
+         * @since 27.01
+         */
+        default boolean isReadOnly()
+            {
+            return (characteristics() & READ_ONLY) != 0;
+            }
 
-    /**
-     * An entry processor that only inspects a partitioned-cache entry. Use
-     * with synchronous or asynchronous {@link #invoke} or {@code invokeAll} on a supporting
-     * service. In {@link EntryProcessor#processAll}, removing entries from
-     * the working set records progress without changing the cache.
-     * The supplied {@link BinaryEntry} is read-only. The caller must not
-     * retain it or mutate the objects obtained from it, including nested objects.
-     * A concurrent writer may proceed; this is not an atomic read-modify-write
-     * operation or a snapshot across multiple keys. Storage reads that may
-     * load a value or refresh expiry still require coordination.
-     * Explicit read-only invocations require cluster members running
-     * Coherence 27.01 (commercial 27.1.0.0.0) or later. During a rolling
-     * upgrade, wait for older members to leave before using this interface.
-     * <p>
-     * For Extend and gRPC, the server determines whether the deserialized
-     * processor is read-only. The client protocol carries no separate flag.
-     * Use compatible processor classes on clients and servers; read-only
-     * execution is not guaranteed if their declarations differ.
-     *
-     * @param <K> the key type
-     * @param <V> the value type
-     * @param <R> the result type
-     *
-     * @since 27.01
-     */
-    @FunctionalInterface
-    @Remote.Executable
-    public interface ReadOnlyEntryProcessor<K, V, R>
-            extends EntryProcessor<K, V, R>
-        {
+        /**
+         * @return true if this processor requests one batch per receiving member
+         * @since 27.01
+         */
+        default boolean isByMember()
+            {
+            return (characteristics() & BY_MEMBER) != 0;
+            }
+
+        /**
+         * @return true if this processor requests independent partition batches
+         * @since 27.01
+         */
+        default boolean isByPartition()
+            {
+            return (characteristics() & BY_PARTITION) != 0;
+            }
+
+        /**
+         * Request read-only entries for single or bulk invocation. Do not
+         * retain entries or mutate their values, including nested objects.
+         * A concurrent writer may proceed. Multiple reads do not provide
+         * a snapshot across keys. Reads that can load values or
+         * refresh expiry still require coordination. This flag can be
+         * combined with either batch granularity.
+         *
+         * @since 27.01
+         */
+        int READ_ONLY = 0x00000001;
+
+        /**
+         * Process all selected entries local to a member in one batch per
+         * request, regardless of the automatic split threshold. Mutually
+         * exclusive with {@link #BY_PARTITION}.
+         *
+         * @since 27.01
+         */
+        int BY_MEMBER = 0x00000004;
+
+        /**
+         * Process each selected partition as a separate job with its own
+         * locks and commit boundary. Mutually exclusive with {@link #BY_MEMBER}.
+         *
+         * @since 27.01
+         */
+        int BY_PARTITION = 0x00000008;
         }
 
     // ----- EntryAggregator interface --------------------------------------

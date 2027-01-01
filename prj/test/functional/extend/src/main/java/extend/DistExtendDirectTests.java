@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -124,7 +124,7 @@ public class DistExtendDirectTests
         try
             {
             cache.put("key", 42);
-            InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read =
+            InvocableMap.EntryProcessor<String, Integer, Integer> read =
                     Processors.readOnly(e -> e.asBinaryEntry().isReadOnly() ? e.getValue() : -1);
             assertEquals(Integer.valueOf(42), cache.invoke("key", read));
             assertEquals(Map.of("key", 42), cache.invokeAll(Set.of("key"), read));

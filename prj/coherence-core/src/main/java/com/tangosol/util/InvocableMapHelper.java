@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -35,6 +35,7 @@ import com.tangosol.util.filter.LimitFilter;
 
 import com.tangosol.util.processor.AbstractAsynchronousProcessor;
 import com.tangosol.util.processor.AsynchronousProcessor;
+import com.tangosol.util.processor.CharacteristicProcessor;
 import com.tangosol.util.processor.CompositeProcessor;
 import com.tangosol.util.processor.ConditionalProcessor;
 import com.tangosol.util.processor.PriorityProcessor;
@@ -299,6 +300,24 @@ public abstract class InvocableMapHelper
         }
 
     /**
+     * Validate the processor's declared batch policy before dispatch.
+     *
+     * @param agent  the processor
+     * @return the validated characteristics
+     * @since 27.01
+     */
+    public static int getProcessorCharacteristics(InvocableMap.EntryProcessor<?, ?, ?> agent)
+        {
+        int flags = agent.characteristics();
+        int both  = InvocableMap.EntryProcessor.BY_MEMBER | InvocableMap.EntryProcessor.BY_PARTITION;
+        if ((flags & both) == both)
+            {
+            throw new IllegalArgumentException("BY_MEMBER and BY_PARTITION are mutually exclusive");
+            }
+        return flags;
+        }
+
+    /**
      * Identify an explicitly restricted processor or a standard priority
      * wrapper that only delegates both invocation methods. Never infer the
      * behavior of an overriding subclass or a mixed processor chain.
@@ -310,13 +329,9 @@ public abstract class InvocableMapHelper
      */
     public static boolean isReadOnlyProcessor(InvocableMap.EntryProcessor<?, ?, ?> agent)
         {
-        if (agent instanceof InvocableMap.ReadOnlyEntryProcessor)
+        if ((getProcessorCharacteristics(agent) & InvocableMap.EntryProcessor.READ_ONLY) != 0)
             {
             return true;
-            }
-        if (agent instanceof PriorityProcessor<?, ?, ?> priority && agent.getClass() == PriorityProcessor.class)
-            {
-            return isReadOnlyProcessor(priority.getProcessor());
             }
         checkWritableProcessor(agent);
         return false;
@@ -332,11 +347,15 @@ public abstract class InvocableMapHelper
      */
     public static void checkWritableProcessor(InvocableMap.EntryProcessor<?, ?, ?> agent)
         {
-        if (agent instanceof InvocableMap.ReadOnlyEntryProcessor)
+        if ((getProcessorCharacteristics(agent) & InvocableMap.EntryProcessor.READ_ONLY) != 0)
             {
             throw new UnsupportedOperationException("This invocation path does not support read-only processors");
             }
-        if (agent instanceof PriorityProcessor<?, ?, ?> priority)
+        if (agent instanceof CharacteristicProcessor<?, ?, ?> decorated)
+            {
+            checkWritableProcessor(decorated.getProcessor());
+            }
+        else if (agent instanceof PriorityProcessor<?, ?, ?> priority)
             {
             checkWritableProcessor(priority.getProcessor());
             }

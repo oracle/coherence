@@ -1,5 +1,5 @@
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -181,6 +181,7 @@ for the remaining fields.
 | 73 | `QueryRequest.readBody` | Keys-only flag and tracing |
 | 87 | `PartitionedQueryRequest.readBody` | Calls `QueryRequest.readBody`, then reads tracing again, matching its own `write` |
 | 92 | `ReadOnlyInvokeFilterRequest` inherits `InvokeFilterRequest.readBody` | Same payload as 62. Check the [read-only contract](../reference/behavior.md#read-only-entry-processors) on the owner. |
+| 97, 98 | `PartitionedInvokeFilterRequest` and `ReadOnlyPartitionedInvokeFilterRequest` inherit `InvokeFilterRequest.readBody` | Same payload as 62 and 92. The owner schedules one job per selected partition before acquiring locks. |
 
 ### Decide whether the body moves
 

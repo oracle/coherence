@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1203,6 +1203,8 @@ public abstract class Grid
                 type == PartitionedCache.PartitionedQueryRequest.class ||
                 type == PartitionedCache.InvokeFilterRequest.class ||
                 type == PartitionedCache.ReadOnlyInvokeFilterRequest.class ||
+                type == PartitionedCache.PartitionedInvokeFilterRequest.class ||
+                type == PartitionedCache.ReadOnlyPartitionedInvokeFilterRequest.class ||
                 type == PartitionedCache.AggregateFilterRequest.class)
                 && msg.getReadBuffer().length() >= cbThreshold
                 && getDaemonPool().isStarted();

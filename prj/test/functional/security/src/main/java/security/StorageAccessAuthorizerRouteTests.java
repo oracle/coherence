@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -310,7 +310,7 @@ public class StorageAccessAuthorizerRouteTests
         String sCache = "authorized-read-only-invoke";
         NamedCache<String, String> cache = getNamedCache(sCache);
         cache.put("key", "value");
-        InvocableMap.ReadOnlyEntryProcessor<String, String, String> read =
+        InvocableMap.EntryProcessor<String, String, String> read =
                 Processors.readOnly(entry -> entry.asBinaryEntry().isReadOnly() ? entry.getValue() : "mutable");
         int nReason = StorageAccessAuthorizer.REASON_INVOKE;
 

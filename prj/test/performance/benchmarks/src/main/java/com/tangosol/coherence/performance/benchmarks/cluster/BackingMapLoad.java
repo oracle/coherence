@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -338,8 +338,14 @@ public class BackingMapLoad
         public int hashCode() { return 918431; }
         }
 
-    public static class Project implements InvocableMap.ReadOnlyEntryProcessor<Integer,Object,Long>, Serializable
+    public static class Project implements InvocableMap.EntryProcessor<Integer,Object,Long>, Serializable
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         public Long process(InvocableMap.Entry<Integer,Object> entry) { return SCORE.extract(entry.getValue()); }
         }
 

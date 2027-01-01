@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -925,6 +925,7 @@
     <class name="com.tangosol.util.function.Remote$UnaryOperator" source="manual" lambda-target="true"/>
     <class name="com.tangosol.util.processor.AbstractProcessor" source="manual"/>
     <class name="com.tangosol.util.processor.AsynchronousProcessor" source="manual" executable="true"/>
+    <class name="com.tangosol.util.processor.CharacteristicProcessor" source="manual" executable="true"/>
     <class name="com.tangosol.util.processor.CompositeProcessor" source="manual" executable="true"/>
     <class name="com.tangosol.util.processor.ConditionalProcessor" source="manual" executable="true"/>
     <class name="com.tangosol.util.processor.ConditionalPut" source="manual" executable="true"/>

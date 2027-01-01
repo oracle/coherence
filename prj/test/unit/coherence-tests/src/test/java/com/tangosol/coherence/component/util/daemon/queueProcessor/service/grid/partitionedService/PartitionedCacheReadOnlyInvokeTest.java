@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -44,6 +44,7 @@ public class PartitionedCacheReadOnlyInvokeTest
     @Before
     public void setUp()
         {
+        when(agent.characteristics()).thenReturn(InvocableMap.EntryProcessor.READ_ONLY);
         doCallRealMethod().when(service).onInvokeRequest(request);
         doCallRealMethod().when(service).onReadOnlyInvoke(request, response, storage, 0);
         when(service.instantiateMessage("Response")).thenReturn(response);
@@ -319,7 +320,7 @@ public class PartitionedCacheReadOnlyInvokeTest
     private final PartitionedCache.InvocationContext ctx = spy(new PartitionedCache.InvocationContext());
     private final Storage storage = mock(Storage.class);
     private final Storage.BinaryEntry entry = mock(Storage.BinaryEntry.class);
-    private final InvocableMap.ReadOnlyEntryProcessor agent = mock(InvocableMap.ReadOnlyEntryProcessor.class);
+    private final InvocableMap.EntryProcessor agent = mock(InvocableMap.EntryProcessor.class);
     private final Binary key = new Binary(new byte[] {1});
     private final HashMap map = new HashMap();
     }

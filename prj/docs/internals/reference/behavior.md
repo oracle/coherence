@@ -1,5 +1,5 @@
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -1079,10 +1079,10 @@ Type 90 targets one key, 91 a collection of keys and 92 a filter. Compare
 
 | Check | Evidence |
 | --- | --- |
-| Source | [ViewMap.isReadOnlyInvocation](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/ViewMap.java) checks the processor. [BinaryMap](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/BinaryMap.java) selects the request. Follow [PartitionedCache.onReadOnlyInvoke or prepareReadOnlyBatch](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCache.java) on the owner. |
-| Initiator | Check the [ReadOnlyEntryProcessor contract](../../../coherence-core/src/main/java/com/tangosol/util/InvocableMap.java) on the actual processor. Extend and gRPC pass the processor to the server, which checks its declaration after deserialization. |
+| Source | [ViewMap.invokeAll](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/ViewMap.java) checks the processor. [BinaryMap](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/partitionedCache/BinaryMap.java) selects the request. Follow [PartitionedCache.onReadOnlyInvoke or prepareReadOnlyBatch](../../../coherence-core-components/src/main/java/com/tangosol/coherence/component/util/daemon/queueProcessor/service/grid/partitionedService/PartitionedCache.java) on the owner. |
+| Initiator | Check the [EntryProcessor.READ_ONLY characteristic](../../../coherence-core/src/main/java/com/tangosol/util/InvocableMap.java) on the actual processor. Extend and gRPC pass the processor to the server, which checks its declaration after deserialization. |
 | Recipient | The owner checks the processor and version again. A direct read uses a snapshot. A backing map that can load a value may require write quorum and coordinated access. A filter can inspect entries beyond the result set, so check read access before selection. |
-| Thread | Type 91 inherits the [type 61 dispatch path](#invoke-and-aggregate-explicit-keys). Asynchronous invocations stay whole. An EXECUTING interceptor can require a lock even on the direct path. The lock does not grant the processor write access. |
+| Thread | Type 91 inherits the [type 61 dispatch path](#invoke-and-aggregate-explicit-keys). Automatic asynchronous invocations stay whole. An EXECUTING interceptor can require a lock even on the direct path. The lock does not grant the processor write access. |
 | Version | Explicit read-only invocation requires cluster members at 27.01 or later. Check `isReadOnlyInvocationCompatible` during an upgrade. The new types inherit the payloads of 63, 61 and 62 respectively. Type 92 has its own entry in the [worker decode check](../protocols/transport.md#decide-whether-the-body-moves). |
 | Outcome | For 90, look for a saved result before the ownership pin. For 91, check the rejected partitions and any results recovered for completed work. For 92, inspect the query selection and the processor results separately. |
 | Failure | A failed ownership pin can request a retry before the processor runs. An invalid processor declaration or incompatible member can reject execution. A read-through can enlist other entries, so inspect pending changes before concluding that the invocation published nothing. |
@@ -1101,12 +1101,25 @@ decides whether to split the work. A remote request can make that
 decision while decoding the keys. A local request can make it at
 dispatch, before a worker copies the keys. The key count must exceed
 the split threshold and the pool must have more than one worker.
-Asynchronous invocations stay whole.
+Automatic asynchronous invocations stay whole.
 
 The request keeps that decision even if the worker count changes.
 A whole request on a concurrent service uses binary key order to
 acquire locks. Partition jobs order the keys in their own maps.
 A retry clone makes a fresh decision.
+
+In a 27.01 cluster, `EntryProcessor.characteristics()` can override
+automatic batching. Types 93 and 94 keep the selected keys together on
+each owner (`BY_MEMBER`). Types 95 and 96 schedule a job for each
+partition (`BY_PARTITION`) before taking entry locks. Types 94 and 96
+also enforce [read-only access](#read-only-entry-processors).
+
+Each job has a separate working set and commit boundary. An exception
+in one partition can leave other partitions committed. An asynchronous
+key invocation uses type 99 to identify each completed partition, even
+when its result map is empty. The poll streams results and waits for
+the remaining partitions before completion or retry. See
+[ProcessorCharacteristicsTests](../../../test/functional/processor/src/main/java/processor/ProcessorCharacteristicsTests.java).
 
 Registries · [PartitionedCache](grid-messages.md#partitionedcache) ·
 [PagedTopic](grid-messages.md#pagedtopic)
@@ -1401,6 +1414,7 @@ operation issues the request.
 | 73 | `QueryRequest` | Keys-only flag and matching keys or entries |
 | 87 | `PartitionedQueryRequest` | Inherited query fields, additional tracing and result fragments |
 | 92 | `ReadOnlyInvokeFilterRequest` | Inherited processor payload and the [owner’s read-only checks](#read-only-entry-processors) |
+| 97, 98 | `PartitionedInvokeFilterRequest`, `ReadOnlyPartitionedInvokeFilterRequest` | Apply type 62 or 92 to one partition per job. Each `PartitionedQueryResponse` identifies the partition for completion or retry. |
 
 | Check | Evidence |
 | --- | --- |

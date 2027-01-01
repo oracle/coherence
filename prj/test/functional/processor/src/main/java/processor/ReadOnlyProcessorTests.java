@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -144,7 +144,7 @@ public class ReadOnlyProcessorTests
         {
         NamedCache<String, Integer> cache = getNamedCache("dist-pool-test-read-only-null");
         cache.remove("key");
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Boolean> presence =
+        InvocableMap.EntryProcessor<String, Integer, Boolean> presence =
                 Processors.readOnly(entry ->
                     {
                     BinaryEntry<String, Integer> binary = entry.asBinaryEntry();
@@ -167,7 +167,7 @@ public class ReadOnlyProcessorTests
         cache.put("key", 42);
         assertEquals(Integer.valueOf(42), cache.invoke("key", Processors.extract(IdentityExtractor.INSTANCE)));
         assertEquals(Map.of("key", 42), cache.invokeAll(Set.of("key", "absent"), CacheProcessors.get()));
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read = Processors.readOnly(entry ->
+        InvocableMap.EntryProcessor<String, Integer, Integer> read = Processors.readOnly(entry ->
             {
             assertTrue(entry.asBinaryEntry().isReadOnly());
             return entry.getValue();
@@ -249,7 +249,7 @@ public class ReadOnlyProcessorTests
         NamedCache<String, Integer> cache = getNamedCache("dist-pool-test-read-only-async-error");
         cache.put("key", 42);
         var async = cache.async();
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> denied =
+        InvocableMap.EntryProcessor<String, Integer, Integer> denied =
                 Processors.readOnly(e -> e.setValue(0));
         assertThrows(ExecutionException.class, () -> async.invoke("key", denied).get(10, TimeUnit.SECONDS));
         assertThrows(ExecutionException.class, () -> async.invokeAll(Set.of("key"), denied).get(10, TimeUnit.SECONDS));
@@ -497,7 +497,7 @@ public class ReadOnlyProcessorTests
         NamedCache<String, Integer> other   = getNamedCache("dist-pool-test-read-only-other");
         primary.put("key", 42);
         other.put("key", 7);
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read = Processors.readOnly(entry ->
+        InvocableMap.EntryProcessor<String, Integer, Integer> read = Processors.readOnly(entry ->
             {
             BinaryEntry<String, Integer> binary = entry.asBinaryEntry();
             String name = "dist-pool-test-read-only-other";
@@ -685,7 +685,7 @@ public class ReadOnlyProcessorTests
             BinaryEntry entry = event.getEntrySet().iterator().next();
             if (event.getType() == EntryProcessorEvent.Type.EXECUTING)
                 {
-                assertEquals(event.getProcessor() instanceof InvocableMap.ReadOnlyEntryProcessor, entry.isReadOnly());
+                assertEquals(event.getProcessor().isReadOnly(), entry.isReadOnly());
                 assertTrue(storage.getEntryStatusMap().containsKey(entry.getBinaryKey()));
                 executing.set(entry);
                 if (calls.incrementAndGet() == 1)
@@ -727,8 +727,14 @@ public class ReadOnlyProcessorTests
 
     private static class ConflictingAsyncRead
             extends SingleEntryAsynchronousProcessor<String, Integer, Integer>
-            implements InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>
+            implements InvocableMap.EntryProcessor<String, Integer, Integer>
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         ConflictingAsyncRead()
             {
             super(entry -> entry.setValue(99));
@@ -767,8 +773,14 @@ public class ReadOnlyProcessorTests
         }
 
     public static class OrderedRead
-            implements InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>
+            implements InvocableMap.EntryProcessor<String, Integer, Integer>
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         @Override
         public Integer process(InvocableMap.Entry<String, Integer> entry)
             {
@@ -794,8 +806,14 @@ public class ReadOnlyProcessorTests
         }
 
     public static class CheckRead
-            implements InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>
+            implements InvocableMap.EntryProcessor<String, Integer, Integer>
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         @Override
         public Integer process(InvocableMap.Entry<String, Integer> entry)
             {

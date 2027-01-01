@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -42,6 +42,7 @@ import com.tangosol.util.filter.KeyAssociatedFilter;
 import com.tangosol.util.filter.LimitFilter;
 import com.tangosol.util.filter.PartitionedFilter;
 import com.tangosol.util.processor.AbstractAsynchronousProcessor;
+import com.tangosol.util.processor.CharacteristicProcessor;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -1378,17 +1379,28 @@ public class ViewMap
             }
         }
 
-    private static boolean isReadOnlyInvocation(InvocableMap.EntryProcessor agent, AbstractAsynchronousProcessor asyncProc)
+    private static InvocableMap.EntryProcessor unwrapProcessor(InvocableMap.EntryProcessor agent)
         {
-        boolean readOnly = InvocableMapHelper.isReadOnlyProcessor(agent);
-        if (!readOnly && asyncProc instanceof InvocableMap.ReadOnlyEntryProcessor)
+        return agent instanceof CharacteristicProcessor decorated ? decorated.getProcessor() : agent;
+        }
+
+    private static PriorityTask getProcessorPriority(InvocableMap.EntryProcessor agent)
+        {
+        return unwrapProcessor(agent) instanceof PriorityTask task ? task : null;
+        }
+
+    private static InvocableMap.EntryProcessor asyncDelegate(InvocableMap.EntryProcessor agent,
+            AbstractAsynchronousProcessor async)
+        {
+        InvocableMap.EntryProcessor delegate = async.getProcessor();
+        if ((InvocableMapHelper.getProcessorCharacteristics(async) & InvocableMap.EntryProcessor.READ_ONLY) != 0
+                && !InvocableMapHelper.isReadOnlyProcessor(delegate))
             {
             throw new UnsupportedOperationException("An asynchronous read-only processor requires a read-only delegate");
             }
-        return readOnly;
+        return CharacteristicProcessor.with(delegate, InvocableMapHelper.getProcessorCharacteristics(agent));
         }
 
-    // From interface: com.tangosol.net.NamedCache
     public Object invoke(Object oKey, com.tangosol.util.InvocableMap.EntryProcessor agent)
         {
         // import com.tangosol.license.LicenseException;
@@ -1400,10 +1412,10 @@ public class ViewMap
 
         AbstractAsynchronousProcessor asyncProc = null;
 
-        if (agent instanceof AbstractAsynchronousProcessor)
+        if (unwrapProcessor(agent) instanceof AbstractAsynchronousProcessor async)
             {
-            asyncProc = (AbstractAsynchronousProcessor) agent;
-            agent     = asyncProc.getProcessor();
+            asyncProc = async;
+            agent     = asyncDelegate(agent, async);
             }
 
         if (agent == null)
@@ -1411,9 +1423,9 @@ public class ViewMap
             throw new IllegalArgumentException("Processor must be specified");
             }
 
-        boolean fReadOnly = isReadOnlyInvocation(agent, asyncProc);
+        boolean fReadOnly = InvocableMapHelper.isReadOnlyProcessor(agent);
 
-        PriorityTask taskHolder = agent instanceof PriorityTask ? (PriorityTask) agent : null;
+        PriorityTask taskHolder = getProcessorPriority(agent);
 
         try
             {
@@ -1468,10 +1480,10 @@ public class ViewMap
 
         AbstractAsynchronousProcessor asyncProc = null;
 
-        if (agent instanceof AbstractAsynchronousProcessor)
+        if (unwrapProcessor(agent) instanceof AbstractAsynchronousProcessor async)
             {
-            asyncProc = (AbstractAsynchronousProcessor) agent;
-            agent     = asyncProc.getProcessor();
+            asyncProc = async;
+            agent     = asyncDelegate(agent, async);
             }
 
         if (agent == null)
@@ -1479,7 +1491,7 @@ public class ViewMap
             throw new IllegalArgumentException("Processor must be specified");
             }
 
-        boolean fReadOnly = isReadOnlyInvocation(agent, asyncProc);
+        boolean fReadOnly = InvocableMapHelper.isReadOnlyProcessor(agent);
 
         PartitionSet partitions;
         if (filter instanceof KeyAssociatedFilter)
@@ -1512,7 +1524,7 @@ public class ViewMap
         Converter convUp      = getFromBinaryConverter();
         Converter convKeyDown = getKeyToBinaryConverter();
 
-        PriorityTask taskHolder = agent instanceof PriorityTask ? (PriorityTask) agent : null;
+        PriorityTask taskHolder = getProcessorPriority(agent);
         try
             {
             Binary binAgent = toBinary(agent);
@@ -1523,12 +1535,12 @@ public class ViewMap
             if (asyncProc == null)
                 {
                 return ConverterCollections.getMap(
-                        mapBinary.invokeAll(filter, binAgent, partitions, taskHolder, fReadOnly),
+                        mapBinary.invokeAll(filter, binAgent, partitions, taskHolder, agent.characteristics()),
                         convUp, convKeyDown, convUp, getValueToBinaryConverter());
                 }
             else
                 {
-                mapBinary.invokeAllAsync(filter, binAgent, partitions, taskHolder, asyncProc, convUp, fReadOnly);
+                mapBinary.invokeAllAsync(filter, binAgent, partitions, taskHolder, asyncProc, convUp, agent.characteristics());
                 return null;
                 }
             }
@@ -1566,10 +1578,10 @@ public class ViewMap
 
         AbstractAsynchronousProcessor asyncProc = null;
 
-        if (agent instanceof AbstractAsynchronousProcessor)
+        if (unwrapProcessor(agent) instanceof AbstractAsynchronousProcessor async)
             {
-            asyncProc = (AbstractAsynchronousProcessor) agent;
-            agent     = asyncProc.getProcessor();
+            asyncProc = async;
+            agent     = asyncDelegate(agent, async);
             }
 
         if (agent == null)
@@ -1577,9 +1589,9 @@ public class ViewMap
             throw new IllegalArgumentException("Processor must be specified");
             }
 
-        boolean fReadOnly = isReadOnlyInvocation(agent, asyncProc);
+        boolean fReadOnly = InvocableMapHelper.isReadOnlyProcessor(agent);
 
-        PriorityTask taskHolder = agent instanceof PriorityTask ? (PriorityTask) agent : null;
+        PriorityTask taskHolder = getProcessorPriority(agent);
 
         try
             {
@@ -1597,13 +1609,13 @@ public class ViewMap
             if (asyncProc == null)
                 {
                 return ConverterCollections.getMap(
-                        mapBinary.invokeAll(colBinKeys, binAgent, taskHolder, fReadOnly),
+                        mapBinary.invokeAll(colBinKeys, binAgent, taskHolder, agent.characteristics()),
                         convUp, convKeyDown,
                         convUp, getValueToBinaryConverter());
                 }
             else
                 {
-                mapBinary.invokeAllAsync(colBinKeys, binAgent, taskHolder, asyncProc, convUp, fReadOnly);
+                mapBinary.invokeAllAsync(colBinKeys, binAgent, taskHolder, asyncProc, convUp, agent.characteristics());
                 return null;
                 }
             }

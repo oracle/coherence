@@ -45,6 +45,9 @@
     <class name="processor.LiteTxnProcessorTests$TestChildCacheMutateProcessor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$TestGetReadonlyEntryProcessor" source="manual" executable="true"/>
     <class name="processor.LiteTxnProcessorTests$ValidateProcessor" source="manual" executable="true"/>
+    <class name="processor.ProcessorCharacteristicsTests" source="manual" lambda-target="true"/>
+    <class name="processor.ProcessorCharacteristicsTests$Batch" source="manual" executable="true"/>
+    <class name="processor.ProcessorCharacteristicsTests$Blocking" source="manual" executable="true"/>
     <class name="processor.ReadOnlyBulkProcessorBenchmark$Plain" source="manual" executable="true"/>
     <class name="processor.ReadOnlyBulkProcessorBenchmark$Read" source="manual" executable="true"/>
     <class name="processor.ReadOnlyProcessorBenchmark$Plain" source="manual" executable="true"/>

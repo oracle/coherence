@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -20,9 +20,15 @@ import com.tangosol.util.function.Remote;
 public final class TestFunctions
     {
     public enum ReadOnlyProjection
-            implements InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>
+            implements InvocableMap.EntryProcessor<String, Integer, Integer>
         {
         READ, TRY_WRITE;
+
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
 
         @Override
         public Integer process(InvocableMap.Entry<String, Integer> entry)

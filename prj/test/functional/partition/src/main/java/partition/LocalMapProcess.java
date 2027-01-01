@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -513,9 +513,15 @@ public class LocalMapProcess
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         }
 
-    public static class Metrics implements InvocableMap.ReadOnlyEntryProcessor<Integer, Integer, Map<String, Long>>,
+    public static class Metrics implements InvocableMap.EntryProcessor<Integer, Integer, Map<String, Long>>,
             Serializable
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         public Map<String, Long> process(InvocableMap.Entry<Integer, Integer> entry)
             {
             var storage = ((com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService

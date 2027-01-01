@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -136,7 +136,7 @@ public class StreamingAsynchronousProcessorTest
             java.util.function.Consumer<java.util.Map.Entry<? extends String, ? extends Integer>> callback)
         {
         InvocableMap.EntryProcessor<String, Integer, Integer> processor = readOnly
-                ? (InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>) entry -> entry.getValue()
+                ? com.tangosol.util.Processors.readOnly(entry -> entry.getValue())
                 : entry -> entry.getValue();
         return new StreamingAsynchronousProcessor<>(processor, callback, Runnable::run);
         }

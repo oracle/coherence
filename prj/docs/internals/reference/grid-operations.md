@@ -1,5 +1,5 @@
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -90,6 +90,9 @@ Start with the [write path](../protocols/single-key-put.md). For partial results
 | `ClearRequest` | Check [clear versus truncate](behavior.md#clear-or-truncate) before choosing the worker or service thread. |
 | `InvokeRequest`, `InvokeAllRequest`, `InvokeFilterRequest` | Run an entry processor on [explicit keys](behavior.md#invoke-and-aggregate-explicit-keys) or a [filter selection](behavior.md#filter-requests). |
 | `ReadOnlyInvokeRequest`, `ReadOnlyInvokeAllRequest`, `ReadOnlyInvokeFilterRequest` | Trace [read-only execution](behavior.md#read-only-entry-processors) for one key, a key collection or a filter. |
+| `MemberInvokeAllRequest`, `ReadOnlyMemberInvokeAllRequest` | Keep [all local keys together](behavior.md#invoke-and-aggregate-explicit-keys) even above the split threshold. |
+| `PartitionedInvokeAllRequest`, `ReadOnlyPartitionedInvokeAllRequest`, `PartitionedInvokeResponse` | Schedule [one job per partition](behavior.md#invoke-and-aggregate-explicit-keys) and track asynchronous replies by partition. |
+| `PartitionedInvokeFilterRequest`, `ReadOnlyPartitionedInvokeFilterRequest` | Apply the [filter](behavior.md#filter-requests) to each partition independently. |
 | `AggregateAllRequest`, `AggregateFilterRequest` | Compare aggregation for [explicit keys](behavior.md#invoke-and-aggregate-explicit-keys) and [filters](behavior.md#filter-requests). |
 | `ContinuousAggregationRequest` | [Register or unregister a maintained aggregation definition](behavior.md#continuous-aggregation-definitions). Check the registry first. PagedTopic omits this type. |
 | `IndexRequest`, `UpdateIndexRequest` | [Handle index changes on the service thread or defer local index work after transfer or restore](behavior.md#index-definition-and-rebuild). Check rebuild completion separately. |

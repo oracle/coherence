@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -961,6 +961,61 @@ public class DistributedCacheRequest
                 }
             }
         
+        /**
+         * Stream an ordered invocation's intermediate replies without closing
+         * its member poll. The last reply uses normal completion and retries
+         * all ownership rejections together. Delivery runs on the service thread.
+         *
+         * @return true if this reply has been consumed
+         */
+        protected boolean processPartitionResponse(DistributedPartialResponse response, int part)
+            {
+            DistributedCacheRequest request = (DistributedCacheRequest) get_Module();
+            if (!request.isAsyncOperation())
+                {
+                return false;
+                }
+
+            PartitionSet pending = request.getRequestPartitions();
+            if (!pending.contains(part) || m_partsRejected != null && m_partsRejected.contains(part))
+                {
+                return true;
+                }
+
+            boolean rejected = response.getRejectPartitions() != null && response.getRejectPartitions().contains(part);
+            if (rejected)
+                {
+                if (m_partsRejected == null)
+                    {
+                    m_partsRejected = new PartitionSet(pending.getPartitionCount());
+                    }
+                m_partsRejected.add(part);
+                }
+
+            int outstanding = pending.cardinality() - (m_partsRejected == null ? 0 : m_partsRejected.cardinality());
+            if (outstanding == (rejected ? 0 : 1))
+                {
+                response.setRejectPartitions(m_partsRejected);
+                response.setResponsePartitions(null);
+                return false;
+                }
+
+            if (!rejected)
+                {
+                pending.remove(part);
+                PartitionSet all = ((AsyncContext) request.getRequestContext()).getPartitionSet();
+                synchronized (all)
+                    {
+                    all.remove(part);
+                    }
+                processAsyncResponse(response);
+                ((PartitionedCache) getService()).getRequestCoordinator().finalizeResponse(part);
+                }
+            return true;
+            }
+
+        private transient PartitionSet m_partsRejected;
+
         // Declared at the super level
         /**
          * This event occurs for each response Message from each polled Member.
@@ -986,10 +1041,11 @@ public class DistributedCacheRequest
                 }
 
             // don't call (and close the poll) unless all partial responses have been received
-            if (!(msgRequest instanceof PartitionedCache.PartitionedQueryRequest) ||
-                msgRequest.getRepliesMask() == null ||
-                msgRequest.getRepliesMask().isEmpty() ||
-                ((DistributedPartialResponse) msg).getException() != null)
+            boolean batch = msgRequest instanceof PartitionedCache.InvokeFilterRequest
+                    && msg instanceof PartitionedCache.PartitionedQueryResponse;
+            if (msgRequest.getRepliesMask() == null || msgRequest.getRepliesMask().isEmpty()
+                    || !batch && (!(msgRequest instanceof PartitionedCache.PartitionedQueryRequest)
+                            || ((DistributedPartialResponse) msg).getException() != null))
                 {
                 super.onResponse(msg);
                 }

@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -521,6 +521,14 @@ descriptor: pof-config.xsd.
     <user-type>
       <type-id>106</type-id>
       <class-name>com.tangosol.util.processor.ScriptProcessor</class-name>
+    </user-type>
+
+    <user-type>
+      <type-id>107</type-id>
+      <class-name>com.tangosol.util.processor.CharacteristicProcessor</class-name>
+      <serializer>
+        <class-name>com.tangosol.util.processor.CharacteristicProcessor$Serializer</class-name>
+      </serializer>
     </user-type>
 
     <!-- com.tangosol.util.transformer package (120-139) -->

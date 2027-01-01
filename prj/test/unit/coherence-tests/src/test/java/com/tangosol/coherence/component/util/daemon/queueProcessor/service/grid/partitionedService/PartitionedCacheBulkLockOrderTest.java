@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -87,6 +87,50 @@ public class PartitionedCacheBulkLockOrderTest
             request.setOwnershipVersions(new PartitionVersions(new PartitionSet(17, 0), new int[] {7}));
             assertWhole(request);
             assertWhole(decode(request));
+            }
+        }
+
+    @Test
+    public void shouldHonorMemberPolicyAtDecodeTime() throws IOException
+        {
+        pool.workers = 2;
+        for (String name : List.of("MemberInvokeAllRequest", "ReadOnlyMemberInvokeAllRequest"))
+            {
+            assertWhole(decode(keys(name)));
+            assertWhole(keys(name));
+            }
+        }
+
+    @Test
+    public void shouldCreateOrderedPartitionJobsEvenWithOneWorker() throws IOException
+        {
+        pool.workers = 1;
+        service.setTaskSplitThreshold(Integer.MAX_VALUE);
+        for (String name : List.of("PartitionedInvokeAllRequest", "ReadOnlyPartitionedInvokeAllRequest"))
+            {
+            pool.tasks.clear();
+            decode(keys(name)).onReceived();
+            assertEquals(1, pool.tasks.size());
+            assertOrdered(((PartitionedCache.InvokeAllRequest.InvokeJob) pool.tasks.get(0)).getMap().keySet());
+
+            KeySetRequest request = keys(name);
+            request.setOrderId(123L);
+            request.setOwnershipVersions(new PartitionVersions(new PartitionSet(17, 0), new int[] {7}));
+            for (KeySetRequest incoming : List.of(request, decode(request)))
+                {
+                pool.tasks.clear();
+                incoming.setFromPollId(42L);
+                incoming.onReceived();
+                assertEquals(1, pool.tasks.size());
+                KeySetRequest job = (KeySetRequest) pool.tasks.get(0);
+                assertNotSame(incoming, job);
+                assertSame(incoming.getClass(), job.getClass());
+                assertSame(incoming.getFromMember(), job.getFromMember());
+                assertSame(incoming.getOwnershipVersions(), job.getOwnershipVersions());
+                assertEquals(42L, job.getFromPollId());
+                assertEquals(123L, job.getAssociatedKey());
+                assertOrdered(job.getKeySetSafe());
+                }
             }
         }
 

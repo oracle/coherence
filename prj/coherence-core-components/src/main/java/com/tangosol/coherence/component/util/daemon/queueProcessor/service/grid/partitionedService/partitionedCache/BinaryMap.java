@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -37,9 +37,11 @@ import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.net.security.SecurityHelper;
 import com.tangosol.util.Base;
 import com.tangosol.util.Binary;
+import com.tangosol.util.Converter;
 import com.tangosol.util.ConverterCollections;
 import com.tangosol.util.Filter;
 import com.tangosol.util.ImmutableArrayList;
+import com.tangosol.util.InvocableMap.EntryProcessor;
 import com.tangosol.util.Listeners;
 import com.tangosol.util.LiteMap;
 import com.tangosol.util.LiteSet;
@@ -49,6 +51,7 @@ import com.tangosol.util.NullImplementation;
 import com.tangosol.util.PagedIterator;
 import com.tangosol.util.SimpleEnumerator;
 import com.tangosol.util.filter.LimitFilter;
+import com.tangosol.util.processor.AbstractAsynchronousProcessor;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -2161,6 +2164,37 @@ public class BinaryMap
         }
 
     /**
+     * Select the storage policy before the receiver decodes the key set.
+     * The default request types and their wire representation stay unchanged.
+     * Filter requests already use a single batch per member by default.
+     */
+    private static String invocationType(PartitionedCache service, boolean filter, int flags)
+        {
+        boolean readOnly  = (flags & EntryProcessor.READ_ONLY) != 0;
+        boolean partition = (flags & EntryProcessor.BY_PARTITION) != 0;
+        boolean member    = (flags & EntryProcessor.BY_MEMBER) != 0;
+
+        if ((partition || member) && !service.isReadOnlyInvocationCompatible())
+            {
+            throw new UnsupportedOperationException("Explicit invocation granularity requires Coherence 27.1 or later");
+            }
+
+        if (filter)
+            {
+            return partition
+                    ? (readOnly ? "ReadOnlyPartitionedInvokeFilterRequest" : "PartitionedInvokeFilterRequest")
+                    : (readOnly ? "ReadOnlyInvokeFilterRequest" : "InvokeFilterRequest");
+            }
+        if (partition)
+            {
+            return readOnly ? "ReadOnlyPartitionedInvokeAllRequest" : "PartitionedInvokeAllRequest";
+            }
+        return member
+                ? (readOnly ? "ReadOnlyMemberInvokeAllRequest" : "MemberInvokeAllRequest")
+                : (readOnly ? "ReadOnlyInvokeAllRequest" : "InvokeAllRequest");
+        }
+
+    /**
      * Note: the passed-in PartitionSet will be changed.
      */
     public java.util.Map invokeAll(com.tangosol.util.Filter filter, com.tangosol.util.Binary binAgent, com.tangosol.net.partition.PartitionSet partitions, com.tangosol.net.PriorityTask task)
@@ -2169,6 +2203,12 @@ public class BinaryMap
         }
 
     public Map invokeAll(Filter filter, Binary binAgent, PartitionSet partitions, PriorityTask task, boolean fReadOnly)
+        {
+        return invokeAll(filter, binAgent, partitions, task,
+                fReadOnly ? EntryProcessor.READ_ONLY : 0);
+        }
+
+    public Map invokeAll(Filter filter, Binary binAgent, PartitionSet partitions, PriorityTask task, int flags)
         {
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
         // import com.tangosol.net.RequestTimeoutException;
@@ -2179,7 +2219,7 @@ public class BinaryMap
             {
             PartitionedCache.InvokeFilterRequest msg =
                     (PartitionedCache.InvokeFilterRequest) service.instantiateMessage(
-                            fReadOnly ? "ReadOnlyInvokeFilterRequest" : "InvokeFilterRequest");
+                            invocationType(service, true, flags));
             msg.setRequestContext(context);
             msg.setCacheId(getCacheId());
             msg.setFilter(filter);
@@ -2214,6 +2254,12 @@ public class BinaryMap
 
     public Map invokeAll(Collection colBinKeys, Binary binAgent, PriorityTask task, boolean fReadOnly)
         {
+        return invokeAll(colBinKeys, binAgent, task,
+                fReadOnly ? EntryProcessor.READ_ONLY : 0);
+        }
+
+    public Map invokeAll(Collection colBinKeys, Binary binAgent, PriorityTask task, int flags)
+        {
         // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
         // import com.tangosol.net.RequestTimeoutException;
         // import com.tangosol.util.LiteMap;
@@ -2232,7 +2278,7 @@ public class BinaryMap
             {
             PartitionedCache.InvokeAllRequest msg =
                     (PartitionedCache.InvokeAllRequest) service.instantiateMessage(
-                            fReadOnly ? "ReadOnlyInvokeAllRequest" : "InvokeAllRequest");
+                            invocationType(service, false, flags));
             msg.setRequestContext(context);
             msg.setCacheId(getCacheId());
             msg.setProcessorBinary(binAgent);
@@ -2262,7 +2308,15 @@ public class BinaryMap
         throw new UnsupportedOperationException();
         }
 
-    public void invokeAllAsync(com.tangosol.util.Filter filter, com.tangosol.util.Binary binAgent, com.tangosol.net.partition.PartitionSet partitions, com.tangosol.net.PriorityTask task, com.tangosol.util.processor.AbstractAsynchronousProcessor asyncProc, com.tangosol.util.Converter convUp, boolean fReadOnly)
+    public void invokeAllAsync(Filter filter, Binary binAgent, PartitionSet partitions, PriorityTask task,
+            AbstractAsynchronousProcessor asyncProc, Converter convUp, boolean fReadOnly)
+        {
+        invokeAllAsync(filter, binAgent, partitions, task, asyncProc, convUp,
+                fReadOnly ? EntryProcessor.READ_ONLY : 0);
+        }
+
+    public void invokeAllAsync(Filter filter, Binary binAgent, PartitionSet partitions, PriorityTask task,
+            AbstractAsynchronousProcessor asyncProc, Converter convUp, int flags)
         {
         // import Component.Net.RequestContext.AsyncContext;
         // import com.tangosol.util.Base;
@@ -2283,7 +2337,7 @@ public class BinaryMap
 
         PartitionedCache.InvokeFilterRequest msg =
                 (PartitionedCache.InvokeFilterRequest) service.instantiateMessage(
-                        fReadOnly ? "ReadOnlyInvokeFilterRequest" : "InvokeFilterRequest");
+                        invocationType(service, true, flags));
         msg.setRequestContext(context);
         msg.setCacheId(getCacheId());
         msg.setFilter(filter);
@@ -2317,7 +2371,15 @@ public class BinaryMap
             }
         }
 
-    public void invokeAllAsync(java.util.Collection colBinKeys, com.tangosol.util.Binary binAgent, com.tangosol.net.PriorityTask task, com.tangosol.util.processor.AbstractAsynchronousProcessor asyncProc, com.tangosol.util.Converter convUp, boolean fReadOnly)
+    public void invokeAllAsync(Collection colBinKeys, Binary binAgent, PriorityTask task,
+            AbstractAsynchronousProcessor asyncProc, Converter convUp, boolean fReadOnly)
+        {
+        invokeAllAsync(colBinKeys, binAgent, task, asyncProc, convUp,
+                fReadOnly ? EntryProcessor.READ_ONLY : 0);
+        }
+
+    public void invokeAllAsync(Collection colBinKeys, Binary binAgent, PriorityTask task,
+            AbstractAsynchronousProcessor asyncProc, Converter convUp, int flags)
         {
         // import Component.Net.RequestContext.AsyncContext;
         // import com.tangosol.net.partition.PartitionSet;
@@ -2341,7 +2403,7 @@ public class BinaryMap
 
         PartitionedCache.InvokeAllRequest msg =
                 (PartitionedCache.InvokeAllRequest) service.instantiateMessage(
-                        fReadOnly ? "ReadOnlyInvokeAllRequest" : "InvokeAllRequest");
+                        invocationType(service, false, flags));
         msg.setRequestContext(context);
         msg.setCacheId(getCacheId());
         msg.setProcessorBinary(binAgent);

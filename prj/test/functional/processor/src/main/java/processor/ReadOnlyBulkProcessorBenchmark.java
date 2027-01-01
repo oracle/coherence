@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -151,8 +151,14 @@ public class ReadOnlyBulkProcessorBenchmark extends AbstractFunctionalTest
             }
         }
 
-    public static class Read implements InvocableMap.ReadOnlyEntryProcessor<Integer, Integer, Integer>
+    public static class Read implements InvocableMap.EntryProcessor<Integer, Integer, Integer>
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         public Read(boolean lock)
             {
             f_lock = lock;
@@ -167,7 +173,7 @@ public class ReadOnlyBulkProcessorBenchmark extends AbstractFunctionalTest
             {
             if (!f_lock || entries.isEmpty())
                 {
-                return InvocableMap.ReadOnlyEntryProcessor.super.processAll(entries);
+                return InvocableMap.EntryProcessor.super.processAll(entries);
                 }
 
             // No writers or competing callers. Hold all real coordinator
@@ -187,7 +193,7 @@ public class ReadOnlyBulkProcessorBenchmark extends AbstractFunctionalTest
                         }
                     keys[locked++] = key;
                     }
-                return InvocableMap.ReadOnlyEntryProcessor.super.processAll(entries);
+                return InvocableMap.EntryProcessor.super.processAll(entries);
                 }
             finally
                 {

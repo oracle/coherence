@@ -229,6 +229,13 @@ import javax.security.auth.Subject;
  * 90    ReadOnlyInvokeRequest
  * 91    ReadOnlyInvokeAllRequest
  * 92    ReadOnlyInvokeFilterRequest
+ * 93    MemberInvokeAllRequest
+ * 94    ReadOnlyMemberInvokeAllRequest
+ * 95    PartitionedInvokeAllRequest
+ * 96    ReadOnlyPartitionedInvokeAllRequest
+ * 97    PartitionedInvokeFilterRequest
+ * 98    ReadOnlyPartitionedInvokeFilterRequest
+ * 99    PartitionedInvokeResponse
  */
 @SuppressWarnings({"deprecation", "rawtypes", "unused", "unchecked", "ConstantConditions", "DuplicatedCode", "ForLoopReplaceableByForEach", "IfCanBeSwitch", "RedundantArrayCreation", "RedundantSuppression", "SameParameterValue", "TryFinallyCanBeTryWithResources", "TryWithIdenticalCatches", "UnnecessaryBoxing", "UnnecessaryUnboxing", "UnusedAssignment"})
 public class PartitionedCache
@@ -667,6 +674,13 @@ public class PartitionedCache
         __mapChildren.put("ReadOnlyInvokeRequest", ReadOnlyInvokeRequest.class);
         __mapChildren.put("ReadOnlyInvokeAllRequest", ReadOnlyInvokeAllRequest.class);
         __mapChildren.put("ReadOnlyInvokeFilterRequest", ReadOnlyInvokeFilterRequest.class);
+        __mapChildren.put("MemberInvokeAllRequest", MemberInvokeAllRequest.class);
+        __mapChildren.put("ReadOnlyMemberInvokeAllRequest", ReadOnlyMemberInvokeAllRequest.class);
+        __mapChildren.put("PartitionedInvokeAllRequest", PartitionedInvokeAllRequest.class);
+        __mapChildren.put("ReadOnlyPartitionedInvokeAllRequest", ReadOnlyPartitionedInvokeAllRequest.class);
+        __mapChildren.put("PartitionedInvokeFilterRequest", PartitionedInvokeFilterRequest.class);
+        __mapChildren.put("ReadOnlyPartitionedInvokeFilterRequest", ReadOnlyPartitionedInvokeFilterRequest.class);
+        __mapChildren.put("PartitionedInvokeResponse", PartitionedInvokeResponse.class);
         __mapChildren.put("KeyIteratorRequest", PartitionedCache.KeyIteratorRequest.get_CLASS());
         __mapChildren.put("KeyListenerAllRequest", PartitionedCache.KeyListenerAllRequest.get_CLASS());
         __mapChildren.put("KeyListenerRequest", PartitionedCache.KeyListenerRequest.get_CLASS());
@@ -7010,7 +7024,17 @@ public class PartitionedCache
         // import java.util.Map$Entry as java.util.Map.Entry;
         // import java.util.Set;
         
-        PartitionedCache.PartialMapResponse msgResponse = (PartitionedCache.PartialMapResponse) instantiateMessage("PartialMapResponse");
+        PartialMapResponse msgResponse;
+        if (msgRequest.m_nPartition >= 0)
+            {
+            PartitionedInvokeResponse response = (PartitionedInvokeResponse) instantiateMessage("PartitionedInvokeResponse");
+            response.m_nPartition = msgRequest.m_nPartition;
+            msgResponse = response;
+            }
+        else
+            {
+            msgResponse = (PartialMapResponse) instantiateMessage("PartialMapResponse");
+            }
         msgResponse.respondTo(msgRequest);
         
         Storage storage = validateRequestForStorage(msgRequest, msgResponse, true);
@@ -7430,7 +7454,12 @@ public class PartitionedCache
         // import java.util.Collections;
         // import java.util.Map;
         
-        PartitionedCache.QueryResponse msgResponse = (PartitionedCache.QueryResponse) instantiateMessage("QueryResponse");
+        QueryResponse msgResponse = (QueryResponse) instantiateMessage(
+                msgRequest.m_fPartitionJob ? "PartitionedQueryResponse" : "QueryResponse");
+        if (msgRequest.m_fPartitionJob)
+            {
+            msgResponse.setResponsePartitions(new PartitionSet(msgRequest.getRequestMask()));
+            }
         msgResponse.respondTo(msgRequest);
         
         Storage storage = validateRequestForStorage(msgRequest, msgResponse, true);
@@ -28549,6 +28578,106 @@ public class PartitionedCache
             }
         }
 
+    // Encode the explicit policy in the message type. In particular it must
+    // be known when KeySetRequest.read chooses the lock-ordering collection.
+
+    public static class MemberInvokeAllRequest
+            extends InvokeAllRequest
+        {
+        public MemberInvokeAllRequest()
+            {
+            setMessageType(93);
+            }
+        }
+
+    public static class ReadOnlyMemberInvokeAllRequest
+            extends ReadOnlyInvokeAllRequest
+        {
+        public ReadOnlyMemberInvokeAllRequest()
+            {
+            setMessageType(94);
+            }
+        }
+
+    public static class PartitionedInvokeAllRequest
+            extends InvokeAllRequest
+        {
+        public PartitionedInvokeAllRequest()
+            {
+            setMessageType(95);
+            }
+        }
+
+    public static class ReadOnlyPartitionedInvokeAllRequest
+            extends ReadOnlyInvokeAllRequest
+        {
+        public ReadOnlyPartitionedInvokeAllRequest()
+            {
+            setMessageType(96);
+            }
+        }
+
+    public static class PartitionedInvokeFilterRequest
+            extends InvokeFilterRequest
+        {
+        public PartitionedInvokeFilterRequest()
+            {
+            setMessageType(97);
+            }
+        }
+
+    public static class ReadOnlyPartitionedInvokeFilterRequest
+            extends ReadOnlyInvokeFilterRequest
+        {
+        public ReadOnlyPartitionedInvokeFilterRequest()
+            {
+            setMessageType(98);
+            }
+        }
+
+    /**
+     * A single partition's async key results, including empty results. The
+     * partition cannot be inferred from the keys after rejection or failure.
+     */
+    public static class PartitionedInvokeResponse
+            extends PartialMapResponse
+        {
+        public PartitionedInvokeResponse()
+            {
+            setMessageType(99);
+            }
+
+        @Override
+        public void read(ReadBuffer.BufferInput in) throws java.io.IOException
+            {
+            super.read(in);
+            m_nPartition = in.readPackedInt();
+            }
+
+        @Override
+        public void write(WriteBuffer.BufferOutput out) throws java.io.IOException
+            {
+            super.write(out);
+            out.writePackedInt(m_nPartition);
+            }
+
+        private int m_nPartition;
+        }
+
+    /**
+     * Create a local job that responds to the original poll. cloneMessage
+     * carries the request context, ownership versions and unit of order.
+     */
+    private static <T extends RequestMessage> T partitionJob(T request)
+        {
+        T job = (T) request.cloneMessage();
+        job.setFromMember(request.getFromMember());
+        job.setFromPollId(request.getFromPollId());
+        job.setTracingSpanContext(request.getTracingSpanContext());
+        return job;
+        }
+
+
     // ---- class: com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache$InvokeAllRequest
     
     /**
@@ -28770,11 +28899,23 @@ public class PartitionedCache
             return __m_ProcessorBinary;
             }
         
+        private transient int m_nPartition = -1;
+
+        private boolean isByPartition()
+            {
+            return this instanceof PartitionedInvokeAllRequest || this instanceof ReadOnlyPartitionedInvokeAllRequest;
+            }
+
         @Override
         protected boolean isTaskSplitWorthy(int cKeys)
             {
-            // COH-10615: asynchronous invocations cannot be split
-            return !isAsyncOperation() && super.isTaskSplitWorthy(cKeys);
+            if (isByPartition())
+                {
+                return m_nPartition < 0;
+                }
+            // The automatic policy keeps ordered operations together.
+            return !(this instanceof MemberInvokeAllRequest || this instanceof ReadOnlyMemberInvokeAllRequest)
+                    && !isAsyncOperation() && super.isTaskSplitWorthy(cKeys);
             }
 
         // Declared at the super level
@@ -28825,6 +28966,23 @@ public class PartitionedCache
             Set        setKeys  = getKeySet();
             int        cEntries = setKeys.size();
             
+            if (isAsyncOperation() && getReadException() == null)
+                {
+                // Reuse the ordered request path for each partition. Each job
+                // has its own processor, lock set, commit and response.
+                Map<Integer, Set<Binary>> batches = service.splitKeysByPartition(setKeys.iterator());
+                batches.forEach((part, keys) ->
+                    {
+                    InvokeAllRequest job = partitionJob(this);
+                    job.m_nPartition = part;
+                    Set ordered = job.instantiateKeySet(keys.size());
+                    ordered.addAll(keys);
+                    job.setKeySet(ordered);
+                    pool.add(job);
+                    });
+                return;
+                }
+
             PartitionedCache.PartialMapResponse msgResponse = (PartitionedCache.PartialMapResponse)
                 service.instantiateMessage("PartialMapResponse");
             msgResponse.respondTo(this);
@@ -29328,6 +29486,17 @@ public class PartitionedCache
                 super.__initPrivate();
                 }
             
+            @Override
+            public void onResponse(Message msg)
+                {
+                if (msg instanceof PartitionedInvokeResponse response
+                        && processPartitionResponse(response, response.m_nPartition))
+                    {
+                    return;
+                    }
+                super.onResponse(msg);
+                }
+
             // Getter for virtual constant Preprocessable
             public boolean isPreprocessable()
                 {
@@ -29652,6 +29821,30 @@ public class PartitionedCache
             }
         
         @Override
+        public void onReceived()
+            {
+            if (!(this instanceof PartitionedInvokeFilterRequest || this instanceof ReadOnlyPartitionedInvokeFilterRequest)
+                    || getReadException() != null || getRequestMask().isEmpty())
+                {
+                super.onReceived();
+                return;
+                }
+
+            // The sender's mask may be updated by replies on a local invocation.
+            PartitionedCache service = (PartitionedCache) getService();
+            PartitionSet     parts   = new PartitionSet(getRequestMask());
+            for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
+                {
+                InvokeFilterRequest job = partitionJob(this);
+                job.setRequestMask(service.instantiatePartitionSet(part));
+                job.m_fPartitionJob = true;
+                service.getDaemonPool().add(job);
+                }
+            }
+
+        private transient boolean m_fPartitionJob;
+
+        @Override
         public void readBody(ReadBuffer.BufferInput input)
                 throws java.io.IOException
             {
@@ -29795,6 +29988,25 @@ public class PartitionedCache
                 super.__initPrivate();
                 }
             
+            @Override
+            public void onResponse(Message msg)
+                {
+                if (msg instanceof PartitionedQueryResponse response)
+                    {
+                    PartitionSet parts = response.getResponsePartitions();
+                    if (processPartitionResponse(response, parts.next(0)))
+                        {
+                        return;
+                        }
+                    if (response.getRejectPartitions() != null && parts != null)
+                        {
+                        // Leave rejected partitions in the caller's retry mask.
+                        parts.remove(response.getRejectPartitions());
+                        }
+                    }
+                super.onResponse(msg);
+                }
+
             // Getter for virtual constant Preprocessable
             public boolean isPreprocessable()
                 {
@@ -41603,6 +41815,16 @@ public class PartitionedCache
                 {
                 KeySetRequest msgKSR    = (KeySetRequest) msgRequest;
                 Set           setResend = msgKSR.getKeySet();
+                if (msgKSR instanceof InvokeAllRequest invoke && invoke.isByPartition()
+                        && setResend != null && partRequest != null)
+                    {
+                    // A departing member may have streamed completed batches.
+                    // Only resubmit keys still outstanding on the original poll.
+                    PartitionedCache service = getService();
+                    setResend = new HashSet(setResend);
+                    setResend.removeIf(key -> !partRequest.contains(service.getKeyPartition((Binary) key)));
+                    }
+
 
                 return setResend == null || setResend.isEmpty() ||
                     submitKeySetRequest(msgKSR, setResend, null, /*fRepeat*/true);

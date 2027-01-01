@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -58,7 +58,7 @@ import com.tangosol.coherence.component.util.collections.WrapperMap;
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache;
 
 import com.tangosol.util.InvocableMap.EntryProcessor;
-import com.tangosol.util.InvocableMap.ReadOnlyEntryProcessor;
+import com.tangosol.util.Processors;
 
 import com.tangosol.util.MapListener;
 import com.tangosol.util.ValueExtractor;
@@ -1638,7 +1638,7 @@ public class QuorumTests
 
     private void checkReadOnlyQuorum(NamedCache<Integer, Trade> cache, boolean allowed)
         {
-        ReadOnlyEntryProcessor<Integer, Trade, Boolean> read = entry -> entry.asBinaryEntry().isReadOnly();
+        EntryProcessor<Integer, Trade, Boolean> read = Processors.readOnly(entry -> entry.asBinaryEntry().isReadOnly());
         Set<Integer> keys = Set.of(1, 2);
         if (allowed)
             {

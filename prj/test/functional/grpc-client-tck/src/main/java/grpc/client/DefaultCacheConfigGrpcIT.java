@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -172,7 +172,7 @@ public class DefaultCacheConfigGrpcIT
     public void shouldPreserveReadOnlyInvocation(String sSerializerName, Serializer serializer) throws Exception
         {
         NamedCache<String, Integer> cache = createClient(createCacheName(), sSerializerName, serializer);
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> read =
+        InvocableMap.EntryProcessor<String, Integer, Integer> read =
                 serializer instanceof JsonSerializer ? TestFunctions.ReadOnlyProjection.READ
                         : Processors.readOnly(e -> e.asBinaryEntry().isReadOnly() ? e.getValue() : -1);
 
@@ -194,7 +194,7 @@ public class DefaultCacheConfigGrpcIT
         cache.async().invokeAll(AlwaysFilter.INSTANCE(), read, (k, v) -> streamed.merge(k, v, Integer::sum))
                 .get(15, TimeUnit.SECONDS);
         assertThat(streamed, is(expected));
-        InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer> write =
+        InvocableMap.EntryProcessor<String, Integer, Integer> write =
                 serializer instanceof JsonSerializer ? TestFunctions.ReadOnlyProjection.TRY_WRITE
                         : Processors.readOnly(e -> e.setValue(99));
         assertThrows(RuntimeException.class, () -> cache.invoke("key", write));

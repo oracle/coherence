@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -51,9 +51,9 @@ class ReadOnlyProcessorsTest
         RemoteCountDownLatch latch = new RemoteCountDownLatch("latch", 1, latches);
         RemoteSemaphore permits = new RemoteSemaphore("permits", 1, semaphores);
         when(latches.invoke(eq("latch"), any())).thenAnswer(call ->
-                call.getArgument(1) instanceof InvocableMap.ReadOnlyEntryProcessor ? 1L : 0L);
+                ((InvocableMap.EntryProcessor<?, ?, ?>) call.getArgument(1)).isReadOnly() ? 1L : 0L);
         when(semaphores.invoke(eq("permits"), any())).thenAnswer(call ->
-                call.getArgument(1) instanceof InvocableMap.ReadOnlyEntryProcessor);
+                ((InvocableMap.EntryProcessor<?, ?, ?>) call.getArgument(1)).isReadOnly());
 
         assertEquals(0L, latch.getCount());
         assertFalse(permits.isAcquiredByCurrentThread());

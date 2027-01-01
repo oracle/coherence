@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -17,6 +17,7 @@ import com.tangosol.util.extractor.CompositeUpdater;
 import com.tangosol.util.extractor.IdentityExtractor;
 
 import com.tangosol.util.processor.AsynchronousProcessor;
+import com.tangosol.util.processor.CharacteristicProcessor;
 import com.tangosol.util.processor.CompositeProcessor;
 import com.tangosol.util.processor.ConditionalProcessor;
 import com.tangosol.util.processor.ConditionalPut;
@@ -37,7 +38,6 @@ import com.tangosol.util.processor.VersionedPut;
 import com.tangosol.util.processor.VersionedPutAll;
 
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -54,22 +54,60 @@ import java.util.function.Consumer;
 public class Processors
     {
     /**
-     * Target a lambda or method reference as a read-only processor for
-     * invocation by key, key collection or filter on a supporting partitioned cache.
+     * Restrict this processor to read-only entries on a partitioned cache.
+     * Existing characteristics and custom bulk processing are preserved.
      *
-     * @param processor the processor
-     * @param <K> the key type
-     * @param <V> the value type
-     * @param <R> the result type
+     * @param processor  the processor to decorate
+     * @param <K>  the key type
+     * @param <V>  the value type
+     * @param <R>  the result type
      *
-     * @return the specified processor
-     * @see InvocableMap.ReadOnlyEntryProcessor
+     * @return the processor with {@link EntryProcessor#READ_ONLY}, or the
+     *         original processor if it already has that characteristic
+     * @throws IllegalArgumentException if both granularities are requested
      * @since 27.01
      */
-    public static <K, V, R> InvocableMap.ReadOnlyEntryProcessor<K, V, R> readOnly(
-            InvocableMap.ReadOnlyEntryProcessor<K, V, R> processor)
+    public static <K, V, R> EntryProcessor<K, V, R> readOnly(EntryProcessor<K, V, R> processor)
         {
-        return Objects.requireNonNull(processor);
+        return CharacteristicProcessor.with(processor, EntryProcessor.READ_ONLY);
+        }
+
+    /**
+     * Process the selected local entries together in one batch per member request.
+     * Existing characteristics and custom bulk processing are preserved.
+     *
+     * @param processor  the processor to decorate
+     * @param <K>  the key type
+     * @param <V>  the value type
+     * @param <R>  the result type
+     *
+     * @return the processor with {@link EntryProcessor#BY_MEMBER}, or the
+     *         original processor if it already has that characteristic
+     * @throws IllegalArgumentException if both granularities are requested
+     * @since 27.01
+     */
+    public static <K, V, R> EntryProcessor<K, V, R> byMember(EntryProcessor<K, V, R> processor)
+        {
+        return CharacteristicProcessor.with(processor, EntryProcessor.BY_MEMBER);
+        }
+
+    /**
+     * Process each affected partition independently, acquiring locks per batch.
+     * Existing characteristics and custom bulk processing are preserved.
+     *
+     * @param processor  the processor to decorate
+     * @param <K>  the key type
+     * @param <V>  the value type
+     * @param <R>  the result type
+     *
+     * @return the processor with {@link EntryProcessor#BY_PARTITION}, or the
+     *         original processor if it already has that characteristic
+     * @throws IllegalArgumentException if both granularities are requested
+     * @since 27.01
+     */
+    public static <K, V, R> EntryProcessor<K, V, R> byPartition(EntryProcessor<K, V, R> processor)
+        {
+        return CharacteristicProcessor.with(processor, EntryProcessor.BY_PARTITION);
         }
 
     // -------- asynchronous processors -------------------------------------

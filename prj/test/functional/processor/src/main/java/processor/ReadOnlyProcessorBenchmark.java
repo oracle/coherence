@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -161,8 +161,14 @@ public class ReadOnlyProcessorBenchmark
             }
         }
 
-    public static class Projection implements InvocableMap.ReadOnlyEntryProcessor<String, Integer, Integer>
+    public static class Projection implements InvocableMap.EntryProcessor<String, Integer, Integer>
         {
+        @Override
+        public int characteristics()
+            {
+            return READ_ONLY;
+            }
+
         public Projection(boolean lock)
             {
             f_lock = lock;
