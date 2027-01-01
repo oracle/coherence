@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -27,6 +27,8 @@ import com.tangosol.net.Service;
 
 import com.tangosol.net.PartitionedService;
 
+import com.tangosol.net.internal.QuorumInfo;
+
 import com.tangosol.net.management.MBeanHelper;
 
 import com.tangosol.net.partition.KeyPartitioningStrategy;
@@ -35,6 +37,7 @@ import com.tangosol.net.partition.PartitionSet;
 import com.tangosol.persistence.CachePersistenceHelper;
 
 import com.tangosol.util.Base;
+import com.tangosol.util.Binary;
 
 import com.oracle.coherence.common.base.Logger;
 import com.oracle.coherence.testing.AbstractRollingRestartTest;
@@ -52,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import javax.management.InstanceNotFoundException;
 import javax.management.MBeanServer;
@@ -60,6 +64,7 @@ import javax.management.NotificationListener;
 import javax.management.ObjectName;
 
 import static com.oracle.bedrock.deferred.DeferredHelper.invoking;
+import static com.oracle.bedrock.deferred.DeferredHelper.within;
 
 import static org.hamcrest.CoreMatchers.is;
 
@@ -290,18 +295,19 @@ public abstract class AbstractRollingPersistenceTests
                 }
 
             // partition stabilization could take over a minute which should not be
-            // a failure condition; wait after sleep
+            // a failure condition
             waitForBalanced(service, 180);
-
-            // the following sleep should be removed once COH-19735 is done
-            // increased wait time since the referenced bug for an event was never implemented.
-            // failure scenario is definitely when partition map is not persisted before suspend.
-            sleep(8000); // when COH-14809 is done, replace with an event check
 
             cache.putAll(map);
 
             // ensure putAll completes before suspending service
             Eventually.assertDeferred(() -> cache.size(), is(map.size()));
+
+            // A balanced service can still be waiting for partition 0's owner to
+            // persist the current membership. Dynamic recovery needs that record.
+            PartitionedCache serviceReal = (PartitionedCache) ((SafeService) service).getService();
+            Eventually.assertDeferred("Waiting for the current membership in the global store",
+                    () -> hasCurrentQuorum(serviceReal, cServers), is(true), within(180, TimeUnit.SECONDS));
 
             // stop all servers at once (kinda)
             // Note: we do this under a suspended service to avoid restore completing
@@ -448,6 +454,26 @@ public abstract class AbstractRollingPersistenceTests
         }
 
     // ----- helper methods -------------------------------------------------
+
+    /**
+     * The global partition owner publishes the quorum after writing and sealing
+     * its store. Ignore records from earlier membership or ownership changes.
+     */
+    private static boolean hasCurrentQuorum(PartitionedCache service, int cServers)
+        {
+        Binary binQuorum = (Binary) service.getPartitionConfigMap().get(PartitionedCache.PartitionConfig.KEY_QUORUM);
+        Member owner     = service.getPartitionOwner(0);
+        if (binQuorum == null || owner == null)
+            {
+            return false;
+            }
+
+        QuorumInfo info = CachePersistenceHelper.readQuorum(binQuorum);
+        return info.getMembers().size() == cServers
+                && info.getMembers().equals(service.getOwnershipEnabledMembers())
+                && info.getOwners()[0] == owner.getId()
+                && info.getVersions()[0] == service.getOwnershipVersion(0);
+        }
 
     private void startServer(String sTestPrefix, String sMember, File dirActive, File dirTrash,
                              Properties props, List<String> listMembers)
