@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2023, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -368,7 +368,65 @@ public class TestingUtils
          */
         public ControlNode(String sName)
             {
+            this(sName, 1, 1);
+            }
+
+        /**
+         * Construct an expectation with an explicit occurrence range.
+         *
+         * @param sName  the span name
+         * @param cMin   the minimum number of occurrences
+         * @param cMax   the maximum number of occurrences
+         */
+        public ControlNode(String sName, int cMin, int cMax)
+            {
+            if (cMin < 0 || cMax < cMin)
+                {
+                throw new IllegalArgumentException("Invalid span occurrence range");
+                }
             f_sName = sName;
+            f_cMin  = cMin;
+            f_cMax  = cMax;
+            }
+
+        /**
+         * Match a trace without depending on sibling completion order. Only
+         * explicitly ranged children may vary in number; every actual child
+         * must still match an expected name, parent and complete subtree.
+         *
+         * @param actual  the actual span tree
+         * @return whether the complete tree matches
+         */
+        public boolean matches(Node actual)
+            {
+            if (actual == null || !getName().equals(actual.getName()))
+                {
+                return false;
+                }
+
+            List<Node> remaining = new ArrayList<>(actual.getChildren());
+            for (Node child : getChildren())
+                {
+                ControlNode expected = (ControlNode) child;
+                int         cMatched = 0;
+                for (int i = 0; i < remaining.size() && cMatched < expected.f_cMax; )
+                    {
+                    if (expected.matches(remaining.get(i)))
+                        {
+                        remaining.remove(i);
+                        cMatched++;
+                        }
+                    else
+                        {
+                        i++;
+                        }
+                    }
+                if (cMatched < expected.f_cMin)
+                    {
+                    return false;
+                    }
+                }
+            return remaining.isEmpty();
             }
 
         // ----- TreeNode methods -------------------------------------------
@@ -415,7 +473,9 @@ public class TestingUtils
         @SuppressWarnings({"rawtypes"})
         public static ControlNode loadFrom(Map map, ControlNode parent)
             {
-            ControlNode node     = new ControlNode(map.get("name").toString());
+            int         cMin     = ((Number) map.getOrDefault("min-occurs", 1)).intValue();
+            int         cMax     = ((Number) map.getOrDefault("max-occurs", 1)).intValue();
+            ControlNode node     = new ControlNode(map.get("name").toString(), cMin, cMax);
             List        children = (List) map.get("children");
 
             if (parent == null)
@@ -444,6 +504,12 @@ public class TestingUtils
          * The name of this node.
          */
         protected final String f_sName;
+
+        /** Minimum occurrences under the parent. */
+        protected final int f_cMin;
+
+        /** Maximum occurrences under the parent. */
+        protected final int f_cMax;
         }
 
     // ----- inner class: Node ------------------------------------------
