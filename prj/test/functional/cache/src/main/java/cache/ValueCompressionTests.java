@@ -262,7 +262,10 @@ public class ValueCompressionTests
             // lose the remote primary without allowing a graceful handoff
             stopCacheServer(server, false);
             fRunning = false;
-            Eventually.assertDeferred(() -> service.getKeyOwner(key), is(local), within(90, TimeUnit.SECONDS));
+            // ownership is published before the backup entries finish moving to the primary
+            Eventually.assertDeferred(() -> local.equals(service.getKeyOwner(key))
+                    && !internal.getPartitionControl(service.getKeyPartitioningStrategy().getKeyPartition(key)).isLocked(),
+                    is(true), within(90, TimeUnit.SECONDS));
             var promoted = heap.snapshot(binKey);
             assertNotNull(promoted);
             assertTrue(promoted.value().isCompressed());
