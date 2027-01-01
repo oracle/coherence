@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -29,6 +29,8 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 import static com.oracle.bedrock.deferred.DeferredHelper.invoking;
@@ -186,6 +188,20 @@ public class Coh12875Tests
     public static class VolatileProcessor
             implements EntryProcessor
         {
+        @Override
+        public Map processAll(Set entries)
+            {
+            // COH-12875 needs a partial result to transfer after the next entry fails
+            Map<Object, Object> results = new HashMap<>();
+            for (var iter = entries.iterator(); iter.hasNext(); )
+                {
+                Entry entry = (Entry) iter.next();
+                results.put(entry.getKey(), process(entry));
+                iter.remove();
+                }
+            return results;
+            }
+
         @Override
         public Object process(Entry entry)
             {
