@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -20,10 +20,12 @@ import com.tangosol.util.UID;
 import com.tangosol.util.extractor.IdentityExtractor;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -113,6 +115,76 @@ public class JournalSnapshotColdRecoveryTests
         exercise(true, true);
         }
 
+    @Test
+    public void shouldWaitForRestoredOwnerPayload() throws Exception
+        {
+        Path root = Files.createTempDirectory("snapshot-marker-");
+        Path marker = root.resolve("restored");
+        try
+            {
+            assertNull(readRestoredOwner(marker));
+            Files.createFile(marker);
+            assertTrue(Files.exists(marker));
+            assertNull("an empty marker must not select the second member", readRestoredOwner(marker));
+            Files.writeString(marker, "1");
+            assertEquals("1", awaitRestoredOwner(marker));
+            }
+        finally
+            {
+            FileHelper.deleteDir(root.toFile());
+            }
+        }
+
+    @Test
+    public void shouldReadEitherRestoredOwner() throws Exception
+        {
+        Path marker = Files.createTempFile("snapshot-marker-", ".txt");
+        try
+            {
+            for (String owner : List.of("1", "2"))
+                {
+                Files.writeString(marker, owner);
+                assertEquals(owner, awaitRestoredOwner(marker));
+                }
+            }
+        finally
+            {
+            Files.delete(marker);
+            }
+        }
+
+    @Test
+    public void shouldRejectUnexpectedRestoredOwner() throws Exception
+        {
+        Path marker = Files.createTempFile("snapshot-marker-", ".txt");
+        try
+            {
+            for (String owner : List.of("3", " 1", "1\n"))
+                {
+                Files.writeString(marker, owner);
+                assertThrows(IOException.class, () -> awaitRestoredOwner(marker));
+                }
+            }
+        finally
+            {
+            Files.delete(marker);
+            }
+        }
+
+    @Test
+    public void shouldPropagateRestoredOwnerReadFailure() throws Exception
+        {
+        Path directory = Files.createTempDirectory("snapshot-marker-");
+        try
+            {
+            assertThrows(IOException.class, () -> awaitRestoredOwner(directory));
+            }
+        finally
+            {
+            Files.delete(directory);
+            }
+        }
+
     private void exercise(boolean roll) throws Exception
         {
         exercise(roll, false);
@@ -157,8 +229,7 @@ public class JournalSnapshotColdRecoveryTests
             client = start(children, target, newCluster, port, "client", roll ? "restore-roll" : "restore", "restore");
             if (roll)
                 {
-                await("snapshot restore did not finish", () -> Files.exists(target.resolve("restored")), 60);
-                String owner = Files.readString(target.resolve("restored"));
+                String owner = awaitRestoredOwner(target.resolve("restored"));
                 Process previous = owner.equals("1") ? first : second;
                 previous.destroyForcibly();
                 assertTrue(previous.waitFor(15, TimeUnit.SECONDS));
@@ -332,6 +403,37 @@ public class JournalSnapshotColdRecoveryTests
                         MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
             }
         return result;
+        }
+
+    private static String awaitRestoredOwner(Path marker) throws Exception
+        {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        String owner;
+        while ((owner = readRestoredOwner(marker)) == null)
+            {
+            assertTrue("snapshot restore did not finish", System.nanoTime() < deadline);
+            Thread.sleep(25);
+            }
+        return owner;
+        }
+
+    private static String readRestoredOwner(Path marker) throws IOException
+        {
+        String owner;
+        try
+            {
+            owner = Files.readString(marker);
+            }
+        catch (NoSuchFileException e)
+            {
+            return null;
+            }
+        // file creation can be observed before the writer publishes its payload
+        if (owner.isEmpty())
+            return null;
+        if (!owner.equals("1") && !owner.equals("2"))
+            throw new IOException("Unexpected restored owner in " + marker + ": " + owner);
+        return owner;
         }
 
     private static void await(String description, BooleanSupplier condition, int seconds) throws Exception
