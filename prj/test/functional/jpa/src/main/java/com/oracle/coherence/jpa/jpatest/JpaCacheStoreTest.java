@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -12,6 +12,8 @@ import com.oracle.coherence.jpa.JpaCacheStore;
 
 import data.persistence.DomainClassPolicy;
 import data.persistence.Person;
+
+import jakarta.persistence.EntityManager;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -125,8 +127,21 @@ public class JpaCacheStoreTest
         assertTrue(m_emf.getCache().contains(Person.class, other));
         updatePersonName(1, "Changed in bulk");
         assertTrue(m_emf.getCache().contains(Person.class, key));
-        Map values = getLoader().loadAll(java.util.Arrays.asList(key));
+        CountingLoader loader = new CountingLoader(Person.class);
+        Map values = loader.loadAll(java.util.Arrays.asList(key, other));
+        assertEquals(0, loader.finds);
+        assertEquals("Joe Strummer", ((Person) values.get(other)).getName());
         assertEquals("Changed in bulk", ((Person) values.get(key)).getName());
+        assertTrue(m_emf.getCache().contains(Person.class, key));
+        EntityManager em = m_emf.createEntityManager();
+        try
+            {
+            assertEquals("John Wayne", em.find(Person.class, key).getName());
+            }
+        finally
+            {
+            em.close();
+            }
         assertTrue(m_emf.getCache().contains(Person.class, other));
         }
 
