@@ -132,10 +132,9 @@ class NamedCacheClientTest
         }
 
     @Test
-    void shouldFailFastWhenGrpcProtocolDoesNotImplementContinuousAggregation()
+    void shouldFailFastWhenChannelDoesNotImplementContinuousAggregation()
         {
-        assertThat(com.oracle.coherence.grpc.NamedCacheProtocol.VERSION, is(2));
-
+        // The default channel contract is independent of the negotiated protocol version.
         NamedCacheClientChannel channel = mock(
                 NamedCacheClientChannel.class, CALLS_REAL_METHODS);
 
