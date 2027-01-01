@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -147,6 +147,7 @@ public abstract class AbstractPersistenceTest
 
         getStore().store(oPk, o);
         assertNotNull("Should return Person instance", getLoader().load(oPk));
+        assertAbsentFromProviderCache(oPk);
 
         Base.out("testStoreUnitTest done");
         }
@@ -177,6 +178,9 @@ public abstract class AbstractPersistenceTest
         o = getLoader().load(oPk6);
         assertNotNull("Should return Person instance", o);
         assertEquals("Result should have a PK of 6", oPk6, getPkFromEntity(o));
+        assertAbsentFromProviderCache(oPk4);
+        assertAbsentFromProviderCache(oPk5);
+        assertAbsentFromProviderCache(oPk6);
 
         Base.out("testStoreAllUnitTest done");
         }
@@ -238,6 +242,20 @@ public abstract class AbstractPersistenceTest
     protected Object newEntity(int nId, String sName)
         {
         return getDomainPolicy().newEntity(nId, sName);
+        }
+
+    /**
+     * The provider shared cache must not keep an id that the cache store
+     * just wrote. Coherence is the shared cache for that id.
+     *
+     * @param oKey  the JPA id passed to the cache store
+     */
+    protected void assertAbsentFromProviderCache(Object oKey)
+        {
+        jakarta.persistence.Cache cache = m_emf.getCache();
+        assertNotNull("provider cache", cache);
+        assertFalse("provider cache should not contain " + oKey,
+                cache.contains(newEntity(0, "").getClass(), oKey));
         }
 
 
