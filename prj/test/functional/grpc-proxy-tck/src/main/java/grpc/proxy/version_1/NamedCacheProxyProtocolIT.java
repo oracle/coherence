@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -199,7 +199,8 @@ public class NamedCacheProxyProtocolIT
                             .compareTo(ExternalizableHelper.toBinary(b, storage)) : descending ? -n : n;
                     });
                 assertThat(actual, is(expected));
-                assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId, open));
+                assertQueryPageRefusal("This query operation is no longer replayable",
+                        () -> queryPage(channel, observer, cacheId, open));
                 queryPage(channel, observer, cacheId, QueryPageRequest.newBuilder()
                         .setReleaseQueryId(open.getOpen().getQueryId()).build());
                 }
@@ -231,7 +232,8 @@ public class NamedCacheProxyProtocolIT
             String anchor = BinaryHelper.fromByteString(first.getEntries(2).getKey(), serializer);
             cache.remove(anchor);
             QueryPageRequest changed = open.toBuilder().setOpen(open.getOpen().toBuilder().setRowLimit(4)).build();
-            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId, changed));
+            assertQueryPageRefusal("Query ID is already bound to different controls",
+                    () -> queryPage(channel, observer, cacheId, changed));
             QueryPageResponse second = queryPage(channel, observer, cacheId,
                     QueryPageRequest.newBuilder().setContinuation(first.getContinuation()).build());
             List<Integer> values = second.getEntriesList().stream().map(e ->
@@ -241,7 +243,7 @@ public class NamedCacheProxyProtocolIT
             Eventually.assertDeferred(() -> observer.values().stream().filter(ProxyResponse::hasMessage)
                     .map(r -> unpack(r.getMessage(), NamedCacheResponse.class))
                     .anyMatch(r -> r.getCacheId() == cacheId && r.getType() == ResponseType.Truncated), is(true));
-            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId,
+            assertQueryPageRefusal("Unknown or expired continuation", () -> queryPage(channel, observer, cacheId,
                     QueryPageRequest.newBuilder().setContinuation(second.getContinuation()).build()));
             }
         finally
@@ -320,8 +322,9 @@ public class NamedCacheProxyProtocolIT
             assertThat(limited.getEnd(), is(false));
             assertThat(limited.getSerializedSize() <= 256, is(true));
             cache.put("alpha", "z".repeat(300));
-            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId,
-                    queryPageOpen(3, 10, 256, QueryPageDefinition.OrderingTarget.Key, false)));
+            assertQueryPageRefusal("Ordered query row exceeds the requested encoded byte limit",
+                    () -> queryPage(channel, observer, cacheId,
+                            queryPageOpen(3, 10, 256, QueryPageDefinition.OrderingTarget.Key, false)));
             }
         finally
             {
@@ -339,25 +342,30 @@ public class NamedCacheProxyProtocolIT
         assertThat(cache.getCacheService().getSerializer().getName(),
                 is(System.getProperty("test.grpc.storage.serializer", "pof")));
         cache.put("alpha", 1);
-        TestProxyResponseStreamObserver oldObserver = new TestProxyResponseStreamObserver();
-        StreamObserver<ProxyRequest> oldChannel = openChannel(oldObserver);
-        try
+        for (int version : new int[] {1, 2})
             {
-            oldChannel.onNext(ProxyRequest.newBuilder().setId(m_messageID.incrementAndGet())
-                    .setInit(InitRequest.newBuilder().setProtocol(NamedCacheProtocol.PROTOCOL_NAME)
-                            .setProtocolVersion(2).setSupportedProtocolVersion(1)
-                            .setFormat(serializer.getName()).setScope(scope)).build());
-            oldObserver.awaitCount(1, 1, TimeUnit.MINUTES);
-            int cacheId = ensureCache(oldChannel, oldObserver, name);
-            assertThrows(RequestIncompleteException.class, () -> queryPage(oldChannel, oldObserver, cacheId,
-                    queryPageOpen(1, 2, 4096, QueryPageDefinition.OrderingTarget.Key, false)));
-            NamedCacheResponse size = sendCacheRequest(oldChannel, oldObserver, cacheId,
-                    NamedCacheRequestType.Size, Empty.getDefaultInstance());
-            assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(1));
-            }
-        finally
-            {
-            oldChannel.onCompleted();
+            TestProxyResponseStreamObserver oldObserver = new TestProxyResponseStreamObserver();
+            StreamObserver<ProxyRequest> oldChannel = openChannel(oldObserver);
+            try
+                {
+                oldChannel.onNext(ProxyRequest.newBuilder().setId(m_messageID.incrementAndGet())
+                        .setInit(InitRequest.newBuilder().setProtocol(NamedCacheProtocol.PROTOCOL_NAME)
+                                .setProtocolVersion(version).setSupportedProtocolVersion(version)
+                                .setFormat(serializer.getName()).setScope(scope)).build());
+                oldObserver.awaitCount(1, 1, TimeUnit.MINUTES);
+                assertThat(oldObserver.values().get(0).getInit().getProtocolVersion(), is(version));
+                int cacheId = ensureCache(oldChannel, oldObserver, name);
+                assertQueryPageRefusal("ordered query pages require CacheService protocol version 3",
+                        () -> queryPage(oldChannel, oldObserver, cacheId,
+                                queryPageOpen(1, 2, 4096, QueryPageDefinition.OrderingTarget.Key, false)));
+                NamedCacheResponse size = sendCacheRequest(oldChannel, oldObserver, cacheId,
+                        NamedCacheRequestType.Size, Empty.getDefaultInstance());
+                assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(1));
+                }
+            finally
+                {
+                oldChannel.onCompleted();
+                }
             }
 
         TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
@@ -384,6 +392,54 @@ public class NamedCacheProxyProtocolIT
             config.put(capability, saved);
             channel.onCompleted();
             }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldReportQueryPageRefusalsUnderSafeDisclosure(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("ordered-refusals");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        cache.put("alpha", 1);
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            int otherId = ensureCache(channel, observer, name + "-other");
+            QueryPageRequest open = queryPageOpen(1, 2, 4096, QueryPageDefinition.OrderingTarget.Key, false);
+            assertQueryPageRefusal("Invalid ordered query controls or limits", () -> queryPage(channel, observer,
+                    cacheId, open.toBuilder().setOpen(open.getOpen().toBuilder().setRowLimit(0)).build()));
+            assertQueryPageRefusal("Expected an open request or a 16-byte continuation", () -> queryPage(channel,
+                    observer, cacheId, QueryPageRequest.newBuilder().setContinuation(ByteString.EMPTY).build()));
+            QueryPageResponse first = queryPage(channel, observer, cacheId, open);
+            assertThat(first.getEntriesCount(), is(1));
+            assertQueryPageRefusal("Query belongs to a different cache incarnation",
+                    () -> queryPage(channel, observer, otherId, open));
+            QueryPageRequest release = QueryPageRequest.newBuilder()
+                    .setReleaseQueryId(open.getOpen().getQueryId()).build();
+            assertQueryPageRefusal("Query belongs to a different cache",
+                    () -> queryPage(channel, observer, otherId, release));
+            assertThat(queryPage(channel, observer, cacheId, open), is(first));
+            queryPage(channel, observer, cacheId, release);
+            assertQueryPageRefusal("Query expired, was released, or its cache was invalidated",
+                    () -> queryPage(channel, observer, cacheId, open));
+            NamedCacheResponse size = sendCacheRequest(channel, observer, cacheId,
+                    NamedCacheRequestType.Size, Empty.getDefaultInstance());
+            assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(1));
+            }
+        finally
+            {
+            channel.onCompleted();
+            }
+        }
+
+    private static void assertQueryPageRefusal(String expected, org.junit.jupiter.api.function.Executable action)
+        {
+        RequestIncompleteException failure = assertThrows(RequestIncompleteException.class, action);
+        assertThat(failure.getMessage(), is(expected));
         }
 
     private QueryPageRequest queryPageOpen(int id, int rows, int bytes,
@@ -421,7 +477,8 @@ public class NamedCacheProxyProtocolIT
                     .setComparator(toByteString(new ExtractorComparator(IdentityExtractor.INSTANCE), serializer))).build();
             QueryPageResponse response = queryPage(channel, observer, cacheId, open);
             QueryPageRequest token = QueryPageRequest.newBuilder().setContinuation(response.getContinuation()).build();
-            assertThrows(RequestIncompleteException.class, () -> queryPage(other, otherObserver, otherId, token));
+            assertQueryPageRefusal("Unknown or expired continuation",
+                    () -> queryPage(other, otherObserver, otherId, token));
             List<String> actual = new ArrayList<>();
             while (true)
                 {
@@ -603,9 +660,15 @@ public class NamedCacheProxyProtocolIT
                 && (r.hasComplete() || r.hasError()));
         channel.onNext(request);
         ProxyResponse result = terminal.get(1, TimeUnit.MINUTES);
-        if (result.hasError()) throw new RequestIncompleteException(result.getError().getMessage());
-        List<ProxyResponse> rows = observer.values().stream().filter(r -> r.getId() == request.getId()
-                && r.hasMessage()).collect(Collectors.toList());
+        List<ProxyResponse> replies = observer.values().stream().filter(r -> r.getId() == request.getId())
+                .collect(Collectors.toList());
+        if (result.hasError())
+            {
+            assertThat(replies.size(), is(1));
+            assertThat(result.getError().getError().isEmpty(), is(true));
+            throw new RequestIncompleteException(result.getError().getMessage());
+            }
+        List<ProxyResponse> rows = replies.stream().filter(ProxyResponse::hasMessage).collect(Collectors.toList());
         assertThat(rows.size(), is(page.hasReleaseQueryId() ? 0 : 1));
         return rows.isEmpty() ? null : rows.get(0).getMessage().unpack(NamedCacheResponse.class)
                 .getMessage().unpack(QueryPageResponse.class);

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -8,6 +8,7 @@ package com.oracle.coherence.grpc.proxy.common.cache;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.oracle.coherence.grpc.ErrorsHelper;
 import com.oracle.coherence.grpc.GrpcSecurityContext;
 import com.oracle.coherence.grpc.GrpcService;
 import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheRequest;
@@ -24,6 +25,7 @@ import com.tangosol.io.DefaultSerializer;
 import com.tangosol.net.AsyncNamedCache;
 import com.tangosol.net.CacheService;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.grpc.GrpcDiagnosticsPolicy;
 import com.tangosol.util.aggregator.PriorityAggregator;
 
 import io.grpc.Context;
@@ -82,6 +84,7 @@ class QueryPageProtocolTest
 
             selection.complete(empty());
             assertEquals(1, first.errors);
+            assertSafeMessage(first.failure, "Query expired, was released, or its cache was invalidated");
             assertEquals(0, first.complete);
             assertTrue(first.values.isEmpty());
             }
@@ -138,6 +141,76 @@ class QueryPageProtocolTest
             {
             protocol.close();
             }
+        }
+
+    @Test
+    void shouldExposeProtocolRefusalUnderSafeDisclosure()
+        {
+        for (int version : new int[] {1, 2})
+            {
+            TestProtocol protocol = new TestProtocol();
+            try
+                {
+                protocol.m_nProtocolVersion = version;
+                RuntimeException failure = assertThrows(RuntimeException.class,
+                        () -> protocol.query(open(1), new Observer()));
+                assertSafeMessage(failure, "ordered query pages require CacheService protocol version 3");
+                assertEquals(0, protocol.aggregateCalls);
+                }
+            finally
+                {
+                protocol.close();
+                }
+            }
+        }
+
+    @Test
+    void shouldExposeInvalidControlsUnderSafeDisclosure()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            QueryPageRequest invalid = open(1).toBuilder()
+                    .setOpen(open(1).getOpen().toBuilder().setRowLimit(0)).build();
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> protocol.query(invalid, new Observer()));
+            assertSafeMessage(failure, "Invalid ordered query controls or limits");
+            assertEquals(0, protocol.aggregateCalls);
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
+    void shouldKeepSelectionFailurePrivateUnderSafeDisclosure()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            protocol.selections.add(CompletableFuture.failedFuture(
+                    new IllegalArgumentException("private storage diagnostic")));
+            Observer observer = new Observer();
+            protocol.query(open(1), observer);
+            assertEquals(1, observer.errors);
+            assertEquals(0, observer.complete);
+            assertTrue(observer.values.isEmpty());
+            assertSafeMessage(observer.failure, ErrorsHelper.SAFE_INTERNAL_ERROR_MESSAGE);
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    private static void assertSafeMessage(Throwable failure, String expected)
+        {
+        assertNotNull(failure);
+        var message = ErrorsHelper.createErrorMessage(failure, new DefaultSerializer(),
+                GrpcDiagnosticsPolicy.ERROR_DISCLOSURE_SAFE);
+        assertEquals(expected, message.getMessage());
+        assertTrue(message.getError().isEmpty(), "safe errors must not serialize a Throwable");
         }
 
     private static Object[] empty()
@@ -255,6 +328,7 @@ class QueryPageProtocolTest
         public void onError(Throwable error)
             {
             errors++;
+            failure = error;
             }
 
         @Override
@@ -266,6 +340,7 @@ class QueryPageProtocolTest
         final List<NamedCacheResponse> values = new ArrayList<>();
         int complete;
         int errors;
+        Throwable failure;
         Subject subject;
         String context;
         Boolean container;

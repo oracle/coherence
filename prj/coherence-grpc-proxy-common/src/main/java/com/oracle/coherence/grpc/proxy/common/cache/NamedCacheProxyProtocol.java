@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -100,6 +100,7 @@ import com.tangosol.util.filter.AlwaysFilter;
 
 import com.tangosol.util.filter.InKeySetFilter;
 import io.grpc.Context;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 
 import java.net.SocketException;
@@ -926,13 +927,14 @@ public class NamedCacheProxyProtocol
         {
         if (m_nProtocolVersion < 3)
             {
-            throw new UnsupportedOperationException("ordered query pages require CacheService protocol version 3");
+            throw Status.UNIMPLEMENTED.withDescription("ordered query pages require CacheService protocol version 3")
+                    .asRuntimeException();
             }
         QueryPageRequest page = unpack(request, QueryPageRequest.class);
         int cacheId = proxy.getCacheId();
         if (!page.getUnknownFields().asMap().isEmpty())
             {
-            throw new IllegalArgumentException("Unknown ordered query request fields");
+            throw Status.INVALID_ARGUMENT.withDescription("Unknown ordered query request fields").asRuntimeException();
             }
         if (page.hasReleaseQueryId())
             {
@@ -943,7 +945,8 @@ public class NamedCacheProxyProtocol
         NamedCache<?, ?> cache = getNonPassThruCache(proxy);
         if (!(cache instanceof QueryPageSupport))
             {
-            throw new UnsupportedOperationException("this cache does not support ordered query pages");
+            throw Status.UNIMPLEMENTED.withDescription("this cache does not support ordered query pages")
+                    .asRuntimeException();
             }
         QueryPageSupport support = (QueryPageSupport) cache;
         Object identity = support.getQueryPageIdentity();
@@ -985,11 +988,13 @@ public class NamedCacheProxyProtocol
         Comparator comparator = definition.hasComparator() ? fromByteString(definition.getComparator()) : null;
         if (filter == null || definition.hasComparator() && comparator == null)
             {
-            throw new IllegalArgumentException("Ordered query controls must not encode null");
+            throw Status.INVALID_ARGUMENT.withDescription("Ordered query controls must not encode null")
+                    .asRuntimeException();
             }
         if (filter instanceof com.tangosol.util.filter.LimitFilter)
             {
-            throw new IllegalArgumentException("Ordered query continuation does not accept numbered LimitFilter pages");
+            throw Status.INVALID_ARGUMENT.withDescription("Ordered query continuation does not accept numbered LimitFilter pages")
+                    .asRuntimeException();
             }
         RemoteInstallGate.enforceCacheFilterInstall(filter, SerializationRole.GRPC, null);
         RemoteInstallGate.enforceCacheComparatorInstall(comparator, SerializationRole.GRPC, null);
@@ -998,7 +1003,7 @@ public class NamedCacheProxyProtocol
                 definition.getDescending(), definition.getRowLimit() + 1, fetch.anchor, storageSerializer);
         if (context.isCancelled())
             {
-            throw new IllegalStateException("Query connection was cancelled");
+            throw Status.CANCELLED.withDescription("Query connection was cancelled").asRuntimeException();
             }
         PriorityAggregator priority = new PriorityAggregator(aggregator);
         priority.setRequestTimeoutMillis(definition.getTimeoutMillis());
@@ -1038,7 +1043,8 @@ public class NamedCacheProxyProtocol
                         ExternalizableHelper.fromBinary(key, getSerializer()), storageSerializer);
                 if (!QueryPageAggregator.keyIdentity(roundTrip).equals(row[0]))
                     {
-                    throw new UnsupportedOperationException("Query key identity cannot be preserved by this serializer");
+                    throw Status.FAILED_PRECONDITION.withDescription("Query key identity cannot be preserved by this serializer")
+                            .asRuntimeException();
                     }
                 value = ExternalizableHelper.toBinary(ExternalizableHelper.fromBinary(value, storageSerializer), getSerializer());
                 }
@@ -1050,7 +1056,8 @@ public class NamedCacheProxyProtocol
                     .setValue(BinaryHelper.toByteString(value)).build();
             if (!keys.add(entry.getKey()))
                 {
-                throw new UnsupportedOperationException("Query serialization produced duplicate key identities");
+                throw Status.FAILED_PRECONDITION.withDescription("Query serialization produced duplicate key identities")
+                        .asRuntimeException();
                 }
             builder.addEntries(entry);
             if (builder.build().getSerializedSize() > definition.getByteLimit())
@@ -1058,7 +1065,8 @@ public class NamedCacheProxyProtocol
                 builder.removeEntries(builder.getEntriesCount() - 1);
                 if (builder.getEntriesCount() == 0)
                     {
-                    throw new IllegalArgumentException("Ordered query row exceeds the requested encoded byte limit");
+                    throw Status.RESOURCE_EXHAUSTED.withDescription("Ordered query row exceeds the requested encoded byte limit")
+                            .asRuntimeException();
                     }
                 more = true;
                 break;
@@ -1071,7 +1079,8 @@ public class NamedCacheProxyProtocol
             }
         if (Context.current().isCancelled() || support.getQueryPageIdentity() != identity)
             {
-            throw new IllegalStateException("Ordered query cache incarnation or connection changed during fetch");
+            throw Status.FAILED_PRECONDITION.withDescription("Ordered query cache incarnation or connection changed during fetch")
+                    .asRuntimeException();
             }
         return new QueryPageRegistry.Page(builder.build(), anchor);
         }
