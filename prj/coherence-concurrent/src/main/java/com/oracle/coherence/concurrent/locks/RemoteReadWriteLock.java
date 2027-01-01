@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -377,6 +377,13 @@ public class RemoteReadWriteLock
                     {
                     if (exclusiveCount(c) != 0 || readerShouldBlock())
                         {
+                        // The server read lock may already have been taken on
+                        // an earlier pass. Drop it when this pass cannot keep
+                        // the local hold, or a waiting writer stays blocked.
+                        if (fLocked)
+                            {
+                            unlockServerReadLock(owner);
+                            }
                         return false;
                         }
                     }
@@ -384,6 +391,10 @@ public class RemoteReadWriteLock
                 int r = sharedCount(c);
                 if (r == MAX_COUNT)
                     {
+                    if (fLocked)
+                        {
+                        unlockServerReadLock(owner);
+                        }
                     throw new Error("Maximum lock count exceeded");
                     }
 
@@ -414,6 +425,31 @@ public class RemoteReadWriteLock
                     return true;
                     }
                 }
+            }
+
+        /**
+         * Release a server read lock taken by {@link #tryReadLock} when the
+         * local acquire does not complete.
+         *
+         * @param owner  the owner passed to {@code lockRead}
+         */
+        private void unlockServerReadLock(LockOwner owner)
+            {
+            boolean fUnlocked = f_locks.invoke(f_sName, entry ->
+                    {
+                    ReadWriteLockHolder lock = entry.getValue();
+                    if (lock != null && lock.unlockRead(owner))
+                        {
+                        entry.setValue(lock);
+                        return true;
+                        }
+                    return false;
+                    });
+            if (!fUnlocked)
+                {
+                throw new IllegalMonitorStateException();
+                }
+            readHolds.remove();
             }
 
         /**
