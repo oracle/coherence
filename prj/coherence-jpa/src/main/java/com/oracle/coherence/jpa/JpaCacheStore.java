@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -8,6 +8,7 @@ package com.oracle.coherence.jpa;
 
 import com.tangosol.net.cache.CacheStore;
 
+import jakarta.persistence.Cache;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
 
@@ -25,6 +26,11 @@ import java.util.Map;
  * <p>
  * NOTE: The persistence unit is assumed to be set to use RESOURCE_LOCAL
  * transactions.
+ * <p>
+ * A successful {@code store}, {@code storeAll}, {@code erase}, or
+ * {@code eraseAll} evicts only the keys from that call. Evict runs after
+ * commit. A failure to evict is logged and does not roll back the database
+ * transaction.
  *
  * @author mlk 2007.04.20, jh 2007.05.18
  */
@@ -76,6 +82,8 @@ public class JpaCacheStore<K, V>
             tx.begin();
             em.merge(oValue);
             tx.commit();
+            tx = null;
+            evictKey(oKey);
             }
         catch (RuntimeException e)
             {
@@ -103,6 +111,8 @@ public class JpaCacheStore<K, V>
                 em.merge(iter.next());
                 }
             tx.commit();
+            tx = null;
+            evictKeys(mapEntries.keySet());
             }
         catch (RuntimeException e)
             {
@@ -125,12 +135,14 @@ public class JpaCacheStore<K, V>
             tx = em.getTransaction();
 
             tx.begin();
-            Object oValue = em.find(m_sEntityClass, oKey);
-        	if (oValue != null)
+            Object oValue = findBypass(em, oKey);
+            if (oValue != null)
                 {
                 em.remove(oValue);
                 }
             tx.commit();
+            tx = null;
+            evictKey(oKey);
             }
         catch (RuntimeException e)
             {
@@ -156,13 +168,15 @@ public class JpaCacheStore<K, V>
             for (Iterator<? extends K> iter = colKeys.iterator(); iter.hasNext();)
                 {
                 K oKey   = iter.next();
-                Object oValue = em.find(m_sEntityClass, oKey);
+                Object oValue = findBypass(em, oKey);
                 if (oValue != null)
                     {
                     em.remove(oValue);
                     }
                 }
             tx.commit();
+            tx = null;
+            evictKeys(colKeys);
             }
         catch (RuntimeException e)
             {
@@ -193,5 +207,42 @@ public class JpaCacheStore<K, V>
                 }
             }
         catch (RuntimeException e) {}
+        }
+
+    /**
+     * Drop one id from the provider shared cache. The database transaction
+     * has already committed, so a failure here must not fail the cache store.
+     *
+     * @param oKey  the JPA primary key
+     */
+    protected void evictKey(Object oKey)
+        {
+        try
+            {
+            Cache cache = m_emf.getCache();
+            if (cache != null)
+                {
+                cache.evict(m_sEntityClass, oKey);
+                }
+            }
+        catch (RuntimeException e)
+            {
+            log("Failed to evict " + m_sEntityClass.getName()
+                    + " id " + oKey + ": " + e);
+            }
+        }
+
+    /**
+     * Drop each id from the provider shared cache. One failure does not
+     * skip the remaining ids.
+     *
+     * @param colKeys  the JPA primary keys
+     */
+    protected void evictKeys(Collection<?> colKeys)
+        {
+        for (Object oKey : colKeys)
+            {
+            evictKey(oKey);
+            }
         }
     }

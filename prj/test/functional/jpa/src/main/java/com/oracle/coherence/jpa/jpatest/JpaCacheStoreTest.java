@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -11,8 +11,24 @@ import com.oracle.coherence.jpa.JpaCacheLoader;
 import com.oracle.coherence.jpa.JpaCacheStore;
 
 import data.persistence.DomainClassPolicy;
+import data.persistence.Person;
 
 import org.junit.Before;
+import org.junit.Test;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class JpaCacheStoreTest
         extends AbstractPersistenceTest
@@ -36,6 +52,113 @@ public class JpaCacheStoreTest
     protected void initDomainClassPolicy()
         {
         m_policy = new DomainClassPolicy.PersonClass();
+        }
+
+    /**
+     * A JDBC write does not enter this persistence unit. {@code load} must
+     * return that row, not the provider shared-cache copy.
+     */
+    @Test
+    public void testLoadSeesJdbcUpdate()
+            throws Exception
+        {
+        Object oPk = createPk(1);
+        assertTrue(m_emf.getCache().contains(Person.class, oPk));
+
+        updatePersonName(1, "Changed");
+
+        assertTrue(m_emf.getCache().contains(Person.class, oPk));
+        assertEquals("Changed", ((Person) getLoader().load(oPk)).getName());
+
+        Collection col = new HashSet();
+        col.add(oPk);
+        Map map = getLoader().loadAll(col);
+        Person person = (Person) map.get(oPk);
+        assertNotNull(person);
+        assertEquals("Changed", person.getName());
+        }
+
+    /**
+     * {@code store} must drop the id from the provider cache, so a later
+     * JDBC update is visible to {@code load}.
+     */
+    @Test
+    public void testStoreThenJdbcUpdateIsVisible()
+            throws Exception
+        {
+        Object oPk = createPk(4);
+        getStore().store(oPk, newEntity(4, "John Smith"));
+        assertFalse(m_emf.getCache().contains(Person.class, oPk));
+
+        updatePersonName(4, "Changed");
+
+        assertEquals("Changed", ((Person) getLoader().load(oPk)).getName());
+        assertFalse(m_emf.getCache().contains(Person.class, oPk));
+        }
+
+    /**
+     * An out-of-band delete leaves the shared-cache entry. {@code erase}
+     * must evict that id even when {@code find} returns null.
+     */
+    @Test
+    public void testEraseEvictsAfterJdbcDelete()
+            throws Exception
+        {
+        Object oPk = createPk(1);
+        assertTrue(m_emf.getCache().contains(Person.class, oPk));
+
+        deletePerson(1);
+
+        assertTrue(m_emf.getCache().contains(Person.class, oPk));
+        getStore().erase(oPk);
+        assertFalse(m_emf.getCache().contains(Person.class, oPk));
+        assertNull(getLoader().load(oPk));
+        }
+
+    /**
+     * Update one {@code Person} row on the HSQL database named by
+     * {@code persistence.xml}, without using this persistence unit.
+     *
+     * @param nId    primary key
+     * @param sName  new name
+     */
+    protected void updatePersonName(int nId, String sName)
+            throws Exception
+        {
+        Class.forName("org.hsqldb.jdbcDriver");
+        try (Connection con = DriverManager.getConnection(
+                "jdbc:hsqldb:mem:localdb", "sa", ""))
+            {
+            try (PreparedStatement stmt = con.prepareStatement(
+                    "UPDATE Person SET m_sName = ? WHERE m_nId = ?"))
+                {
+                stmt.setString(1, sName);
+                stmt.setInt(2, nId);
+                assertEquals(1, stmt.executeUpdate());
+                }
+            }
+        }
+
+    /**
+     * Delete one {@code Person} row on the HSQL database named by
+     * {@code persistence.xml}, without using this persistence unit.
+     *
+     * @param nId  primary key
+     */
+    protected void deletePerson(int nId)
+            throws Exception
+        {
+        Class.forName("org.hsqldb.jdbcDriver");
+        try (Connection con = DriverManager.getConnection(
+                "jdbc:hsqldb:mem:localdb", "sa", ""))
+            {
+            try (PreparedStatement stmt = con.prepareStatement(
+                    "DELETE FROM Person WHERE m_nId = ?"))
+                {
+                stmt.setInt(1, nId);
+                assertEquals(1, stmt.executeUpdate());
+                }
+            }
         }
 
 
