@@ -239,12 +239,21 @@ public class NamedCacheProxyProtocolIT
             List<Integer> values = second.getEntriesList().stream().map(e ->
                     (Integer) BinaryHelper.fromByteString(e.getValue(), serializer)).collect(Collectors.toList());
             assertThat(values, is(Arrays.asList(3, 4, 5)));
-            cache.truncate();
+            sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.Truncate, Empty.getDefaultInstance());
+            assertThat(cache.isEmpty(), is(true));
             Eventually.assertDeferred(() -> observer.values().stream().filter(ProxyResponse::hasMessage)
                     .map(r -> unpack(r.getMessage(), NamedCacheResponse.class))
                     .anyMatch(r -> r.getCacheId() == cacheId && r.getType() == ResponseType.Truncated), is(true));
             assertQueryPageRefusal("Unknown or expired continuation", () -> queryPage(channel, observer, cacheId,
                     QueryPageRequest.newBuilder().setContinuation(second.getContinuation()).build()));
+            List<NamedCacheResponse> lifecycle = observer.values().stream()
+                    .filter(r -> r.getId() == 0 && r.hasMessage())
+                    .map(r -> unpack(r.getMessage(), NamedCacheResponse.class))
+                    .filter(r -> r.getCacheId() == cacheId)
+                    .collect(Collectors.toList());
+            assertThat(lifecycle.size(), is(1));
+            assertThat(lifecycle.get(0).getType(), is(ResponseType.Truncated));
+            assertThat(lifecycle.get(0).hasMessage(), is(false));
             }
         finally
             {
