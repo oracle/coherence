@@ -836,6 +836,11 @@ descriptor: pof-config.xsd.
       <class-name>com.tangosol.internal.net.ContinuousAggregationProcessor</class-name>
     </user-type>
 
+    <user-type>
+      <type-id>236</type-id>
+      <class-name>com.tangosol.internal.net.QueryPageAggregator</class-name>
+    </user-type>
+
     <!-- com.tangosol.util.aggregator package (continued) (250-259) -->
 
     <user-type>

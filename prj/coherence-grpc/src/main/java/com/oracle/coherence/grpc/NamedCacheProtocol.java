@@ -46,7 +46,7 @@ public interface NamedCacheProtocol<Req extends Message, Resp extends Message>
     /**
      * The current protocol version.
      */
-    int VERSION = 2;
+    int VERSION = 3;
 
     /**
      * The minimum supported protocol version.

@@ -9,8 +9,10 @@ package com.oracle.coherence.grpc.proxy.common.cache;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.BytesValue;
+import com.google.protobuf.ByteString;
 import com.oracle.coherence.common.base.Exceptions;
 import com.oracle.coherence.grpc.BinaryHelper;
+import com.oracle.coherence.grpc.GrpcSecurityContext;
 import com.oracle.coherence.grpc.GrpcService;
 import com.oracle.coherence.grpc.NamedCacheProtocol;
 
@@ -28,6 +30,9 @@ import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheResponse;
 import com.oracle.coherence.grpc.messages.cache.v1.PutAllRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.PutRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageDefinition;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageResponse;
 import com.oracle.coherence.grpc.messages.cache.v1.ReplaceMappingRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.ResponseType;
 import com.oracle.coherence.grpc.messages.common.v1.BinaryKeyAndValue;
@@ -39,6 +44,7 @@ import com.oracle.coherence.grpc.messages.proxy.v1.InitRequest;
 import com.oracle.coherence.grpc.proxy.common.BaseCacheServiceProxyProtocol;
 
 import com.tangosol.coherence.component.net.extend.Channel;
+import com.tangosol.application.ContainerContext;
 
 import com.tangosol.coherence.component.net.extend.Connection;
 import com.tangosol.coherence.component.net.extend.messageFactory.NamedCacheFactory;
@@ -54,6 +60,8 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.peer.
 import com.tangosol.internal.net.NamedCacheDeactivationListener;
 import com.tangosol.internal.net.ContinuousAggregationDefinition;
 import com.tangosol.internal.net.ContinuousAggregationSupport;
+import com.tangosol.internal.net.QueryPageSupport;
+import com.tangosol.internal.net.QueryPageAggregator;
 import com.tangosol.internal.util.DistributedAsyncNamedCache;
 
 import com.tangosol.internal.util.collection.ConvertingNamedCache;
@@ -87,21 +95,26 @@ import com.tangosol.util.SimpleMapEntry;
 import com.tangosol.util.SparseArray;
 import com.tangosol.util.UUID;
 import com.tangosol.util.ValueExtractor;
+import com.tangosol.util.aggregator.PriorityAggregator;
 import com.tangosol.util.filter.AlwaysFilter;
 
 import com.tangosol.util.filter.InKeySetFilter;
+import io.grpc.Context;
 import io.grpc.stub.StreamObserver;
 
 import java.net.SocketException;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.LongStream;
 
 /**
@@ -136,6 +149,7 @@ public class NamedCacheProxyProtocol
         try
             {
             m_fClosed = true;
+            f_queryPages.close();
             for (NamedCacheProxy proxy : m_aProxy)
                 {
                 com.tangosol.net.messaging.Channel channel = proxy.getChannel();
@@ -213,6 +227,9 @@ public class NamedCacheProxyProtocol
                     break;
                 case ContinuousAggregation:
                     onContinuousAggregation(proxy, request, observer);
+                    break;
+                case QueryPage:
+                    onQueryPage(proxy, request, observer);
                     break;
                 case Clear:
                     onClear(proxy, observer);
@@ -443,6 +460,7 @@ public class NamedCacheProxyProtocol
                 throw new IllegalStateException("this proxy channel is closed");
                 }
             NamedCacheProxy proxy = m_aProxy.remove(nId);
+            f_queryPages.invalidate(nId);
             if (proxy != null)
                 {
                 proxy.getNamedCache().destroy();
@@ -900,6 +918,181 @@ public class NamedCacheProxyProtocol
         complete(binResult, proxy.getCacheId(), observer);
         }
 
+    /**
+     * Execute or replay a bounded ordered page on this connection.
+     */
+    protected void onQueryPage(NamedCacheProxy proxy, NamedCacheRequest request,
+            StreamObserver<NamedCacheResponse> observer)
+        {
+        if (m_nProtocolVersion < 3)
+            {
+            throw new UnsupportedOperationException("ordered query pages require CacheService protocol version 3");
+            }
+        QueryPageRequest page = unpack(request, QueryPageRequest.class);
+        int cacheId = proxy.getCacheId();
+        if (!page.getUnknownFields().asMap().isEmpty())
+            {
+            throw new IllegalArgumentException("Unknown ordered query request fields");
+            }
+        if (page.hasReleaseQueryId())
+            {
+            f_queryPages.release(cacheId, page.getReleaseQueryId());
+            observer.onCompleted();
+            return;
+            }
+        NamedCache<?, ?> cache = getNonPassThruCache(proxy);
+        if (!(cache instanceof QueryPageSupport))
+            {
+            throw new UnsupportedOperationException("this cache does not support ordered query pages");
+            }
+        QueryPageSupport support = (QueryPageSupport) cache;
+        Object identity = support.getQueryPageIdentity();
+        Context context = Context.current();
+        f_queryPages.fetch(cacheId, identity, page,
+                fetch -> selectQueryPage(cache, support, identity, fetch, context))
+                .whenComplete((response, error) ->
+                    {
+                    try
+                        {
+                        inQueryContext(context, () ->
+                            {
+                            if (error == null)
+                                {
+                                observer.onNext(NamedCacheResponse.newBuilder().setCacheId(cacheId)
+                                        .setType(ResponseType.Message).setMessage(Any.pack(response)).build());
+                                observer.onCompleted();
+                                }
+                            else
+                                {
+                                observer.onError(error);
+                                }
+                            return null;
+                            });
+                        }
+                    catch (Throwable failure)
+                        {
+                        observer.onError(failure);
+                        }
+                    });
+        }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private CompletableFuture<QueryPageRegistry.Page> selectQueryPage(NamedCache cache, QueryPageSupport support,
+            Object identity, QueryPageRegistry.Fetch fetch, Context context)
+        {
+        QueryPageDefinition definition = fetch.definition;
+        Filter filter = definition.hasFilter() ? fromByteString(definition.getFilter()) : AlwaysFilter.INSTANCE;
+        Comparator comparator = definition.hasComparator() ? fromByteString(definition.getComparator()) : null;
+        if (filter == null || definition.hasComparator() && comparator == null)
+            {
+            throw new IllegalArgumentException("Ordered query controls must not encode null");
+            }
+        if (filter instanceof com.tangosol.util.filter.LimitFilter)
+            {
+            throw new IllegalArgumentException("Ordered query continuation does not accept numbered LimitFilter pages");
+            }
+        RemoteInstallGate.enforceCacheFilterInstall(filter, SerializationRole.GRPC, null);
+        RemoteInstallGate.enforceCacheComparatorInstall(comparator, SerializationRole.GRPC, null);
+        Serializer storageSerializer = cache.getCacheService().getSerializer();
+        QueryPageAggregator aggregator = new QueryPageAggregator(comparator, definition.getTargetValue(),
+                definition.getDescending(), definition.getRowLimit() + 1, fetch.anchor, storageSerializer);
+        if (context.isCancelled())
+            {
+            throw new IllegalStateException("Query connection was cancelled");
+            }
+        PriorityAggregator priority = new PriorityAggregator(aggregator);
+        priority.setRequestTimeoutMillis(definition.getTimeoutMillis());
+        priority.setExecutionTimeoutMillis(definition.getTimeoutMillis());
+        CompletableFuture<Object[]> result = cache.async().aggregate(filter, priority);
+        return result.thenApply(rows -> inQueryContext(context,
+                () -> encodeQueryPage(cache, support, identity, fetch, storageSerializer, rows)));
+        }
+
+    private QueryPageRegistry.Page encodeQueryPage(NamedCache cache, QueryPageSupport support,
+            Object identity, QueryPageRegistry.Fetch fetch, Serializer storageSerializer, Object[] result)
+        {
+        QueryPageDefinition definition = fetch.definition;
+        List<?> rows = (List<?>) result[0];
+        boolean more = (Boolean) result[1];
+        QueryPageResponse.Builder builder = QueryPageResponse.newBuilder()
+                .setQueryId(definition.getQueryId()).setOrdinal(fetch.ordinal)
+                .setRowLimit(definition.getRowLimit()).setByteLimit(definition.getByteLimit())
+                .setExpiresAtMillis(fetch.expiresAt).setContinuation(fetch.nextToken);
+        boolean compatible = ExternalizableHelper.isSerializerCompatible(storageSerializer, getSerializer());
+        Set<ByteString> keys = new HashSet<>();
+        Binary[] anchor = fetch.anchor;
+        for (Object candidate : rows)
+            {
+            Binary[] row = QueryPageAggregator.binaryPair(candidate);
+            if (builder.getEntriesCount() == definition.getRowLimit())
+                {
+                more = true;
+                break;
+                }
+            Binary key = row[0];
+            Binary value = row[1];
+            if (!compatible)
+                {
+                key = ExternalizableHelper.toBinary(ExternalizableHelper.fromBinary(key, storageSerializer), getSerializer());
+                Binary roundTrip = ExternalizableHelper.toBinary(
+                        ExternalizableHelper.fromBinary(key, getSerializer()), storageSerializer);
+                if (!QueryPageAggregator.keyIdentity(roundTrip).equals(row[0]))
+                    {
+                    throw new UnsupportedOperationException("Query key identity cannot be preserved by this serializer");
+                    }
+                value = ExternalizableHelper.toBinary(ExternalizableHelper.fromBinary(value, storageSerializer), getSerializer());
+                }
+            if (value == null)
+                {
+                value = ExternalizableHelper.toBinary(null, getSerializer());
+                }
+            BinaryKeyAndValue entry = BinaryKeyAndValue.newBuilder().setKey(BinaryHelper.toByteString(key))
+                    .setValue(BinaryHelper.toByteString(value)).build();
+            if (!keys.add(entry.getKey()))
+                {
+                throw new UnsupportedOperationException("Query serialization produced duplicate key identities");
+                }
+            builder.addEntries(entry);
+            if (builder.build().getSerializedSize() > definition.getByteLimit())
+                {
+                builder.removeEntries(builder.getEntriesCount() - 1);
+                if (builder.getEntriesCount() == 0)
+                    {
+                    throw new IllegalArgumentException("Ordered query row exceeds the requested encoded byte limit");
+                    }
+                more = true;
+                break;
+                }
+            anchor = row;
+            }
+        if (!more)
+            {
+            builder.setEnd(true).clearContinuation();
+            }
+        if (Context.current().isCancelled() || support.getQueryPageIdentity() != identity)
+            {
+            throw new IllegalStateException("Ordered query cache incarnation or connection changed during fetch");
+            }
+        return new QueryPageRegistry.Page(builder.build(), anchor);
+        }
+
+    /** Retain the authenticated subject, gRPC cancellation and container on completion. */
+    private <T> T inQueryContext(Context context, Supplier<T> action)
+        {
+        Context previous = context.attach();
+        try
+            {
+            ContainerContext container = m_service.getDependencies().getContext()
+                    .map(com.tangosol.application.Context::getContainerContext).orElse(null);
+            Supplier<T> contextual = () -> GrpcSecurityContext.supplyAs(getSubject(), action);
+            return container == null ? contextual.get() : container.runInDomainPartitionContext(contextual::get);
+            }
+        finally
+            {
+            context.detach(previous);
+            }
+        }
+
     @SuppressWarnings("unchecked")
     protected void onQueryEntrySet(NamedCacheProxy proxy, NamedCacheRequest request, StreamObserver<NamedCacheResponse> observer)
         {
@@ -1321,12 +1514,14 @@ public class NamedCacheProxyProtocol
         public void entryUpdated(MapEvent evt)
             {
             // Cache truncated
+            f_queryPages.invalidate(m_cacheId);
             send(ResponseType.Truncated);
             }
 
         @Override
         public void entryDeleted(MapEvent evt)
             {
+            f_queryPages.invalidate(m_cacheId);
             // Deactivation also dispatches entryDeleted when a cache is released
             // or its local cache service stops; only report true destruction.
             Object source = evt.getSource();
@@ -1384,6 +1579,9 @@ public class NamedCacheProxyProtocol
      * An array of {@link NamedCacheProxy} instances indexed by the cache identifier.
      */
     protected final LongArray<NamedCacheProxy> m_aProxy = new SparseArray<>();
+
+    /** Connection-bound ordered query state, including final-page replay. */
+    private final QueryPageRegistry f_queryPages = new QueryPageRegistry();
 
     /**
      * The negotiated CacheService protocol version.

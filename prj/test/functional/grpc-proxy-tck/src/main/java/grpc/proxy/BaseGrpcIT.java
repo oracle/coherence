@@ -99,7 +99,7 @@ public abstract class BaseGrpcIT
         System.setProperty("coherence.cacheconfig", "coherence-config.xml");
         System.setProperty("coherence.pof.config",  "test-pof-config.xml");
         System.setProperty("coherence.override",    "test-coherence-override.xml");
-        System.setProperty("coherence.serializer",  "pof");
+        System.setProperty("coherence.serializer", System.getProperty("test.grpc.storage.serializer", "pof"));
 
         s_scopeNames = null;
         info.getTestClass().ifPresent(clz ->

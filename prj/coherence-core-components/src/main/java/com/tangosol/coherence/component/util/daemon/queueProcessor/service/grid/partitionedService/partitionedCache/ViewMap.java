@@ -60,6 +60,7 @@ public class ViewMap
         extends    com.tangosol.coherence.component.Util
         implements com.tangosol.io.ClassLoaderAware,
                    com.tangosol.internal.net.ContinuousAggregationSupport,
+                   com.tangosol.internal.net.QueryPageSupport,
                    com.tangosol.net.NamedCache
     {
     // ---- Fields declarations ----
@@ -248,6 +249,14 @@ public class ViewMap
     public void addIndex(com.tangosol.util.ValueExtractor extractor, boolean fOrdered, java.util.Comparator comparator)
         {
         ensureBinaryMap().addIndex(extractor, fOrdered, comparator);
+        }
+
+    // From interface: com.tangosol.internal.net.QueryPageSupport
+    public Object getQueryPageIdentity()
+        {
+        BinaryMap map = ensureBinaryMap();
+        map.getService().ensureQueryPageCompatible();
+        return map;
         }
 
     // From interface: com.tangosol.internal.net.ContinuousAggregationSupport
