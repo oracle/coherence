@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -129,6 +129,15 @@ public class QueryRecordReporterTests
         }
 
     // ----- test methods ---------------------------------------------------
+
+    @Test
+    public void testPersonAgeUsesFixedReferenceYear()
+        {
+        Person person = (Person) getNamedCache(getCacheName()).get(2);
+
+        assertEquals(98, person.getAge());
+        assertEquals(99, person.getAge(2027));
+        }
 
     @Test
     public void testReporterDoubleIndex() throws Exception
@@ -412,7 +421,8 @@ public class QueryRecordReporterTests
 
         public int getAge()
             {
-            return getAge(Calendar.getInstance().get(Calendar.YEAR));
+            // Keep the query-report fixture independent of the wall-clock year.
+            return getAge(2026);
             }
 
         public int getAge(int nYear)
