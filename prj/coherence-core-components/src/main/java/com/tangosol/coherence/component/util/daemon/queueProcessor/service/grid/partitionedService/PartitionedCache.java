@@ -6511,6 +6511,27 @@ public class PartitionedCache
         }
 
     /**
+     * Require explicit ordered query support from every current storage owner.
+     */
+    public void ensureQueryPageCompatible()
+        {
+        int[] anMember = getOwnershipMemberSet().toIdArray();
+        if (anMember.length == 0)
+            {
+            throw new UnsupportedOperationException("ordered query pages require available storage owners");
+            }
+        for (int nMember : anMember)
+            {
+            if (!com.tangosol.internal.net.QueryPageSupport.isMemberCompatible(
+                    getServiceMemberSet().getMemberConfigMap(nMember)))
+                {
+                throw new UnsupportedOperationException(
+                        "ordered query pages require support from every storage owner");
+                }
+            }
+        }
+
+    /**
      * Ensure that every storage-enabled member of this service supports
      * continuous aggregation messages and partition transfer state.
      */

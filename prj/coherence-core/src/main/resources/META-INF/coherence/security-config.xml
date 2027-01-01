@@ -261,6 +261,7 @@
     <class name="com.tangosol.internal.net.ContinuousAggregationProcessor" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.ContinuousAggregationQuery" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.InetAddressRangeFilter" source="manual" executable="true"/>
+    <class name="com.tangosol.internal.net.QueryPageAggregator" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.management.CacheMBeanAttribute" source="manual"/>
     <class name="com.tangosol.internal.net.management.MBeanCollectorFunction" source="manual" executable="true"/>
     <class name="com.tangosol.internal.net.management.ServiceMBeanAttribute" source="manual"/>

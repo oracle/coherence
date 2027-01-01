@@ -202,6 +202,11 @@ enum NamedCacheRequestType {
     // The message field must contain a ContinuousAggregationRequest.
     // Register and remove return Complete; query returns a BytesValue.
     ContinuousAggregation = 29;
+    // Bounded ordered entry pages. Requires CacheService protocol version 3
+    // and explicit support from every storage owner. The payload is a
+    // QueryPageRequest. Open/fetch returns one QueryPageResponse and Complete;
+    // release returns only Complete. Existing query/page requests are unchanged.
+    QueryPage = 30;
 }
 
 // A request to register, remove, or query a continuous aggregation.
@@ -358,6 +363,61 @@ message QueryRequest {
     optional bytes filter = 1;
     // The optional comparator to use to sort the returned data.
     optional bytes comparator = 2;
+}
+
+// A forward-only, weakly consistent ordered entry traversal. A quiescent cache
+// is visited exactly once. Concurrent changes can cause misses or revisits.
+// No snapshot, reverse navigation or reconnect/failover resume is implied.
+message QueryPageRequest {
+    oneof operation {
+        QueryPageDefinition open = 1;
+        // Opaque token from the preceding successful QueryPageResponse.
+        bytes continuation = 2;
+        // Release/cancel this connection's query ID, including an active fetch.
+        bytes releaseQueryId = 3;
+    }
+}
+
+message QueryPageDefinition {
+    // Exactly 16 client-chosen bytes, unique for this connection's lifetime.
+    // Replaying an identical open returns the original page until its next
+    // token is used. Different controls under the same ID are rejected.
+    bytes queryId = 1;
+    optional bytes filter = 2;
+    optional bytes comparator = 3;
+    enum OrderingTarget {
+        UnknownTarget = 0;
+        Key = 1;
+        Value = 2;
+        Entry = 3;
+    }
+    // ENTRY requires a comparator receiving an immutable QueryMap.Entry.
+    // Omitted KEY/VALUE comparator uses Java null-first natural ordering.
+    OrderingTarget target = 4;
+    // Reverses primary comparison only; ties always use ascending stored key
+    // binary identity, independently of the client's key representation.
+    bool descending = 5;
+    // Positive limits: at most 1000 rows and 1 MiB encoded QueryPageResponse.
+    uint32 rowLimit = 6;
+    uint32 byteLimit = 7;
+    // Positive per-fetch request timeout, at most 30000 milliseconds.
+    uint32 timeoutMillis = 8;
+}
+
+message QueryPageResponse {
+    bytes queryId = 1;
+    uint64 ordinal = 2;
+    // Every row is present, including a serialized null value.
+    repeated coherence.common.v1.BinaryKeyAndValue entries = 3;
+    // Absent only when end is true. Treat rows and continuation as provisional
+    // until the matching successful Complete. The latest fetch can be replayed
+    // byte-for-byte until this next token is used, release or fixed expiry.
+    bytes continuation = 4;
+    bool end = 5;
+    uint32 rowLimit = 6;
+    uint32 byteLimit = 7;
+    // Fixed at open; replay never extends the lifetime. Server epoch millis.
+    int64 expiresAtMillis = 8;
 }
 
 // A message to subscribe to or unsubscribe from MapEvents for a cache.

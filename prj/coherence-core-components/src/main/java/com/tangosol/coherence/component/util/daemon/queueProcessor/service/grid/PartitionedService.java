@@ -5438,6 +5438,10 @@ public abstract class PartitionedService
             Integer.valueOf(com.tangosol.internal.net.ContinuousAggregationSupport
                 .MEMBER_CONFIG_VERSION));
         
+        getThisMemberConfigMap().put(
+            com.tangosol.internal.net.QueryPageSupport.MEMBER_CONFIG_KEY,
+            Integer.valueOf(com.tangosol.internal.net.QueryPageSupport.MEMBER_CONFIG_VERSION));
+
         // configure the deferred backup timeout; default to packet timeout
         String sDelayMillis = Config.getProperty("coherence.distributed.deferredbackuptimeout");
         setDeferredBackupTimeoutMillis(sDelayMillis == null

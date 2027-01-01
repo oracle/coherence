@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -7,6 +7,7 @@
 
 package grpc.proxy.version_0;
 
+import com.oracle.coherence.common.base.Classes;
 import com.oracle.coherence.grpc.BinaryHelper;
 import com.oracle.coherence.grpc.messages.cache.v0.Entry;
 import com.oracle.coherence.grpc.messages.cache.v0.MapEventResponse;
@@ -18,6 +19,7 @@ import com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.
 import com.tangosol.coherence.component.util.daemon.queueProcessor.service.peer.acceptor.GrpcAcceptor;
 import com.tangosol.io.Serializer;
 import com.tangosol.net.CacheFactory;
+import com.tangosol.net.OperationalContext;
 import com.tangosol.net.Service;
 import com.tangosol.net.grpc.GrpcAcceptorController;
 import com.tangosol.net.grpc.GrpcDependencies;
@@ -26,11 +28,14 @@ import com.tangosol.util.ObservableMap;
 import grpc.proxy.BaseGrpcIT;
 import grpc.proxy.TestNamedCacheServiceProvider;
 
+import org.junit.jupiter.params.provider.Arguments;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
@@ -40,6 +45,28 @@ import static org.hamcrest.MatcherAssert.assertThat;
 public class BaseVersionZeroGrpcIT
         extends BaseGrpcIT
     {
+    /**
+     * The legacy empty format uses the cache-service serializer. Version one
+     * negotiates its wire serializer independently of the storage format.
+     *
+     * @return serializers and scopes with the actual legacy default
+     */
+    protected static Stream<Arguments> serializers()
+        {
+        OperationalContext context = (OperationalContext) CacheFactory.getCluster();
+        String format = System.getProperty("test.grpc.storage.serializer", "pof");
+        return BaseGrpcIT.serializers().map(arguments ->
+            {
+            Object[] values = arguments.get();
+            if ("".equals(values[0]))
+                {
+                values[1] = context.getSerializerMap().get(format)
+                        .createSerializer(Classes.getContextClassLoader());
+                }
+            return Arguments.of(values);
+            });
+        }
+
     /**
      * Create an instance of the {@link NamedCacheService} to use for testing.
      *

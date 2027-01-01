@@ -59,6 +59,7 @@ public class SafeNamedCache
         implements com.oracle.coherence.common.base.Lockable,
                    com.tangosol.io.ClassLoaderAware,
                    com.tangosol.internal.net.ContinuousAggregationSupport,
+                   com.tangosol.internal.net.QueryPageSupport,
                    com.tangosol.net.NamedCache,
                    com.tangosol.net.cache.BinaryEntryStore,
                    com.tangosol.net.cache.CacheStore,
@@ -325,6 +326,17 @@ public class SafeNamedCache
             {
             addIndex$Router(prepareExtractor(extractor), fOrdered, comparator);
             }
+        }
+
+    // From interface: com.tangosol.internal.net.QueryPageSupport
+    public Object getQueryPageIdentity()
+        {
+        com.tangosol.net.NamedCache cache = getRunningNamedCache();
+        if (!(cache instanceof com.tangosol.internal.net.QueryPageSupport))
+            {
+            throw new UnsupportedOperationException("ordered query pages are not supported by this cache");
+            }
+        return ((com.tangosol.internal.net.QueryPageSupport) cache).getQueryPageIdentity();
         }
 
     // From interface: com.tangosol.internal.net.ContinuousAggregationSupport

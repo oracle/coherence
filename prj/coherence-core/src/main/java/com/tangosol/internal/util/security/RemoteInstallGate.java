@@ -401,6 +401,12 @@ public final class RemoteInstallGate
         cascadeAsynchronousAggregator(aggregator, role, subject, cDepth + 1);
         cascadePriorityAggregator(aggregator, role, subject, cDepth + 1);
         cascadeTopNAggregator(aggregator, role, subject, cDepth + 1);
+        if (aggregator instanceof com.tangosol.internal.net.QueryPageAggregator)
+            {
+            enforceCacheComparatorInstall(
+                    ((com.tangosol.internal.net.QueryPageAggregator) aggregator).getComparator(),
+                    role, subject, cDepth + 1);
+            }
         }
 
     private static void enforceCacheFilterInstall(Filter<?> filter, SerializationRole role, Subject subject,
