@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -400,7 +400,9 @@ public class VirtualDaemonPoolComponentTest
             {
             addAll(tasks);
 
-            assertEventually(() -> m_pool.getActiveDaemonCount() == cExpected);
+            // Pool accounting precedes the task body updating its own active counter.
+            assertEventually(() -> m_pool.getActiveDaemonCount() == cExpected
+                    && maxActive.get() == cExpected);
             assertThat(m_pool.getTaskLimit(), is(8));
             assertThat(m_pool.getDirectTaskLimit(), is(cExpected));
             assertThat(pool.getAvailableTaskPermits(), is(8 - cExpected));
