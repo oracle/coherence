@@ -117,6 +117,89 @@ class QueryPageProtocolTest
         }
 
     @Test
+    void shouldInvalidatePagesBeforeAcknowledgingTruncate() throws Exception
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            Binary[] row = {new Binary(new byte[] {1}), new Binary(new byte[] {2})};
+            protocol.selections.add(CompletableFuture.completedFuture(
+                    new Object[] {Collections.singletonList(row), true}));
+            Observer first = new Observer();
+            protocol.query(open(1), first);
+            assertEquals(1, first.complete);
+            QueryPageResponse page = first.values.get(0).getMessage().unpack(QueryPageResponse.class);
+            assertEquals(1, page.getEntriesCount());
+            assertEquals(16, page.getContinuation().size());
+
+            CompletableFuture<Object[]> pending = new CompletableFuture<>();
+            protocol.selections.add(pending);
+            Observer active = new Observer();
+            protocol.query(open(2), active);
+            assertEquals(0, active.complete);
+
+            // Simulate a successful truncate with its lifecycle callback still queued.
+            Observer ack = new Observer();
+            protocol.truncate(ack);
+            assertEquals(1, ack.complete);
+            assertEquals(0, ack.errors);
+            assertTrue(ack.values.isEmpty());
+
+            QueryPageRequest next = QueryPageRequest.newBuilder().setContinuation(page.getContinuation()).build();
+            assertSafeMessage(assertThrows(RuntimeException.class, () -> protocol.query(open(1), new Observer())),
+                    "Query expired, was released, or its cache was invalidated");
+            assertSafeMessage(assertThrows(RuntimeException.class, () -> protocol.query(next, new Observer())),
+                    "Unknown or expired continuation");
+            assertEquals(2, protocol.aggregateCalls);
+
+            pending.complete(empty());
+            assertEquals(1, active.errors);
+            assertEquals(0, active.complete);
+            assertTrue(active.values.isEmpty());
+            assertSafeMessage(active.failure, "Query expired, was released, or its cache was invalidated");
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
+    void shouldKeepPagesOnFailedOrUnrelatedTruncate()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            protocol.selections.add(CompletableFuture.completedFuture(empty()));
+            Observer first = new Observer();
+            protocol.query(open(1), first);
+            assertEquals(1, first.complete);
+
+            Observer failed = new Observer();
+            protocol.truncateFailure = new IllegalStateException("truncate failed");
+            assertSame(protocol.truncateFailure,
+                    assertThrows(IllegalStateException.class, () -> protocol.truncate(failed)));
+            assertEquals(0, failed.complete);
+            protocol.truncateFailure = null;
+
+            protocol.proxy.setCacheId(2);
+            Observer ack = new Observer();
+            protocol.truncate(ack);
+            assertEquals(1, ack.complete);
+            protocol.proxy.setCacheId(1);
+            Observer replay = new Observer();
+            protocol.query(open(1), replay);
+            assertEquals(1, replay.complete);
+            assertEquals(first.values, replay.values);
+            assertEquals(1, protocol.aggregateCalls);
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
     void shouldReturnBeforeSelectionAndAllowReleaseAndSiblingQuery() throws Exception
         {
         TestProtocol protocol = new TestProtocol();
@@ -360,6 +443,11 @@ class QueryPageProtocolTest
             m_service = stub(GrpcService.class, (p, method, args) -> dependencies);
             }
 
+        void truncate(Observer observer)
+            {
+            onTruncate(proxy, observer);
+            }
+
         void query(QueryPageRequest request, Observer observer)
             {
             onQueryPage(proxy, NamedCacheRequest.newBuilder().setCacheId(1)
@@ -379,7 +467,18 @@ class QueryPageProtocolTest
             }
 
         final Queue<CompletableFuture<Object[]>> selections = new ArrayDeque<>();
-        final NamedCacheProxy proxy = new NamedCacheProxy();
+        RuntimeException truncateFailure;
+        final NamedCacheProxy proxy = new NamedCacheProxy()
+            {
+            @Override
+            public void truncate()
+                {
+                if (truncateFailure != null)
+                    {
+                    throw truncateFailure;
+                    }
+                }
+            };
         final Object identity = new Object();
         final Subject subject = new Subject();
         final NamedCache cache;
