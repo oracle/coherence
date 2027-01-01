@@ -240,6 +240,11 @@ public class NamedCacheProxyProtocolIT
                     (Integer) BinaryHelper.fromByteString(e.getValue(), serializer)).collect(Collectors.toList());
             assertThat(values, is(Arrays.asList(3, 4, 5)));
             sendCacheRequest(channel, observer, cacheId, NamedCacheRequestType.Truncate, Empty.getDefaultInstance());
+            // Check both continuation and cached replay before waiting for the lifecycle event.
+            assertQueryPageRefusal("Unknown or expired continuation", () -> queryPage(channel, observer, cacheId,
+                    QueryPageRequest.newBuilder().setContinuation(second.getContinuation()).build()));
+            assertQueryPageRefusal("Unknown or expired continuation", () -> queryPage(channel, observer, cacheId,
+                    QueryPageRequest.newBuilder().setContinuation(first.getContinuation()).build()));
             assertThat(cache.isEmpty(), is(true));
             Eventually.assertDeferred(() -> observer.values().stream().filter(ProxyResponse::hasMessage)
                     .map(r -> unpack(r.getMessage(), NamedCacheResponse.class))
