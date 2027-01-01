@@ -782,6 +782,9 @@
                     <chmod
                         file="${javadoc.src}/com/tangosol/net/management/Registry.java"
                         perm="700"/>
+                    <attrib
+                        file="${javadoc.src}/com/tangosol/net/management/Registry.java"
+                        readonly="false"/>
 
                     <!-- introduce the custom mbeandoc and other ant tasks -->
                     <taskdef resource="ant-tangosol.properties">
