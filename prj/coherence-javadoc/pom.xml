@@ -118,6 +118,11 @@
       <artifactId>coherence-jpa</artifactId>
       <version>${project.version}</version>
     </dependency>
+    <dependency>
+      <groupId>${coherence.group.id}</groupId>
+      <artifactId>coherence-eclipselink-cache</artifactId>
+      <version>${project.version}</version>
+    </dependency>
 
     <dependency>
       <groupId>${coherence.group.id}</groupId>
@@ -444,6 +449,9 @@
                     </resource>
                     <resource>
                       <directory>../coherence-jpa/src/main/java</directory>
+                    </resource>
+                    <resource>
+                      <directory>../coherence-eclipselink-cache/src/main/java</directory>
                     </resource>
                     <resource>
                       <directory>../coherence-discovery/src/main/java</directory>
