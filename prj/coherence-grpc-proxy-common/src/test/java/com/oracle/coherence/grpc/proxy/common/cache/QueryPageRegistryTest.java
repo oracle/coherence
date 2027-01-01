@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -12,7 +12,15 @@ import com.oracle.coherence.grpc.messages.cache.v1.QueryPageRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryPageResponse;
 import com.oracle.coherence.grpc.messages.common.v1.BinaryKeyAndValue;
 
+import com.oracle.coherence.grpc.ErrorsHelper;
+import com.tangosol.io.DefaultSerializer;
+import com.tangosol.net.grpc.GrpcDiagnosticsPolicy;
+
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
@@ -56,7 +64,7 @@ class QueryPageRegistryTest
             assertTrue(last.getContinuation().isEmpty());
             assertEquals(last, fetch(registry, 7, identity, next, f -> fail("EOF reselected")));
             assertEquals(2, selected.get());
-            assertThrows(IllegalArgumentException.class, () -> fetch(registry, 7, identity, open, f -> page(f, false)));
+            assertRefusal(Status.Code.INVALID_ARGUMENT, () -> fetch(registry, 7, identity, open, f -> page(f, false)));
             }
         }
 
@@ -82,10 +90,10 @@ class QueryPageRegistryTest
             QueryPageRequest request = open(1);
             QueryPageResponse page = fetch(registry, 1, identity, request, f -> page(f, false));
             QueryPageRequest changed = request.toBuilder().setOpen(request.getOpen().toBuilder().setDescending(true)).build();
-            assertThrows(IllegalArgumentException.class, () -> fetch(registry, 1, identity, changed, f -> fail()));
-            assertThrows(IllegalArgumentException.class, () -> fetch(registry, 2, identity, next(page), f -> fail()));
-            assertThrows(IllegalArgumentException.class, () -> fetch(registry, 1, new Object(), next(page), f -> fail()));
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, request, f -> fail()));
+            assertRefusal(Status.Code.INVALID_ARGUMENT, () -> fetch(registry, 1, identity, changed, f -> fail()));
+            assertRefusal(Status.Code.INVALID_ARGUMENT, () -> fetch(registry, 2, identity, next(page), f -> fail()));
+            assertRefusal(Status.Code.INVALID_ARGUMENT, () -> fetch(registry, 1, new Object(), next(page), f -> fail()));
+            assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, request, f -> fail()));
             }
         }
 
@@ -100,7 +108,7 @@ class QueryPageRegistryTest
             clock.set(QueryPageRegistry.LIFETIME_MILLIS - 1);
             assertEquals(response, fetch(registry, 1, identity, open(1), f -> fail()));
             clock.incrementAndGet();
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1), f -> fail()));
+            assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(1), f -> fail()));
             }
         }
 
@@ -113,7 +121,7 @@ class QueryPageRegistryTest
             QueryPageResponse first = fetch(registry, 1, identity, open(1), f -> page(f, false));
             QueryPageResponse second = fetch(registry, 1, identity, next(first), f -> page(f, false));
             fetch(registry, 1, identity, next(second), f -> page(f, true));
-            assertThrows(IllegalArgumentException.class, () -> fetch(registry, 1, identity, next(first), f -> fail()));
+            assertRefusal(Status.Code.INVALID_ARGUMENT, () -> fetch(registry, 1, identity, next(first), f -> fail()));
             }
         }
 
@@ -149,13 +157,13 @@ class QueryPageRegistryTest
                 return selection;
                 });
             assertFalse(pending.isDone());
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1), f -> fail()));
+            assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(1), f -> fail()));
             assertTrue(fetch(registry, 2, new Object(), open(2), f -> page(f, true)).getEnd());
             registry.release(1, id(1));
             registry.release(1, id(1));
             selection.complete(page(admitted.get(), false));
             assertThrows(java.util.concurrent.ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1), f -> fail()));
+            assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(1), f -> fail()));
             }
         }
 
@@ -176,7 +184,7 @@ class QueryPageRegistryTest
                     });
                 registry.release(1, id(i));
                 }
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1000), f -> fail()));
+            assertRefusal(Status.Code.RESOURCE_EXHAUSTED, () -> fetch(registry, 1, identity, open(1000), f -> fail()));
             completions.forEach(Runnable::run);
             assertTrue(fetch(registry, 1, identity, open(1000), f -> page(f, true)).getEnd());
             }
@@ -211,8 +219,8 @@ class QueryPageRegistryTest
             fetch(registry, 1, identity, open(1), f -> page(f, true));
             fetch(registry, 1, identity, open(2), f -> page(f, false));
             registry.invalidate(1);
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1), f -> fail()));
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(2), f -> fail()));
+            assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(1), f -> fail()));
+            assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(2), f -> fail()));
             }
         }
 
@@ -222,9 +230,9 @@ class QueryPageRegistryTest
         QueryPageRegistry registry = registry(new AtomicLong());
         Object identity = new Object();
         registry.release(1, id(1));
-        assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1), f -> fail()));
+        assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(1), f -> fail()));
         registry.close();
-        assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(2), f -> fail()));
+        assertRefusal(Status.Code.FAILED_PRECONDITION, () -> fetch(registry, 1, identity, open(2), f -> fail()));
         }
 
     @Test
@@ -238,14 +246,14 @@ class QueryPageRegistryTest
                 {
                 fetch(registry, 1, identity, open(i), f -> page(f, true));
                 }
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1000), f -> fail()));
+            assertRefusal(Status.Code.RESOURCE_EXHAUSTED, () -> fetch(registry, 1, identity, open(1000), f -> fail()));
             clock.addAndGet(QueryPageRegistry.LIFETIME_MILLIS);
             for (int i = QueryPageRegistry.MAX_ACTIVE; i < QueryPageRegistry.MAX_IDS; i++)
                 {
                 fetch(registry, 1, identity, open(i), f -> page(f, true));
                 registry.release(1, id(i));
                 }
-            assertThrows(IllegalStateException.class, () -> fetch(registry, 1, identity, open(1000), f -> fail()));
+            assertRefusal(Status.Code.RESOURCE_EXHAUSTED, () -> fetch(registry, 1, identity, open(1000), f -> fail()));
             }
         }
 
@@ -262,10 +270,21 @@ class QueryPageRegistryTest
                     base.toBuilder().setTimeoutMillis(30_001).build(), base.toBuilder().setTargetValue(0).build(),
                     base.toBuilder().setTargetValue(3).build(), base.toBuilder().setQueryId(ByteString.EMPTY).build()})
                 {
-                assertThrows(IllegalArgumentException.class, () -> fetch(registry, 1, identity,
+                assertRefusal(Status.Code.INVALID_ARGUMENT, () -> fetch(registry, 1, identity,
                         QueryPageRequest.newBuilder().setOpen(definition).build(), f -> fail()));
                 }
             }
+        }
+
+    private static void assertRefusal(Status.Code code, Executable action)
+        {
+        StatusRuntimeException failure = assertThrows(StatusRuntimeException.class, action);
+        assertEquals(code, failure.getStatus().getCode());
+        assertNull(failure.getCause());
+        var message = ErrorsHelper.createErrorMessage(failure, new DefaultSerializer(),
+                GrpcDiagnosticsPolicy.ERROR_DISCLOSURE_SAFE);
+        assertEquals(failure.getStatus().getDescription(), message.getMessage());
+        assertTrue(message.getError().isEmpty());
         }
 
     private static QueryPageResponse fetch(QueryPageRegistry registry, int cacheId, Object identity,

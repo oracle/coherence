@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,6 +10,8 @@ import com.google.protobuf.ByteString;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryPageDefinition;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryPageRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryPageResponse;
+
+import io.grpc.Status;
 
 import com.tangosol.util.Base;
 import com.tangosol.util.Binary;
@@ -70,7 +72,8 @@ final class QueryPageRegistry implements AutoCloseable
                     long active = f_cursors.values().stream().filter(c -> c.m_live || c.m_busy).count();
                     if (active >= MAX_ACTIVE || f_cursors.size() >= MAX_IDS)
                         {
-                        throw new IllegalStateException("Ordered query cursor limit reached");
+                        throw Status.RESOURCE_EXHAUSTED.withDescription("Ordered query cursor limit reached")
+                                .asRuntimeException();
                         }
                     cursor = new Cursor(cacheId, identity, definition, f_clock.getAsLong() + LIFETIME_MILLIS,
                             f_wallClock.getAsLong() + LIFETIME_MILLIS);
@@ -83,7 +86,8 @@ final class QueryPageRegistry implements AutoCloseable
                 check(cursor, cacheId, identity);
                 if (!definition.equals(cursor.m_definition))
                     {
-                    throw new IllegalArgumentException("Query ID is already bound to different controls");
+                    throw Status.INVALID_ARGUMENT.withDescription("Query ID is already bound to different controls")
+                            .asRuntimeException();
                     }
                 input = ByteString.EMPTY;
                 }
@@ -92,16 +96,18 @@ final class QueryPageRegistry implements AutoCloseable
                 input = request.getContinuation();
                 cursor = f_cursors.values().stream()
                         .filter(c -> c.m_live && (input.equals(c.m_input) || input.equals(c.m_next)))
-                        .findFirst().orElseThrow(() -> new IllegalArgumentException("Unknown or expired continuation"));
+                        .findFirst().orElseThrow(() -> Status.INVALID_ARGUMENT.withDescription("Unknown or expired continuation").asRuntimeException());
                 check(cursor, cacheId, identity);
                 }
             else
                 {
-                throw new IllegalArgumentException("Expected an open request or a 16-byte continuation");
+                throw Status.INVALID_ARGUMENT.withDescription("Expected an open request or a 16-byte continuation")
+                        .asRuntimeException();
                 }
             if (cursor.m_busy)
                 {
-                throw new IllegalStateException("A fetch is already active for this query");
+                throw Status.FAILED_PRECONDITION.withDescription("A fetch is already active for this query")
+                        .asRuntimeException();
                 }
             if (cursor.m_response != null && input.equals(cursor.m_input))
                 {
@@ -109,7 +115,8 @@ final class QueryPageRegistry implements AutoCloseable
                 }
             if (cursor.m_response != null && (input.isEmpty() || !input.equals(cursor.m_next)))
                 {
-                throw new IllegalArgumentException("This query operation is no longer replayable");
+                throw Status.INVALID_ARGUMENT.withDescription("This query operation is no longer replayable")
+                        .asRuntimeException();
                 }
             cursor.m_busy = true;
             fetch = new Fetch(cursor.m_definition, cursor.m_anchor, cursor.m_response == null ? 0
@@ -170,7 +177,7 @@ final class QueryPageRegistry implements AutoCloseable
         ensureOpen();
         if (id.size() != 16)
             {
-            throw new IllegalArgumentException("Query ID must contain 16 bytes");
+            throw Status.INVALID_ARGUMENT.withDescription("Query ID must contain 16 bytes").asRuntimeException();
             }
         Cursor cursor = f_cursors.get(id);
         if (cursor == null)
@@ -179,7 +186,7 @@ final class QueryPageRegistry implements AutoCloseable
             // Retain a bounded tombstone so the delayed open cannot restart it.
             if (f_cursors.size() >= MAX_IDS)
                 {
-                throw new IllegalStateException("Ordered query ID limit reached");
+                throw Status.RESOURCE_EXHAUSTED.withDescription("Ordered query ID limit reached").asRuntimeException();
                 }
             cursor = new Cursor(cacheId, null, null, 0, 0);
             f_cursors.put(id, cursor);
@@ -188,7 +195,8 @@ final class QueryPageRegistry implements AutoCloseable
             {
             if (cursor.f_cacheId != cacheId)
                 {
-                throw new IllegalArgumentException("Query belongs to a different cache");
+                throw Status.INVALID_ARGUMENT.withDescription("Query belongs to a different cache")
+                        .asRuntimeException();
                 }
             cursor.invalidate();
             }
@@ -219,7 +227,7 @@ final class QueryPageRegistry implements AutoCloseable
         {
         if (m_closed)
             {
-            throw new IllegalStateException("Query connection is closed");
+            throw Status.FAILED_PRECONDITION.withDescription("Query connection is closed").asRuntimeException();
             }
         }
 
@@ -227,7 +235,8 @@ final class QueryPageRegistry implements AutoCloseable
         {
         if (!cursor.m_live)
             {
-            throw new IllegalStateException("Query expired, was released, or its cache was invalidated");
+            throw Status.FAILED_PRECONDITION.withDescription("Query expired, was released, or its cache was invalidated")
+                    .asRuntimeException();
             }
         if (cursor.f_cacheId != cacheId || cursor.m_identity != identity)
             {
@@ -235,7 +244,8 @@ final class QueryPageRegistry implements AutoCloseable
                 {
                 cursor.invalidate();
                 }
-            throw new IllegalArgumentException("Query belongs to a different cache incarnation");
+            throw Status.INVALID_ARGUMENT.withDescription("Query belongs to a different cache incarnation")
+                    .asRuntimeException();
             }
         }
 
@@ -249,7 +259,8 @@ final class QueryPageRegistry implements AutoCloseable
                 || definition.getTargetValue() == 3 && !definition.hasComparator()
                 || !definition.getUnknownFields().asMap().isEmpty())
             {
-            throw new IllegalArgumentException("Invalid ordered query controls or limits");
+            throw Status.INVALID_ARGUMENT.withDescription("Invalid ordered query controls or limits")
+                    .asRuntimeException();
             }
         }
 
