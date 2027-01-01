@@ -51,6 +51,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -577,17 +578,29 @@ public class JournalPersistenceManager
      * directory containing only the generic persistence metadata. Therefore,
      * directory emptiness is not sufficient to identify an empty journal
      * store, particularly after an abrupt process termination.
+     * <p>
+     * A missing store directory is empty. A path that exists but cannot be
+     * listed is a persistence failure, not an empty partition.
      */
     @Override
     public boolean isEmpty(String sId)
         {
         sId = validatePersistentStoreId(sId);
 
-        File   dirStore   = new File(f_dirData, sId);
+        File   dirStore    = new File(f_dirData, sId);
         File   fileExtents = new File(dirStore, EXTENTS_FILENAME);
-        File[] aFile      = dirStore.listFiles();
+        File[] aFile       = dirStore.listFiles();
 
-        if (aFile == null || aFile.length == 0)
+        if (aFile == null)
+            {
+            if (Files.notExists(dirStore.toPath(), LinkOption.NOFOLLOW_LINKS))
+                {
+                return true;
+                }
+            throw ensurePersistenceException(new IOException(
+                    "unable to list journal store directory \"" + dirStore + '"'));
+            }
+        if (aFile.length == 0)
             {
             return true;
             }
