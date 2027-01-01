@@ -11,6 +11,8 @@ import com.google.protobuf.ByteString;
 import com.oracle.coherence.grpc.ErrorsHelper;
 import com.oracle.coherence.grpc.GrpcSecurityContext;
 import com.oracle.coherence.grpc.GrpcService;
+import com.oracle.coherence.grpc.messages.cache.v1.MapEventMessage;
+import com.oracle.coherence.grpc.messages.cache.v1.ResponseType;
 import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheRequestType;
 import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheResponse;
@@ -19,7 +21,10 @@ import com.oracle.coherence.grpc.messages.cache.v1.QueryPageRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryPageResponse;
 
 import com.tangosol.application.ContainerContext;
+import com.tangosol.coherence.component.net.extend.messageFactory.NamedCacheFactory;
 import com.tangosol.coherence.component.net.extend.proxy.NamedCacheProxy;
+import com.tangosol.util.Binary;
+import com.tangosol.util.ObservableHashMap;
 import com.tangosol.internal.net.QueryPageSupport;
 import com.tangosol.io.DefaultSerializer;
 import com.tangosol.net.AsyncNamedCache;
@@ -57,6 +62,60 @@ import static org.junit.jupiter.api.Assertions.*;
 @SuppressWarnings({"rawtypes", "unchecked"})
 class QueryPageProtocolTest
     {
+    @Test
+    void shouldKeepTruncateLifecycleMarkersOutOfEntryEvents() throws Exception
+        {
+        for (boolean compatible : new boolean[] {false, true})
+            {
+            for (boolean markerFirst : new boolean[] {false, true})
+                {
+                Observer observer = new Observer();
+                EventProtocol protocol = new EventProtocol(observer);
+                try
+                    {
+                    NamedCacheProxyProtocol.ChannelStub channel = protocol.new ChannelStub(7, compatible);
+                    NamedCacheFactory.MapEvent marker = new NamedCacheFactory.MapEvent();
+                    marker.setTruncate(true);
+                    if (markerFirst) channel.send(marker);
+                    protocol.truncated(7);
+                    if (!markerFirst) channel.send(marker);
+
+                    assertEquals(1, observer.values.size());
+                    NamedCacheResponse lifecycle = observer.values.get(0);
+                    assertEquals(7, lifecycle.getCacheId());
+                    assertEquals(ResponseType.Truncated, lifecycle.getType());
+                    assertFalse(lifecycle.hasMessage());
+                    assertEquals(0, observer.errors);
+                    assertEquals(0, observer.complete);
+
+                    NamedCacheFactory.MapEvent entry = new NamedCacheFactory.MapEvent();
+                    entry.setId(com.tangosol.util.MapEvent.ENTRY_UPDATED);
+                    entry.setKey(new Binary(new byte[] {1}));
+                    entry.setValueOld(new Binary(new byte[] {2}));
+                    entry.setValueNew(new Binary(new byte[] {3}));
+                    entry.setSynthetic(true);
+                    entry.setFilterIds(new long[] {11});
+                    channel.send(entry);
+                    assertEquals(2, observer.values.size());
+                    NamedCacheResponse response = observer.values.get(1);
+                    assertEquals(7, response.getCacheId());
+                    assertEquals(ResponseType.MapEvent, response.getType());
+                    MapEventMessage event = response.getMessage().unpack(MapEventMessage.class);
+                    assertEquals(com.tangosol.util.MapEvent.ENTRY_UPDATED, event.getId());
+                    assertEquals(ByteString.copyFrom(new byte[] {1}), event.getKey());
+                    assertEquals(ByteString.copyFrom(new byte[] {2}), event.getOldValue());
+                    assertEquals(ByteString.copyFrom(new byte[] {3}), event.getNewValue());
+                    assertTrue(event.getSynthetic());
+                    assertEquals(List.of(11L), event.getFilterIdsList());
+                    }
+                finally
+                    {
+                    protocol.close();
+                    }
+                }
+            }
+        }
+
     @Test
     void shouldReturnBeforeSelectionAndAllowReleaseAndSiblingQuery() throws Exception
         {
@@ -236,6 +295,20 @@ class QueryPageProtocolTest
         types[0] = type;
         System.arraycopy(additional, 0, types, 1, additional.length);
         return (T) Proxy.newProxyInstance(type.getClassLoader(), types, handler);
+        }
+
+    private static class EventProtocol extends NamedCacheProxyProtocol
+        {
+        EventProtocol(Observer observer)
+            {
+            m_eventObserver = observer;
+            }
+
+        void truncated(int cacheId)
+            {
+            new CacheListener(cacheId).entryUpdated(new com.tangosol.util.MapEvent(
+                    new ObservableHashMap(), com.tangosol.util.MapEvent.ENTRY_UPDATED, null, null, null));
+            }
         }
 
     private static class TestProtocol extends NamedCacheProxyProtocol

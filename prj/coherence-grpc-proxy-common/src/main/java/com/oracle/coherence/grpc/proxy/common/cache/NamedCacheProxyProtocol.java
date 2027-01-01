@@ -1372,6 +1372,12 @@ public class NamedCacheProxyProtocol
             {
             if (message instanceof NamedCacheFactory.MapEvent event)
                 {
+                // CacheListener owns truncate notification and query invalidation.
+                // The Extend lifecycle marker is not an entry event.
+                if (event.isTruncate())
+                    {
+                    return;
+                    }
                 int     nId        = event.getId();
                 boolean fSynthetic = event.isSynthetic();
                 boolean fPriming   = event.isPriming();
