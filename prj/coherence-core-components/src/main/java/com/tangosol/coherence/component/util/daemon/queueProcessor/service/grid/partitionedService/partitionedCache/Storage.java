@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -8719,6 +8719,7 @@ public class Storage
 
         PartitionedCache.EventsHelper events = getService().getEventsHelper();
         SubSet<BinaryEntry> working = new SubSet<>(new LinkedHashSet<>(Arrays.asList(entries)));
+        Set<? extends BinaryEntry> completed = working.getOriginal();
         try
             {
             if (locked)
@@ -8769,10 +8770,10 @@ public class Storage
             {
             // The exception response sends only failed keys. Match the
             // writable path's non-null completion markers in this slice.
-            Set removed = working.getRemoved();
+            completed = working.getRemoved();
             for (int i = 0; i < entries.length; ++i)
                 {
-                results[offset + i] = removed.contains(entries[i]) ? Boolean.TRUE : null;
+                results[offset + i] = completed.contains(entries[i]) ? Boolean.TRUE : null;
                 }
             throw failure;
             }
@@ -8782,7 +8783,7 @@ public class Storage
             if (dispatcher != null && dispatcher.isSubscribed(EntryProcessorEvent.Type.EXECUTED))
                 {
                 Set<BinaryEntry> snapshots = new LinkedHashSet<>();
-                for (BinaryEntry entry : working.getRemoved())
+                for (BinaryEntry entry : completed)
                     {
                     snapshots.add(snapshotReadOnlyEntry(entry.getBinaryKey(),
                             entry.getOriginalBinaryValue(), entry.getExpiryValue()));
@@ -8873,14 +8874,14 @@ public class Storage
         PartitionedCache.EventsHelper evtHelper   = getService().getEventsHelper();
         Converter     convDown    = getConverterValueDown();
         Converter     convKeyDown = getConverterKeyDown();
-        Set           setEntries  = new LinkedHashSet();
+        Set           setAll      = new LinkedHashSet();
         Set           setRemoved  = null;
 
         for (int i = iFrom; i < iTo; i++)
             {
-            setEntries.add(((EntryStatus) aoStatus[i]).getBinaryEntry());
+            setAll.add(((EntryStatus) aoStatus[i]).getBinaryEntry());
             }
-        setEntries = new SubSet(setEntries);
+        SubSet setEntries = new SubSet(setAll);
 
         Throwable tError    = null;
         Map       mapResult = null;
@@ -8958,10 +8959,9 @@ public class Storage
         catch (Throwable e)
             {
             tError = e;
-            // processAll() failed; According to the processAll() contract, only
-            // entries removed by the EntryProcessor were "logically" processed.
-            // All other entries that are left in setEntries were not processed.
-            Set setEntriesRemoved = ((SubSet) setEntries).getRemoved();
+            // Only explicit removals record progress if processing or
+            // result conversion fails before commit.
+            Set setEntriesRemoved = setEntries.getRemoved();
             setRemoved            = new LinkedHashSet();
             for (int i = iFrom; i < iTo; i++)
                 {
@@ -8984,22 +8984,22 @@ public class Storage
                 }
             }
 
-        // update the sandbox (InvocationContext) for processed entries
-        Set setEntriesAdded = ctxInvoke.processInterceptors();
-
+        // A failed batch with no explicit progress must not run pre-commit
+        // interceptors on associated entries that are being rolled back.
         if (setRemoved == null)
             {
+            ctxInvoke.processInterceptors();
             ctxInvoke.postInvoke();
             }
-        else
+        else if (!setRemoved.isEmpty())
             {
-            // update the sandbox (InvocationContext) for "processed" entries
+            Set setEntriesAdded = ctxInvoke.processInterceptors();
             ctxInvoke.postInvokeAll(setRemoved);
             ctxInvoke.postInvokeAll(setEntriesAdded);
             }
 
-        // dispatch UEM post-invoke event only for "processed" entries
-        evtHelper.onInvoked(this, ((SubSet) setEntries).getRemoved(), agent, null);
+        // A successful batch completed all inputs, even for sparse results.
+        evtHelper.onInvoked(this, tError == null ? setAll : setEntries.getRemoved(), agent, null);
 
         if (tError != null)
             {

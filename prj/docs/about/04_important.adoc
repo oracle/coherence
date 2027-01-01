@@ -1,5 +1,5 @@
 ///////////////////////////////////////////////////////////////////////////////
-    Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+    Copyright (c) 2022, 2027 Oracle and/or its affiliates.
 
     Licensed under the Universal Permissive License v 1.0 as shown at
     https://oss.oracle.com/licenses/upl.
@@ -20,6 +20,21 @@ In 27.01, the return type of `com.tangosol.net.Cluster.getLocalMember()` changed
 Because `LocalMember` extends `Member`, you can still assign the result to a `Member` without changing your source code.
 The change breaks binary compatibility because the JVM uses the return type to resolve the method call.
 Code compiled against an earlier release can throw `NoSuchMethodError` when it calls the method.
+
+=== Review Partial Commits in `invokeAll`
+
+Starting with Coherence CE 27.01, the default `InvocableMap.EntryProcessor.processAll` leaves the supplied set of entries intact.
+Previously, it removed each entry after a successful call to `process`.
+If a later call failed, an earlier primary update could commit without its associated update.
+
+For partitioned caches, a failure during processing or result conversion before commit now rolls back both primary and associated changes in that storage-side batch.
+An `invokeAll` request can span several batches, and a batch can include multiple partitions on one member.
+Other batches can commit independently. Account for already committed batches when retrying a request.
+
+If your processor relies on partial commits, override `processAll` and call `Iterator.remove()` after each successful `process` call.
+This records progress without deleting the cache entry.
+On failure, only the explicitly removed inputs are eligible to commit. Associated writes are discarded.
+Leave the set intact when primary and associated updates must commit together.
 
 == Java Development Kit Requirements
 

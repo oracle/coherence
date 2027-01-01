@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -26,7 +26,6 @@ import com.tangosol.util.stream.RemoteStream;
 import java.io.Serializable;
 
 import java.util.Collection;
-import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -884,24 +883,21 @@ public interface InvocableMap<K, V>
         public R process(Entry<K, V> entry);
 
         /**
-         * Process a Set of InvocableMap.Entry objects. This method is
-         * semantically equivalent to:
-         * <pre>
-         *   Map mapResults = new ListMap();
-         *   for (Iterator iter = setEntries.iterator(); iter.hasNext(); )
-         *       {
-         *       Entry entry = (Entry) iter.next();
-         *       mapResults.put(entry.getKey(), process(entry));
-         *       }
-         *   return mapResults;
-         * </pre>
+         * Process a set of entries. The default implementation calls
+         * {@link #process} for each entry, collects the results by key and
+         * leaves the supplied set intact.
          * <p>
-         * Note: if processAll() call throws an exception, only the entries that
-         * were removed from the setEntries would be considered successfully
-         * processed and the corresponding changes made to the underlying Map;
-         * changes made to the remaining entries or any other entries obtained
-         * from {@link BackingMapContext#getBackingMapEntry} will not be
-         * processed.
+         * On a partitioned cache, if processing or result conversion fails
+         * before commit, the default implementation rolls back changes to
+         * the input entries and associated entries in this storage-side
+         * batch. Other batches in the same invocation can commit independently.
+         * <p>
+         * To allow partial commits, override this method and remove each
+         * completed entry from {@code setEntries} using {@link java.util.Iterator#remove()}.
+         * Removal records progress without removing the mapping from the cache.
+         * On failure, only changes to the explicitly removed inputs are eligible
+         * to commit. Changes to remaining inputs and additional entries enlisted
+         * via {@link BackingMapContext#getBackingMapEntry} are discarded.
          *
          * @param setEntries  a Set of InvocableMap.Entry objects to process
          *
@@ -916,13 +912,9 @@ public interface InvocableMap<K, V>
             GuardContext ctxGuard   = GuardSupport.getThreadContext();
             long         cMillis    = ctxGuard == null ? 0L : ctxGuard.getTimeoutMillis();
 
-            for (Iterator<? extends Entry<K, V>> iter = setEntries.iterator(); iter.hasNext(); )
+            for (Entry<K, V> entry : setEntries)
                 {
-                Entry<K, V> entry = iter.next();
-
                 mapResults.put(entry.getKey(), process(entry));
-
-                iter.remove();
 
                 if (ctxGuard != null)
                     {
