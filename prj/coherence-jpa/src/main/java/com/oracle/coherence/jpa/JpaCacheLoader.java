@@ -303,7 +303,23 @@ public class JpaCacheLoader<K, V>
             // Preserve provider support for ids that cannot be read here.
             return null;
             }
-        return cb.or(alternatives.toArray(new Predicate[0]));
+        return anyOf(cb, alternatives, 0, alternatives.size());
+        }
+
+    /**
+     * Combine complete keys in a balanced tree. EclipseLink folds a single
+     * varargs OR into a left-deep expression, which can exhaust the database
+     * parser's stack for a full batch of composite keys.
+     */
+    private static Predicate anyOf(CriteriaBuilder cb, List<Predicate> predicates, int from, int to)
+        {
+        if (to - from <= 1)
+            {
+            return from == to ? cb.disjunction() : predicates.get(from);
+            }
+
+        int middle = (from + to) >>> 1;
+        return cb.or(anyOf(cb, predicates, from, middle), anyOf(cb, predicates, middle, to));
         }
 
     private static AccessibleObject keyReader(Class<?> type, SingularAttribute<?, ?> part)
