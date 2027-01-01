@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2024, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,6 +10,8 @@ import com.tangosol.net.cache.CacheLoader;
 
 import com.tangosol.util.Base;
 
+import jakarta.persistence.CacheRetrieveMode;
+import jakarta.persistence.CacheStoreMode;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.Persistence;
@@ -28,6 +30,10 @@ import java.util.Map;
  * exist.
  * <p>
  * Use the {@link JpaCacheStore} class for a full load and store implementation.
+ * <p>
+ * Loads bypass the provider second-level cache. A factory created here
+ * requests shared-cache mode {@code NONE}. An already open factory is
+ * reused as-is.
  *
  * @author mlk 2007.04.20, jh 2007.05.18
  * @see JpaCacheStore
@@ -74,7 +80,7 @@ public class JpaCacheLoader<K, V>
         EntityManager em = getEntityManager();
         try
             {
-            return (V) em.find(m_sEntityClass, oKey);
+            return findBypass(em, oKey);
             }
         finally
             {
@@ -92,8 +98,7 @@ public class JpaCacheLoader<K, V>
             for (Iterator<? extends K> iter = colKeys.iterator(); iter.hasNext();)
                 {
                 K oKey   = iter.next();
-                @SuppressWarnings({"unchecked"})
-                V oValue = (V) em.find(m_sEntityClass, oKey);
+                V oValue = findBypass(em, oKey);
 
                 if (oValue != null)
                     {
@@ -155,10 +160,27 @@ public class JpaCacheLoader<K, V>
             // store it for other instances to use
             if (m_emf == null)
                 {
+                Map<String, Object> mapProps = new HashMap<>();
+                mapProps.put(SHARED_CACHE_MODE, "NONE");
                 s_mapFactories.put(sUnitName,
-                        m_emf = Persistence.createEntityManagerFactory(sUnitName));
+                        m_emf = Persistence.createEntityManagerFactory(sUnitName, mapProps));
                 }
             }
+        }
+
+    /**
+     * Find one entity without reading or filling the provider shared cache.
+     * Coherence is already the shared cache for this id.
+     *
+     * @param em    the entity manager for this call
+     * @param oKey  the JPA primary key
+     *
+     * @return the database row, or null when it is absent
+     */
+    @SuppressWarnings("unchecked")
+    protected V findBypass(EntityManager em, Object oKey)
+        {
+        return (V) em.find(m_sEntityClass, oKey, BYPASS_HINTS);
         }
 
     /**
@@ -179,6 +201,19 @@ public class JpaCacheLoader<K, V>
      */
     protected static final Map<String, EntityManagerFactory> s_mapFactories = new HashMap<>();
 
+    /**
+     * Standard hint map for {@link EntityManager#find(Class, Object, Map)}.
+     * Retrieve mode prevents shared-cache reads; store mode prevents
+     * populating the shared cache from the loaded row.
+     */
+    protected static final Map<String, Object> BYPASS_HINTS = bypassHints();
+
+    /**
+     * Property applied only when this class creates the factory. Providers
+     * may reuse an already deployed persistence unit with its original settings.
+     */
+    protected static final String SHARED_CACHE_MODE = "jakarta.persistence.sharedCache.mode";
+
     // ----- data members ---------------------------------------------------
 
     /**
@@ -195,4 +230,19 @@ public class JpaCacheLoader<K, V>
      * The EntityManagerFactory from which EntityManager instances are obtained.
      */
     protected EntityManagerFactory m_emf;
+
+    // ----- helpers --------------------------------------------------------
+
+    /**
+     * Build the unmodifiable find hint map.
+     *
+     * @return retrieve and store mode {@code BYPASS}
+     */
+    private static Map<String, Object> bypassHints()
+        {
+        Map<String, Object> mapHints = new HashMap<>();
+        mapHints.put("jakarta.persistence.cache.retrieveMode", CacheRetrieveMode.BYPASS);
+        mapHints.put("jakarta.persistence.cache.storeMode", CacheStoreMode.BYPASS);
+        return Map.copyOf(mapHints);
+        }
     }
