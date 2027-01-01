@@ -385,6 +385,7 @@
         <module>coherence-javadoc</module>
         <module>coherence-jcache</module>
         <module>coherence-jpa</module>
+        <module>coherence-eclipselink</module>
         <module>coherence-json</module>
         <module>coherence-login</module>
         <module>coherence-lucene</module>
@@ -458,6 +459,7 @@
         <module>coherence-docker</module>
         <module>coherence-jcache</module>
         <module>coherence-jpa</module>
+        <module>coherence-eclipselink</module>
         <module>coherence-json</module>
         <module>coherence-login</module>
         <module>coherence-lucene</module>
