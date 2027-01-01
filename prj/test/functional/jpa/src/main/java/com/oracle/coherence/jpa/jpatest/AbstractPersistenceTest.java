@@ -1,10 +1,12 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 package com.oracle.coherence.jpa.jpatest;
+
+import com.oracle.coherence.jpa.JpaCacheLoader;
 
 import com.tangosol.net.cache.CacheLoader;
 import com.tangosol.net.cache.CacheStore;
@@ -15,6 +17,7 @@ import data.persistence.CompoundPerson1;
 import data.persistence.CompoundPerson2;
 import data.persistence.DomainClassPolicy;
 import data.persistence.Person;
+import data.persistence.PersonId;
 
 import org.eclipse.persistence.internal.jpa.EntityManagerImpl;
 
@@ -22,6 +25,8 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -130,10 +135,71 @@ public abstract class AbstractPersistenceTest
         col.add(oPk2);
         col.add(oPk3);
 
-        Map map = getLoader().loadAll(col);
+        Class<?> entity = newEntity(0, "").getClass();
+        if (oPk2 instanceof PersonId)
+            {
+            Object decoy = entity == CompoundPerson1.class
+                    ? new CompoundPerson1(2, "other", "Decoy")
+                    : new CompoundPerson2(2, "other", "Decoy");
+            getStore().store(new PersonId(2, "other"), decoy);
+            col.add(new PersonId(2, null));
+            }
+        CountingLoader loader = new CountingLoader(entity);
+        Map map = loader.loadAll(col);
+        assertEquals(oPk2, getPkFromEntity(map.get(oPk2)));
+        assertEquals(oPk3, getPkFromEntity(map.get(oPk3)));
+        assertEquals("per-key finds", 0, loader.finds);
         assertEquals("Wrong number of results returned", 2, map.size());
 
         Base.out("testLoadAllUnitTest done");
+        }
+
+    @Test
+    public void testBulkMissAndCacheIsolation()
+        {
+        Object key = createPk(4);
+        Object other = createPk(2);
+        Object entity = newEntity(4, "John Smith");
+        getStore().store(key, entity);
+        Class<?> type = entity.getClass();
+        assertAbsentFromProviderCache(key);
+        assertTrue(m_emf.getCache().contains(type, other));
+        CountingLoader loader = new CountingLoader(type);
+        Map values = loader.loadAll(Arrays.asList(key, other, key, createPk(5)));
+        assertEquals(2, values.size());
+        assertEquals(key, getPkFromEntity(values.get(key)));
+        assertEquals(other, getPkFromEntity(values.get(other)));
+        assertEquals(0, loader.finds);
+        assertAbsentFromProviderCache(key);
+        assertTrue(m_emf.getCache().contains(type, other));
+        }
+
+    @Test
+    public void testLoadAcrossChunkBoundary()
+        {
+        CountingLoader loader = new CountingLoader(newEntity(0, "").getClass());
+        Collection<Object> keys = new ArrayList<>();
+        keys.add(createPk(1));
+        for (int i = 4; i < 1003; i++)
+            {
+            keys.add(createPk(i));
+            }
+        keys.add(createPk(2));
+        Map values = loader.loadAll(keys);
+        assertEquals(2, values.size());
+        assertEquals(createPk(1), getPkFromEntity(values.get(createPk(1))));
+        assertEquals(createPk(2), getPkFromEntity(values.get(createPk(2))));
+        assertEquals(0, loader.finds);
+        }
+
+    @Test
+    public void testInvalidBulkKey()
+        {
+        for (Object invalid : new Object[] {null, "invalid"})
+            {
+            RuntimeException expected = assertThrows(RuntimeException.class, () -> getLoader().load(invalid));
+            assertThrows(expected.getClass(), () -> getLoader().loadAll(Arrays.asList(createPk(1), invalid)));
+            }
         }
 
     @Test
@@ -224,6 +290,23 @@ public abstract class AbstractPersistenceTest
         Base.out("testEraseAllUnitTest done");
         }
 
+
+    protected static class CountingLoader extends JpaCacheLoader<Object, Object>
+        {
+        CountingLoader(Class<?> entity)
+            {
+            super(entity.getSimpleName(), entity.getName(), PERSISTENCE_UNIT);
+            }
+
+        @Override
+        protected Object findBypass(EntityManager em, Object key)
+            {
+            ++finds;
+            return super.findBypass(em, key);
+            }
+
+        int finds;
+        }
 
     // ----- helper methods -------------------------------------------------
 
