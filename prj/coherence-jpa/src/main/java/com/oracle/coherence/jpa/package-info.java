@@ -9,9 +9,10 @@
  * A JPA implementation of the Coherence CacheLoader and CacheStore interface.
  * Use these classes as a full load and store implementation.
  * It can use any JPA implementation to load and store entities to and from a data store.
- * Loads bypass the provider second-level cache, a factory created here
- * requests shared-cache mode NONE, and a successful write or erase evicts
- * only those keys.
+ * Loads bypass the provider second-level cache, {@code loadAll} reads the
+ * requested ids in chunks and still bypasses that cache, a factory created
+ * here requests shared-cache mode NONE, and a successful write or erase
+ * evicts only those keys.
  * <p>
  * Note: The persistence unit is assumed to be set to use RESOURCE_LOCAL transactions.
  *

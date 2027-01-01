@@ -24,10 +24,13 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
 
+import jakarta.persistence.EntityManager;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class JpaCacheStoreTest
@@ -128,6 +131,75 @@ public class JpaCacheStoreTest
         Map values = getLoader().loadAll(java.util.Arrays.asList(key));
         assertEquals("Changed in bulk", ((Person) values.get(key)).getName());
         assertTrue(m_emf.getCache().contains(Person.class, other));
+        }
+
+    /**
+     * Two ids are one query. The JDBC name is returned, the neighbor is
+     * left cached, and an unhinted find still sees the pre-update name.
+     */
+    @Test
+    public void testLoadAllOfTwoKeysSeesJdbcUpdateWithoutRefreshingCache()
+            throws Exception
+        {
+        Object key = createPk(1);
+        Object other = createPk(2);
+        assertTrue(m_emf.getCache().contains(Person.class, key));
+        assertTrue(m_emf.getCache().contains(Person.class, other));
+        updatePersonName(1, "Changed");
+        assertTrue(m_emf.getCache().contains(Person.class, key));
+
+        CountingLoader<Object, Object> loader = new CountingLoader<>(
+                ENTITY_PERSON, ENTITY_CLASS_NAME, PERSISTENCE_UNIT);
+        Map<Object, Object> values = loader.loadAll(java.util.Arrays.asList(key, other));
+        assertEquals("Changed", ((Person) values.get(key)).getName());
+        assertEquals("Joe Strummer", ((Person) values.get(other)).getName());
+        assertEquals(0, loader.getFindCount());
+        assertTrue(m_emf.getCache().contains(Person.class, key));
+        assertTrue(m_emf.getCache().contains(Person.class, other));
+
+        EntityManager em = m_emf.createEntityManager();
+        try
+            {
+            assertEquals("John Wayne", em.find(Person.class, key).getName());
+            }
+        finally
+            {
+            em.close();
+            }
+        }
+
+    /**
+     * {@code store} evicts the new id. A later {@code loadAll} must not
+     * put it back, and must not evict a seed.
+     */
+    @Test
+    public void testLoadAllOfStoredIdDoesNotFillProviderCache()
+            throws Exception
+        {
+        Object stored = createPk(4);
+        Object seed = createPk(2);
+        getStore().store(stored, newEntity(4, "John Smith"));
+        assertFalse(m_emf.getCache().contains(Person.class, stored));
+        assertTrue(m_emf.getCache().contains(Person.class, seed));
+
+        Map values = getLoader().loadAll(java.util.Arrays.asList(stored, seed));
+        assertEquals("John Smith", ((Person) values.get(stored)).getName());
+        assertEquals("Joe Strummer", ((Person) values.get(seed)).getName());
+        assertFalse(m_emf.getCache().contains(Person.class, stored));
+        assertTrue(m_emf.getCache().contains(Person.class, seed));
+        }
+
+    /**
+     * A key that is not the id fails with the same exception class as
+     * {@code load}, and no map is returned.
+     */
+    @Test
+    public void testLoadAllRejectsWrongKeyType()
+        {
+        Exception fromLoad = assertThrows(RuntimeException.class, () -> getLoader().load("nope"));
+        Exception fromLoadAll = assertThrows(RuntimeException.class,
+                () -> getLoader().loadAll(java.util.Arrays.asList("nope", createPk(2))));
+        assertEquals(fromLoad.getClass(), fromLoadAll.getClass());
         }
 
     @Test

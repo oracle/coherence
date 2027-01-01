@@ -69,7 +69,7 @@
               <instructions>
                 <Export-Package>com.oracle.coherence.jpa.*</Export-Package>
                 <Import-Package>
-                  com.tangosol.net.cache;version="[${project.version.short},${project.version.next.short})",com.tangosol.util;version="[${project.version.short},${project.version.next.short})",jakarta.persistence;version="[3.1.0,4.0)"
+                  com.tangosol.net.cache;version="[${project.version.short},${project.version.next.short})",com.tangosol.util;version="[${project.version.short},${project.version.next.short})",jakarta.persistence;version="[3.1.0,4.0)",jakarta.persistence.criteria;version="[3.1.0,4.0)",jakarta.persistence.metamodel;version="[3.1.0,4.0)"
                 </Import-Package>
               </instructions>
             </configuration>

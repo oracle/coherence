@@ -6,6 +6,8 @@
  */
 package com.oracle.coherence.jpa.jpatest;
 
+import com.oracle.coherence.jpa.JpaCacheLoader;
+
 import com.tangosol.net.cache.CacheLoader;
 import com.tangosol.net.cache.CacheStore;
 
@@ -15,10 +17,12 @@ import data.persistence.CompoundPerson1;
 import data.persistence.CompoundPerson2;
 import data.persistence.DomainClassPolicy;
 import data.persistence.Person;
+import data.persistence.PersonId;
 
 import org.eclipse.persistence.internal.jpa.EntityManagerImpl;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -130,10 +134,95 @@ public abstract class AbstractPersistenceTest
         col.add(oPk2);
         col.add(oPk3);
 
+        Class entityClass = newEntity(0, "").getClass();
+        jakarta.persistence.Cache cache = m_emf.getCache();
+        assertTrue(cache.contains(entityClass, oPk2));
+        assertTrue(cache.contains(entityClass, oPk3));
+
         Map map = getLoader().loadAll(col);
         assertEquals("Wrong number of results returned", 2, map.size());
+        assertEquals(oPk2, getPkFromEntity(map.get(oPk2)));
+        assertEquals(oPk3, getPkFromEntity(map.get(oPk3)));
+        assertTrue(cache.contains(entityClass, oPk2));
+        assertTrue(cache.contains(entityClass, oPk3));
 
         Base.out("testLoadAllUnitTest done");
+        }
+
+    /**
+     * A batched read of a just-stored id must not put that id back into
+     * the provider cache, and must not evict a seed that was already there.
+     */
+    @Test
+    public void testLoadAllOfStoredKeyDoesNotFillProviderCache()
+            throws Exception
+        {
+        Base.out("testLoadAllOfStoredKeyDoesNotFillProviderCache begin");
+
+        Object oPk4 = createPk(4);
+        Object oPk2 = createPk(2);
+        getStore().store(oPk4, newEntity(4, "John Smith"));
+        assertAbsentFromProviderCache(oPk4);
+
+        Class entityClass = newEntity(0, "").getClass();
+        assertTrue(m_emf.getCache().contains(entityClass, oPk2));
+
+        Collection col = new HashSet();
+        col.add(oPk4);
+        col.add(oPk2);
+        Map map = getLoader().loadAll(col);
+        assertEquals(2, map.size());
+        assertEquals(oPk4, getPkFromEntity(map.get(oPk4)));
+        assertEquals(oPk2, getPkFromEntity(map.get(oPk2)));
+        assertAbsentFromProviderCache(oPk4);
+        assertTrue(m_emf.getCache().contains(entityClass, oPk2));
+
+        Base.out("testLoadAllOfStoredKeyDoesNotFillProviderCache done");
+        }
+
+    /**
+     * A {@code PersonId} that shares one part with a seed must not be
+     * returned for the two seed keys, and that read must not use {@code find}.
+     * {@code Person} has no id class; that shape is covered by the JDBC test.
+     */
+    @Test
+    public void testLoadAllOmitsDecoyThatSharesOneIdPart()
+            throws Exception
+        {
+        Base.out("testLoadAllOmitsDecoyThatSharesOneIdPart begin");
+
+        Object oPk2 = createPk(2);
+        Assume.assumeTrue(oPk2 instanceof PersonId);
+
+        Class  entityClass = newEntity(0, "").getClass();
+        Object decoyEntity;
+        if (entityClass == CompoundPerson1.class)
+            {
+            decoyEntity = new CompoundPerson1(2, "other", "decoy");
+            }
+        else
+            {
+            decoyEntity = new CompoundPerson2(2, "other", "decoy");
+            }
+        PersonId decoyKey = new PersonId(2, "other");
+        getStore().store(decoyKey, decoyEntity);
+
+        CountingLoader<Object, Object> loader = new CountingLoader<>(
+                entityClass.getSimpleName(), entityClass.getName(), PERSISTENCE_UNIT);
+        Object oPk3 = createPk(3);
+        Collection col = new HashSet();
+        col.add(oPk2);
+        col.add(oPk3);
+        Map map = loader.loadAll(col);
+        assertEquals(2, map.size());
+        assertTrue(map.containsKey(oPk2));
+        assertTrue(map.containsKey(oPk3));
+        assertFalse(map.containsKey(decoyKey));
+        assertEquals(oPk2, getPkFromEntity(map.get(oPk2)));
+        assertEquals(oPk3, getPkFromEntity(map.get(oPk3)));
+        assertEquals(0, loader.getFindCount());
+
+        Base.out("testLoadAllOmitsDecoyThatSharesOneIdPart done");
         }
 
     @Test
@@ -298,4 +387,31 @@ public abstract class AbstractPersistenceTest
     protected DomainClassPolicy    m_policy;
     protected CacheLoader m_loader;
     protected CacheStore  m_store;
+
+    /**
+     * Counts {@code findBypass} and leaves {@code queryBypass} in place,
+     * so a find loop or a reflection fallback fails the assertion.
+     */
+    protected static class CountingLoader<K, V>
+            extends JpaCacheLoader<K, V>
+        {
+        protected CountingLoader(String sEntityName, String sEntityClassName, String sUnitName)
+            {
+            super(sEntityName, sEntityClassName, sUnitName);
+            }
+
+        @Override
+        protected V findBypass(EntityManager em, Object oKey)
+            {
+            m_cFind++;
+            return super.findBypass(em, oKey);
+            }
+
+        int getFindCount()
+            {
+            return m_cFind;
+            }
+
+        private int m_cFind;
+        }
     }
