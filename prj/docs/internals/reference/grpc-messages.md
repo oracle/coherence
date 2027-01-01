@@ -27,7 +27,7 @@ Channelz have their own schemas.
 
 | Protocol | Minimum | Current | Protobuf package | Version declaration |
 | --- | ---: | ---: | --- | --- |
-| `CacheService` | 1 | 2 | `coherence.cache.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) |
+| `CacheService` | 1 | 3 | `coherence.cache.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) |
 | `QueueService` | 1 | 1 | `coherence.concurrent.queue.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedQueueProtocol.java) |
 | `TopicService` | 1 | 1 | `coherence.topic.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedTopicProtocol.java) |
 
@@ -147,6 +147,9 @@ Package `coherence.cache.v1`. [Protobuf source](../../../coherence-grpc/src/main
 | `coherence.cache.v1.KeyOrFilter` | `1` `key` `bytes` (oneof `keyOrFilter`), `2` `filter` `bytes` (oneof `keyOrFilter`) |
 | `coherence.cache.v1.ExecuteRequest` | `1` `agent` `bytes`, `3` `keys` optional `coherence.cache.v1.KeysOrFilter` |
 | `coherence.cache.v1.QueryRequest` | `1` `filter` optional `bytes`, `2` `comparator` optional `bytes` |
+| `coherence.cache.v1.QueryPageRequest` | `1` `open` `coherence.cache.v1.QueryPageDefinition` (oneof `operation`), `2` `continuation` `bytes` (oneof `operation`), `3` `releaseQueryId` `bytes` (oneof `operation`) |
+| `coherence.cache.v1.QueryPageDefinition` | `1` `queryId` `bytes`, `2` `filter` optional `bytes`, `3` `comparator` optional `bytes`, `4` `target` `coherence.cache.v1.QueryPageDefinition.OrderingTarget`, `5` `descending` `bool`, `6` `rowLimit` `uint32`, `7` `byteLimit` `uint32`, `8` `timeoutMillis` `uint32` |
+| `coherence.cache.v1.QueryPageResponse` | `1` `queryId` `bytes`, `2` `ordinal` `uint64`, `3` `entries` repeated `coherence.common.v1.BinaryKeyAndValue`, `4` `continuation` `bytes`, `5` `end` `bool`, `6` `rowLimit` `uint32`, `7` `byteLimit` `uint32`, `8` `expiresAtMillis` `int64` |
 | `coherence.cache.v1.MapListenerRequest` | `1` `subscribe` `bool`, `2` `keyOrFilter` optional `coherence.cache.v1.KeyOrFilter`, `3` `filterId` `int64`, `4` `lite` `bool`, `5` `synchronous` `bool`, `6` `priming` `bool`, `7` `trigger` `bytes` |
 | `coherence.cache.v1.MapEventMessage` | `1` `id` `int32`, `2` `key` `bytes`, `3` `newValue` `bytes`, `4` `oldValue` `bytes`, `5` `transformationState` `coherence.cache.v1.MapEventMessage.TransformationState`, `6` `filterIds` repeated `int64`, `7` `synthetic` `bool`, `8` `priming` `bool`, `9` `expired` `bool`, `10` `versionUpdate` `bool` |
 
@@ -184,6 +187,7 @@ Package `coherence.cache.v1`. [Protobuf source](../../../coherence-grpc/src/main
 | 27 | `Size` |
 | 28 | `Truncate` |
 | 29 | `ContinuousAggregation` |
+| 30 | `QueryPage` |
 
 ### coherence.cache.v1.ResponseType
 
@@ -202,6 +206,15 @@ Package `coherence.cache.v1`. [Protobuf source](../../../coherence-grpc/src/main
 | 1 | `Register` |
 | 2 | `Remove` |
 | 3 | `Query` |
+
+### coherence.cache.v1.QueryPageDefinition.OrderingTarget
+
+| Number | Value |
+| ---: | --- |
+| 0 | `UnknownTarget` |
+| 1 | `Key` |
+| 2 | `Value` |
+| 3 | `Entry` |
 
 ### coherence.cache.v1.MapEventMessage.TransformationState
 
