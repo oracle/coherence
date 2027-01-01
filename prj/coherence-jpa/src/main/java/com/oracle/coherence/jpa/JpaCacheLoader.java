@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -14,12 +14,38 @@ import jakarta.persistence.CacheRetrieveMode;
 import jakarta.persistence.CacheStoreMode;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.FlushModeType;
 import jakarta.persistence.Persistence;
+import jakarta.persistence.PersistenceUnitUtil;
+import jakarta.persistence.TypedQuery;
+
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Path;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+
+import jakarta.persistence.metamodel.Attribute;
+import jakarta.persistence.metamodel.EmbeddableType;
+import jakarta.persistence.metamodel.EntityType;
+import jakarta.persistence.metamodel.SingularAttribute;
+
+import java.lang.invoke.MethodType;
+
+import java.lang.reflect.AccessibleObject;
+import java.lang.reflect.Field;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+
+import java.util.ArrayList;
 
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * JPA implementation of the {@link CacheLoader} interface.
@@ -31,7 +57,8 @@ import java.util.Map;
  * <p>
  * Use the {@link JpaCacheStore} class for a full load and store implementation.
  * <p>
- * Loads bypass the provider second-level cache. A factory created here
+ * {@link #loadAll} reads distinct ids in chunks of up to 1000. Single and
+ * bulk loads bypass the provider shared cache. A factory created here
  * requests shared-cache mode {@code NONE}. An already open factory is
  * reused as-is.
  *
@@ -89,23 +116,44 @@ public class JpaCacheLoader<K, V>
         }
 
     @Override
-    public Map<K, V>  loadAll(Collection<? extends K> colKeys)
+    public Map<K, V> loadAll(Collection<? extends K> colKeys)
         {
+        Map<K, V> mapResult = new HashMap<>();
+        Set<K>    setKeys   = new LinkedHashSet<>(colKeys);
+        if (setKeys.isEmpty())
+            {
+            return mapResult;
+            }
+
         EntityManager em = getEntityManager();
         try
             {
-            Map<K, V> mapResult = new HashMap<>();
-            for (Iterator<? extends K> iter = colKeys.iterator(); iter.hasNext();)
+            if (setKeys.remove(null))
                 {
-                K oKey   = iter.next();
-                V oValue = findBypass(em, oKey);
-
-                if (oValue != null)
-                    {
-                    mapResult.put(oKey, oValue);
-                    }
+                // Have the provider reject a null id before issuing any queries.
+                findBypass(em, null);
                 }
 
+            if (setKeys.size() <= 1)
+                {
+                findEach(em, setKeys, mapResult);
+                return mapResult;
+                }
+
+            List<K> batch = new ArrayList<>(Math.min(setKeys.size(), BATCH_SIZE));
+            for (K key : setKeys)
+                {
+                batch.add(key);
+                if (batch.size() == BATCH_SIZE)
+                    {
+                    mapResult.putAll(queryBypass(em, batch));
+                    batch.clear();
+                    }
+                }
+            if (!batch.isEmpty())
+                {
+                mapResult.putAll(queryBypass(em, batch));
+                }
             return mapResult;
             }
         finally
@@ -113,6 +161,182 @@ public class JpaCacheLoader<K, V>
             em.close();
             }
         }
+
+    /**
+     * Read a chunk of distinct ids without consulting or populating the
+     * provider shared cache. Resolve each row by id irrespective of row order.
+     *
+     * @param em         the entity manager for this call
+     * @param keys       the ids in this chunk
+     *
+     * @return the matching rows indexed by the requested keys
+     */
+    @SuppressWarnings("unchecked")
+    protected Map<K, V> queryBypass(EntityManager em, List<K> keys)
+        {
+        Class<V>         clz    = (Class<V>) m_sEntityClass;
+        CriteriaBuilder  cb     = em.getCriteriaBuilder();
+        CriteriaQuery<V> query  = cb.createQuery(clz);
+        Root<V>          root   = query.from(clz);
+        EntityType<V>    entity = root.getModel();
+        Class<?>         idType = entity.getIdType() == null ? null : entity.getIdType().getJavaType();
+
+        // Let find handle provider-specific coercions and invalid keys.
+        if (idType != null && idType.isPrimitive())
+            {
+            idType = MethodType.methodType(idType).wrap().returnType();
+            }
+
+        Predicate predicate = idType != null && keys.stream().allMatch(idType::isInstance)
+                ? matchIds(cb, root, keys, idType) : null;
+        if (predicate == null)
+            {
+            Map<K, V> result = new HashMap<>();
+            findEach(em, keys, result);
+            return result;
+            }
+
+        TypedQuery<V> select = em.createQuery(query.select(root).where(predicate));
+        select.setFlushMode(FlushModeType.COMMIT);
+        BYPASS_HINTS.forEach(select::setHint);
+
+        return rowsByRequestedKey(em, keys, select.getResultList());
+        }
+
+    // Keep the caller's keys, even when the provider constructs fresh ids.
+    private Map<K, V> rowsByRequestedKey(EntityManager em, List<K> listKeys, List<V> listRows)
+        {
+        Map<Object, K> mapIndex = new HashMap<>();
+        for (K oKey : listKeys)
+            {
+            mapIndex.putIfAbsent(oKey, oKey);
+            }
+        PersistenceUnitUtil util = em.getEntityManagerFactory().getPersistenceUnitUtil();
+        Map<K, V> mapResult = new HashMap<>();
+        for (V oValue : listRows)
+            {
+            Object id  = util.getIdentifier(oValue);
+            K      oKey = mapIndex.get(id);
+            if (oKey == null)
+                {
+                throw new IllegalStateException(
+                        "The provider returned an id that was not requested");
+                }
+            mapResult.put(oKey, oValue);
+            }
+        return mapResult;
+        }
+
+    /**
+     * Simple ids use IN. Match composite ids as complete tuples, never as
+     * independent IN lists that would also match other combinations.
+     */
+    private Predicate matchIds(CriteriaBuilder cb, Root<V> root, List<K> keys, Class<?> idType)
+        {
+        EntityType<V>                         entity = root.getModel();
+        Path<?>                               path   = root;
+        Set<? extends SingularAttribute<?, ?>> parts;
+
+        // EclipseLink may report false for an embedded id with multiple columns.
+        List<? extends SingularAttribute<?, ?>> ids = entity.getSingularAttributes().stream()
+                .filter(SingularAttribute::isId).toList();
+        if (ids.size() == 1 && (entity.hasSingleIdAttribute() || ids.get(0).getType() instanceof EmbeddableType<?>))
+            {
+            SingularAttribute<?, ?> id = ids.get(0);
+            path = root.get(id.getName());
+            if (id.getPersistentAttributeType() == Attribute.PersistentAttributeType.BASIC)
+                {
+                return path.in(keys);
+                }
+            if (!(id.getType() instanceof EmbeddableType<?>))
+                {
+                return null;
+                }
+            parts = ((EmbeddableType<?>) id.getType()).getSingularAttributes();
+            }
+        else
+            {
+            parts = entity.getIdClassAttributes();
+            }
+
+        if (parts.isEmpty())
+            {
+            return null;
+            }
+
+        // An IdClass attribute describes the entity member, not the key
+        // member. Resolve the corresponding field or property once per chunk.
+        List<Predicate> alternatives = new ArrayList<>(keys.size());
+        try
+            {
+            Map<Path<?>, AccessibleObject> readers = new LinkedHashMap<>();
+            for (SingularAttribute<?, ?> part : parts)
+                {
+                if (part.getPersistentAttributeType() != Attribute.PersistentAttributeType.BASIC)
+                    {
+                    return null;
+                    }
+                AccessibleObject reader = keyReader(idType, part);
+                if (reader == null || !reader.trySetAccessible())
+                    {
+                    return null;
+                    }
+                readers.put(path.get(part.getName()), reader);
+                }
+
+            for (K key : keys)
+                {
+                List<Predicate> terms = new ArrayList<>(readers.size());
+                for (Map.Entry<Path<?>, AccessibleObject> entry : readers.entrySet())
+                    {
+                    AccessibleObject reader = entry.getValue();
+                    Object value = reader instanceof Field
+                            ? ((Field) reader).get(key) : ((Method) reader).invoke(key);
+                    Path<?> column = entry.getKey();
+                    terms.add(value == null ? column.isNull() : cb.equal(column, value));
+                    }
+                alternatives.add(cb.and(terms.toArray(new Predicate[0])));
+                }
+            }
+        catch (ReflectiveOperationException | SecurityException e)
+            {
+            // Preserve provider support for ids that cannot be read here.
+            return null;
+            }
+        return cb.or(alternatives.toArray(new Predicate[0]));
+        }
+
+    private static AccessibleObject keyReader(Class<?> type, SingularAttribute<?, ?> part)
+        {
+        Member member = part.getJavaMember();
+        for (Class<?> clz = type; clz != null; clz = clz.getSuperclass())
+            {
+            try
+                {
+                return member instanceof Method
+                        ? clz.getDeclaredMethod(member.getName())
+                        : clz.getDeclaredField(part.getName());
+                }
+            catch (NoSuchMethodException | NoSuchFieldException ignored)
+                {
+                // The member may be inherited.
+                }
+            }
+        return null;
+        }
+
+    private void findEach(EntityManager em, Collection<K> keys, Map<K, V> mapResult)
+        {
+        for (K key : keys)
+            {
+            V value = findBypass(em, key);
+            if (value != null)
+                {
+                mapResult.put(key, value);
+                }
+            }
+        }
+
 
     // ----- helper methods -------------------------------------------------
 
@@ -195,6 +419,9 @@ public class JpaCacheLoader<K, V>
         }
 
     // ----- constants ------------------------------------------------------
+
+    /** Limit the number of expressions in an Oracle IN list. */
+    private static final int BATCH_SIZE = 1000;
 
     /**
      * Map of all shared entity manager factories for all persistence units.
