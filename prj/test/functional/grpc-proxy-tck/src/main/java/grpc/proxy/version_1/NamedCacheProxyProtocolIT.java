@@ -16,6 +16,15 @@ import com.google.protobuf.Int32Value;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 
+import com.oracle.bedrock.OptionsByType;
+import com.oracle.bedrock.runtime.LocalPlatform;
+import com.oracle.bedrock.runtime.coherence.CoherenceCacheServer;
+import com.oracle.bedrock.runtime.coherence.CoherenceClusterMember;
+import com.oracle.bedrock.runtime.coherence.options.ClusterName;
+import com.oracle.bedrock.runtime.console.FileWriterApplicationConsole;
+import com.oracle.bedrock.runtime.java.options.ClassName;
+import com.oracle.bedrock.runtime.java.options.SystemProperty;
+import com.oracle.bedrock.runtime.options.DisplayName;
 import com.oracle.bedrock.testsupport.deferred.Eventually;
 import com.oracle.coherence.common.base.Objects;
 import com.oracle.coherence.grpc.BinaryHelper;
@@ -35,6 +44,9 @@ import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheResponse;
 import com.oracle.coherence.grpc.messages.cache.v1.PutAllRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.PutRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.QueryRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageDefinition;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageResponse;
 import com.oracle.coherence.grpc.messages.cache.v1.ReplaceMappingRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.ResponseType;
 import com.oracle.coherence.grpc.messages.common.v1.BinaryKeyAndValue;
@@ -46,6 +58,7 @@ import com.oracle.coherence.grpc.messages.proxy.v1.ProxyRequest;
 import com.oracle.coherence.grpc.messages.proxy.v1.ProxyResponse;
 
 import com.oracle.coherence.io.json.JsonSerializer;
+import com.oracle.coherence.testing.BedrockInvocationProperties;
 import com.oracle.coherence.testing.util.CoherenceModeHelper;
 
 import com.oracle.coherence.grpc.proxy.common.ProxyServiceChannel;
@@ -56,7 +69,10 @@ import com.tangosol.io.Serializer;
 
 import com.tangosol.coherence.component.net.extend.proxy.NamedCacheProxy;
 import com.tangosol.net.Coherence;
+import com.tangosol.net.CacheFactory;
+import com.tangosol.net.DefaultCacheServer;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
 import com.tangosol.net.RequestIncompleteException;
 
 import com.tangosol.net.cache.CacheEvent;
@@ -110,6 +126,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static com.oracle.coherence.testing.matcher.CoherenceMatchers.cacheEvents;
 import static org.hamcrest.CoreMatchers.instanceOf;
@@ -132,6 +150,467 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class NamedCacheProxyProtocolIT
         extends BaseVersionOneGrpcServiceIT
     {
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldTraverseOrderedQueryPagesAndReplay(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("ordered-pages");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        assertThat(cache.getCacheService().getSerializer().getName(),
+                is(System.getProperty("test.grpc.storage.serializer", "pof")));
+        for (int i = 0; i < 17; i++) cache.put("key-" + i, i % 4 == 0 ? null : i % 4);
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            for (boolean descending : new boolean[] {false, true})
+                {
+                QueryPageRequest open = queryPageOpen(descending ? 2 : 1, 3, 4096,
+                        QueryPageDefinition.OrderingTarget.Value, descending);
+                QueryPageRequest request = open;
+                List<String> actual = new ArrayList<>();
+                long ordinal = 0;
+                while (true)
+                    {
+                    QueryPageResponse response = queryPage(channel, observer, cacheId, request);
+                    assertThat(response.getOrdinal(), is(ordinal++));
+                    assertThat(response.getSerializedSize() <= 4096, is(true));
+                    assertThat(response.getEntriesCount() <= 3, is(true));
+                    assertThat(queryPage(channel, observer, cacheId, request), is(response));
+                    for (BinaryKeyAndValue entry : response.getEntriesList())
+                        {
+                        String key = BinaryHelper.fromByteString(entry.getKey(), serializer);
+                        Integer value = BinaryHelper.fromByteString(entry.getValue(), serializer);
+                        assertThat(value, is(cache.get(key)));
+                        actual.add(key);
+                        }
+                    if (response.getEnd()) break;
+                    request = QueryPageRequest.newBuilder().setContinuation(response.getContinuation()).build();
+                    }
+                List<String> expected = new ArrayList<>(cache.keySet());
+                Serializer storage = cache.getCacheService().getSerializer();
+                expected.sort((a, b) ->
+                    {
+                    int n = SafeComparator.INSTANCE.compare(cache.get(a), cache.get(b));
+                    return n == 0 ? ExternalizableHelper.toBinary(a, storage)
+                            .compareTo(ExternalizableHelper.toBinary(b, storage)) : descending ? -n : n;
+                    });
+                assertThat(actual, is(expected));
+                assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId, open));
+                queryPage(channel, observer, cacheId, QueryPageRequest.newBuilder()
+                        .setReleaseQueryId(open.getOpen().getQueryId()).build());
+                }
+            }
+        finally
+            {
+            channel.onCompleted();
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldKeepQueryAnchorAfterDeletionAndRejectChangedOpen(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("ordered-anchor");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        assertThat(cache.getCacheService().getSerializer().getName(),
+                is(System.getProperty("test.grpc.storage.serializer", "pof")));
+        for (int i = 0; i < 9; i++) cache.put("key-" + i, i);
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            QueryPageRequest open = queryPageOpen(1, 3, 4096, QueryPageDefinition.OrderingTarget.Value, false);
+            QueryPageResponse first = queryPage(channel, observer, cacheId, open);
+            String anchor = BinaryHelper.fromByteString(first.getEntries(2).getKey(), serializer);
+            cache.remove(anchor);
+            QueryPageRequest changed = open.toBuilder().setOpen(open.getOpen().toBuilder().setRowLimit(4)).build();
+            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId, changed));
+            QueryPageResponse second = queryPage(channel, observer, cacheId,
+                    QueryPageRequest.newBuilder().setContinuation(first.getContinuation()).build());
+            List<Integer> values = second.getEntriesList().stream().map(e ->
+                    (Integer) BinaryHelper.fromByteString(e.getValue(), serializer)).collect(Collectors.toList());
+            assertThat(values, is(Arrays.asList(3, 4, 5)));
+            cache.truncate();
+            Eventually.assertDeferred(() -> observer.values().stream().filter(ProxyResponse::hasMessage)
+                    .map(r -> unpack(r.getMessage(), NamedCacheResponse.class))
+                    .anyMatch(r -> r.getCacheId() == cacheId && r.getType() == ResponseType.Truncated), is(true));
+            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId,
+                    QueryPageRequest.newBuilder().setContinuation(second.getContinuation()).build()));
+            }
+        finally
+            {
+            channel.onCompleted();
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldOrderQueryPagesByKeyAndEntry(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("ordered-target");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        assertThat(cache.getCacheService().getSerializer().getName(),
+                is(System.getProperty("test.grpc.storage.serializer", "pof")));
+        cache.put("alpha", 7);
+        cache.put("bravo", 3);
+        cache.put("charlie", 1);
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            for (QueryPageDefinition.OrderingTarget target : new QueryPageDefinition.OrderingTarget[] {
+                    QueryPageDefinition.OrderingTarget.Key, QueryPageDefinition.OrderingTarget.Entry})
+                {
+                QueryPageRequest open = queryPageOpen(target.getNumber(), 10, 4096, target, false);
+                if (target == QueryPageDefinition.OrderingTarget.Entry)
+                    {
+                    Comparator comparator = new ExtractorComparator(new com.tangosol.util.extractor.KeyExtractor(
+                            IdentityExtractor.INSTANCE));
+                    open = open.toBuilder().setOpen(open.getOpen().toBuilder()
+                            .setComparator(toByteString(comparator, serializer))).build();
+                    }
+                QueryPageResponse response = queryPage(channel, observer, cacheId, open);
+                List<String> keys = response.getEntriesList().stream().map(e ->
+                        (String) BinaryHelper.fromByteString(e.getKey(), serializer)).collect(Collectors.toList());
+                assertThat(keys, is(Arrays.asList("alpha", "bravo", "charlie")));
+                assertThat(response.getEnd(), is(true));
+                }
+            }
+        finally
+            {
+            channel.onCompleted();
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldBoundQueryPageBytesAndKeepEmptyFinalReplay(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("ordered-bytes");
+        NamedCache<String, String> cache = ensureEmptyCache(scope, name);
+        assertThat(cache.getCacheService().getSerializer().getName(),
+                is(System.getProperty("test.grpc.storage.serializer", "pof")));
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            QueryPageRequest empty = queryPageOpen(1, 10, 256, QueryPageDefinition.OrderingTarget.Key, false);
+            QueryPageResponse response = queryPage(channel, observer, cacheId, empty);
+            assertThat(response.getEnd(), is(true));
+            assertThat(response.getEntriesCount(), is(0));
+            cache.put("alpha", "x".repeat(128));
+            cache.put("bravo", "y".repeat(128));
+            assertThat(queryPage(channel, observer, cacheId, empty), is(response));
+            QueryPageResponse limited = queryPage(channel, observer, cacheId,
+                    queryPageOpen(2, 10, 256, QueryPageDefinition.OrderingTarget.Key, false));
+            assertThat(limited.getEntriesCount(), is(1));
+            assertThat(limited.getEnd(), is(false));
+            assertThat(limited.getSerializedSize() <= 256, is(true));
+            cache.put("alpha", "z".repeat(300));
+            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId,
+                    queryPageOpen(3, 10, 256, QueryPageDefinition.OrderingTarget.Key, false)));
+            }
+        finally
+            {
+            channel.onCompleted();
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldRequireQueryPageProtocolAndCurrentOwnerCapability(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("ordered-capability");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        assertThat(cache.getCacheService().getSerializer().getName(),
+                is(System.getProperty("test.grpc.storage.serializer", "pof")));
+        cache.put("alpha", 1);
+        TestProxyResponseStreamObserver oldObserver = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> oldChannel = openChannel(oldObserver);
+        try
+            {
+            oldChannel.onNext(ProxyRequest.newBuilder().setId(m_messageID.incrementAndGet())
+                    .setInit(InitRequest.newBuilder().setProtocol(NamedCacheProtocol.PROTOCOL_NAME)
+                            .setProtocolVersion(2).setSupportedProtocolVersion(1)
+                            .setFormat(serializer.getName()).setScope(scope)).build());
+            oldObserver.awaitCount(1, 1, TimeUnit.MINUTES);
+            int cacheId = ensureCache(oldChannel, oldObserver, name);
+            assertThrows(RequestIncompleteException.class, () -> queryPage(oldChannel, oldObserver, cacheId,
+                    queryPageOpen(1, 2, 4096, QueryPageDefinition.OrderingTarget.Key, false)));
+            NamedCacheResponse size = sendCacheRequest(oldChannel, oldObserver, cacheId,
+                    NamedCacheRequestType.Size, Empty.getDefaultInstance());
+            assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(1));
+            }
+        finally
+            {
+            oldChannel.onCompleted();
+            }
+
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache service =
+                (com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache)
+                ((com.tangosol.coherence.component.util.SafeService) cache.getCacheService()).getService();
+        String capability = com.tangosol.internal.net.QueryPageSupport.MEMBER_CONFIG_KEY;
+        Map config = service.getThisMemberConfigMap();
+        Object saved = config.get(capability);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            QueryPageRequest open = queryPageOpen(2, 2, 4096, QueryPageDefinition.OrderingTarget.Key, false);
+            QueryPageResponse first = queryPage(channel, observer, cacheId, open);
+            config.remove(capability);
+            assertThrows(RequestIncompleteException.class, () -> queryPage(channel, observer, cacheId, open));
+            config.put(capability, saved);
+            assertThat(queryPage(channel, observer, cacheId, open), is(first));
+            }
+        finally
+            {
+            config.put(capability, saved);
+            channel.onCompleted();
+            }
+        }
+
+    private QueryPageRequest queryPageOpen(int id, int rows, int bytes,
+            QueryPageDefinition.OrderingTarget target, boolean descending)
+        {
+        ByteString queryId = ByteString.copyFrom(java.nio.ByteBuffer.allocate(16).putInt(id).array());
+        return QueryPageRequest.newBuilder().setOpen(QueryPageDefinition.newBuilder().setQueryId(queryId)
+                .setTarget(target).setDescending(descending).setRowLimit(rows).setByteLimit(bytes)
+                .setTimeoutMillis(30_000)).build();
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldPageFilteredEntriesAndBindContinuationToConnection(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("filtered-continuation");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        assertThat(cache.getCacheService().getSerializer().getName(),
+                is(System.getProperty("test.grpc.storage.serializer", "pof")));
+        for (int i = 0; i < 25; i++) cache.put("key-" + i, i % 5);
+        TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+        TestProxyResponseStreamObserver otherObserver = new TestProxyResponseStreamObserver();
+        StreamObserver<ProxyRequest> channel = openChannel(observer);
+        StreamObserver<ProxyRequest> other = openChannel(otherObserver);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            init(other, otherObserver, serializer, scope);
+            int cacheId = ensureCache(channel, observer, name);
+            int otherId = ensureCache(other, otherObserver, name);
+            Filter filter = Filters.greater(Extractors.identity(), 1);
+            QueryPageRequest open = queryPageOpen(1, 4, 4096, QueryPageDefinition.OrderingTarget.Value, false);
+            open = open.toBuilder().setOpen(open.getOpen().toBuilder().setFilter(toByteString(filter, serializer))
+                    .setComparator(toByteString(new ExtractorComparator(IdentityExtractor.INSTANCE), serializer))).build();
+            QueryPageResponse response = queryPage(channel, observer, cacheId, open);
+            QueryPageRequest token = QueryPageRequest.newBuilder().setContinuation(response.getContinuation()).build();
+            assertThrows(RequestIncompleteException.class, () -> queryPage(other, otherObserver, otherId, token));
+            List<String> actual = new ArrayList<>();
+            while (true)
+                {
+                for (BinaryKeyAndValue entry : response.getEntriesList())
+                    {
+                    String key = BinaryHelper.fromByteString(entry.getKey(), serializer);
+                    int value = BinaryHelper.fromByteString(entry.getValue(), serializer);
+                    assertThat(value > 1, is(true));
+                    assertThat(value, is(cache.get(key)));
+                    actual.add(key);
+                    }
+                if (response.getEnd()) break;
+                response = queryPage(channel, observer, cacheId,
+                        QueryPageRequest.newBuilder().setContinuation(response.getContinuation()).build());
+                }
+            assertThat(actual.size(), is(15));
+            assertThat(new java.util.HashSet<>(actual), is(cache.keySet(filter)));
+            NamedCacheResponse size = sendCacheRequest(channel, observer, cacheId,
+                    NamedCacheRequestType.Size, Empty.getDefaultInstance());
+            assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(25));
+            }
+        finally
+            {
+            channel.onCompleted();
+            other.onCompleted();
+            }
+        }
+
+    @Test
+    public void shouldMergeQueryPagesAcrossStorageOwners() throws Exception
+        {
+        String name = ensureUniqueName("distributed-ordered-pages");
+        String storageName = System.getProperty("test.grpc.storage.serializer", "pof");
+        NamedCache<String, Integer> cache = ensureEmptyCache(Coherence.DEFAULT_SCOPE, name);
+        PartitionedService service = (PartitionedService) cache.getCacheService();
+        Serializer storage = service.getSerializer();
+        assertThat(storage.getName(), is(storageName));
+        LocalPlatform platform = LocalPlatform.get();
+        int clusterPort = CacheFactory.getCluster().getDependencies().getGroupPort();
+        Path output = Files.createDirectories(Path.of("target", "test-output", name));
+        OptionsByType options = BedrockInvocationProperties.inherit(OptionsByType.of(
+                ClassName.of(DefaultCacheServer.class),
+                DisplayName.of("query-page-owner"),
+                ClusterName.of(CacheFactory.getCluster().getClusterName()),
+                SystemProperty.of("coherence.localhost", "127.0.0.1"),
+                SystemProperty.of("coherence.ttl", "0"),
+                SystemProperty.of("coherence.wka", "127.0.0.1"),
+                SystemProperty.of("coherence.clusterport", clusterPort),
+                SystemProperty.of("test.multicast.port", clusterPort),
+                SystemProperty.of("test.unicast.port", 0),
+                SystemProperty.of("coherence.cacheconfig", "coherence-config.xml"),
+                SystemProperty.of("coherence.override", "test-coherence-override.xml"),
+                SystemProperty.of("coherence.pof.config", "test-pof-config.xml"),
+                SystemProperty.of("coherence.distributed.localstorage", "true"),
+                SystemProperty.of("test.grpc.storage.serializer", storageName),
+                SystemProperty.of("coherence.grpc.enabled", "false"),
+                SystemProperty.of("coherence.topic.enabled", "false"),
+                FileWriterApplicationConsole.builder(output.toAbsolutePath().toString(), null)));
+        try (CoherenceClusterMember member = platform.launch(CoherenceCacheServer.class, options.asArray()))
+            {
+            Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().size(), is(2));
+            Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().stream()
+                    .allMatch(owner -> service.getOwnedPartitions(owner).cardinality() > 0), is(true));
+            Map<String, Integer> values = new HashMap<>();
+            for (int i = 0; i < 300; i++)
+                {
+                values.put("key-" + i, i % 19 == 0 ? null : i % 11);
+                }
+            cache.putAll(values);
+            for (Serializer serializer : new Serializer[] {new JsonSerializer(),
+                    new com.tangosol.io.pof.ConfigurablePofContext("test-pof-config.xml")})
+                {
+                TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+                StreamObserver<ProxyRequest> channel = openChannel(observer);
+                try
+                    {
+                    init(channel, observer, serializer, Coherence.DEFAULT_SCOPE);
+                    int cacheId = ensureCache(channel, observer, name);
+                    for (boolean descending : new boolean[] {false, true})
+                        {
+                        QueryPageRequest request = queryPageOpen(descending ? 2 : 1, 23, 4096,
+                                QueryPageDefinition.OrderingTarget.Value, descending);
+                        List<String> actual = new ArrayList<>();
+                        while (true)
+                            {
+                            QueryPageResponse response = queryPage(channel, observer, cacheId, request);
+                            assertThat(response.getEntriesCount() <= 23, is(true));
+                            assertThat(response.getSerializedSize() <= 4096, is(true));
+                            for (BinaryKeyAndValue entry : response.getEntriesList())
+                                {
+                                String key = BinaryHelper.fromByteString(entry.getKey(), serializer);
+                                Integer value = BinaryHelper.fromByteString(entry.getValue(), serializer);
+                                assertThat(values.containsKey(key), is(true));
+                                assertThat(value, is(values.get(key)));
+                                actual.add(key);
+                                }
+                            if (response.getEnd())
+                                {
+                                break;
+                                }
+                            request = QueryPageRequest.newBuilder()
+                                    .setContinuation(response.getContinuation()).build();
+                            }
+                        List<String> expected = new ArrayList<>(values.keySet());
+                        expected.sort((a, b) ->
+                            {
+                            int n = SafeComparator.INSTANCE.compare(values.get(a), values.get(b));
+                            return n == 0 ? ExternalizableHelper.toBinary(a, storage)
+                                    .compareTo(ExternalizableHelper.toBinary(b, storage)) : descending ? -n : n;
+                            });
+                        assertThat(actual, is(expected));
+                        assertThat(new java.util.HashSet<>(actual).size(), is(300));
+                        }
+                    }
+                finally
+                    {
+                    channel.onCompleted();
+                    }
+                }
+            }
+        Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().size(), is(1));
+        }
+
+    @Test
+    public void shouldRejectQueryKeyConversionThatLosesStoredIdentity() throws Exception
+        {
+        // Java storage deliberately distinguishes equal-valued Integer and Long keys.
+        // JSON's bare integer materialization cannot round-trip both identities.
+        String name = ensureUniqueName("java-bulk-ordered-key-identity");
+        NamedCache<Number, Integer> cache = ensureEmptyCache(Coherence.DEFAULT_SCOPE, name);
+        assertThat(cache.getCacheService().getSerializer().getName(), is("java"));
+        cache.put(Integer.valueOf(1), 7);
+        cache.put(Long.valueOf(1), 42);
+        assertThat(cache.size(), is(2));
+        for (Serializer serializer : new Serializer[] {new JsonSerializer(), new com.tangosol.io.DefaultSerializer()})
+            {
+            TestProxyResponseStreamObserver observer = new TestProxyResponseStreamObserver();
+            StreamObserver<ProxyRequest> channel = openChannel(observer);
+            try
+                {
+                init(channel, observer, serializer, Coherence.DEFAULT_SCOPE);
+                int cacheId = ensureCache(channel, observer, name);
+                QueryPageRequest request = queryPageOpen(1, 10, 4096,
+                        QueryPageDefinition.OrderingTarget.Value, false);
+                if (serializer instanceof JsonSerializer)
+                    {
+                    assertThrows(RequestIncompleteException.class,
+                            () -> queryPage(channel, observer, cacheId, request));
+                    }
+                else
+                    {
+                    QueryPageResponse response = queryPage(channel, observer, cacheId, request);
+                    assertThat(response.getEnd(), is(true));
+                    assertThat(response.getEntriesCount(), is(2));
+                    Number first = BinaryHelper.fromByteString(response.getEntries(0).getKey(), serializer);
+                    Number second = BinaryHelper.fromByteString(response.getEntries(1).getKey(), serializer);
+                    assertThat(first, instanceOf(Integer.class));
+                    assertThat(second, instanceOf(Long.class));
+                    assertThat(cache.get(first), is(7));
+                    assertThat(cache.get(second), is(42));
+                    }
+                NamedCacheResponse size = sendCacheRequest(channel, observer, cacheId,
+                        NamedCacheRequestType.Size, Empty.getDefaultInstance());
+                assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(2));
+                }
+            finally
+                {
+                channel.onCompleted();
+                }
+            }
+        }
+
+    private QueryPageResponse queryPage(StreamObserver<ProxyRequest> channel, TestProxyResponseStreamObserver observer,
+            int cacheId, QueryPageRequest page) throws Exception
+        {
+        ProxyRequest request = newRequest(NamedCacheRequest.newBuilder().setCacheId(cacheId)
+                .setType(NamedCacheRequestType.QueryPage).setMessage(Any.pack(page)).build());
+        CompletableFuture<ProxyResponse> terminal = observer.addListener(r -> r.getId() == request.getId()
+                && (r.hasComplete() || r.hasError()));
+        channel.onNext(request);
+        ProxyResponse result = terminal.get(1, TimeUnit.MINUTES);
+        if (result.hasError()) throw new RequestIncompleteException(result.getError().getMessage());
+        List<ProxyResponse> rows = observer.values().stream().filter(r -> r.getId() == request.getId()
+                && r.hasMessage()).collect(Collectors.toList());
+        assertThat(rows.size(), is(page.hasReleaseQueryId() ? 0 : 1));
+        return rows.isEmpty() ? null : rows.get(0).getMessage().unpack(NamedCacheResponse.class)
+                .getMessage().unpack(QueryPageResponse.class);
+        }
+
     @Test
     public void shouldCheckWriteableBeforePutAllDispatch()
         {

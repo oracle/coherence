@@ -1,0 +1,276 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+package com.oracle.coherence.grpc.proxy.common.cache;
+
+import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
+import com.oracle.coherence.grpc.GrpcSecurityContext;
+import com.oracle.coherence.grpc.GrpcService;
+import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheRequestType;
+import com.oracle.coherence.grpc.messages.cache.v1.NamedCacheResponse;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageDefinition;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.QueryPageResponse;
+
+import com.tangosol.application.ContainerContext;
+import com.tangosol.coherence.component.net.extend.proxy.NamedCacheProxy;
+import com.tangosol.internal.net.QueryPageSupport;
+import com.tangosol.io.DefaultSerializer;
+import com.tangosol.net.AsyncNamedCache;
+import com.tangosol.net.CacheService;
+import com.tangosol.net.NamedCache;
+import com.tangosol.util.aggregator.PriorityAggregator;
+
+import io.grpc.Context;
+import io.grpc.stub.StreamObserver;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import javax.security.auth.Subject;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Checks asynchronous page admission, cancellation and callback context.
+ *
+ * @author Aleks Seovic  2026.12.31
+ * @since 27.01
+ */
+@SuppressWarnings({"rawtypes", "unchecked"})
+class QueryPageProtocolTest
+    {
+    @Test
+    void shouldReturnBeforeSelectionAndAllowReleaseAndSiblingQuery() throws Exception
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            CompletableFuture<Object[]> selection = new CompletableFuture<>();
+            protocol.selections.add(selection);
+            Observer first = new Observer();
+            protocol.query(open(1), first);
+            assertEquals(1, protocol.aggregateCalls);
+            assertEquals(0, first.complete);
+            assertTrue(first.values.isEmpty());
+
+            Observer released = new Observer();
+            protocol.query(QueryPageRequest.newBuilder().setReleaseQueryId(id(1)).build(), released);
+            assertEquals(1, released.complete);
+            assertEquals(0, released.errors);
+
+            protocol.selections.add(CompletableFuture.completedFuture(empty()));
+            Observer sibling = new Observer();
+            protocol.query(open(2), sibling);
+            assertEquals(1, sibling.complete);
+            assertTrue(sibling.values.get(0).getMessage().unpack(QueryPageResponse.class).getEnd());
+
+            selection.complete(empty());
+            assertEquals(1, first.errors);
+            assertEquals(0, first.complete);
+            assertTrue(first.values.isEmpty());
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
+    void shouldRestoreSubjectGrpcAndContainerContextOnCompletion() throws Exception
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            CompletableFuture<Object[]> selection = new CompletableFuture<>();
+            protocol.selections.add(selection);
+            Observer observer = new Observer();
+            Context.current().withValue(REQUEST_CONTEXT, "query-context").run(() -> protocol.query(open(1), observer));
+            assertNull(REQUEST_CONTEXT.get());
+            assertNull(CONTAINER.get());
+            CompletableFuture.runAsync(() -> selection.complete(empty())).get(5, TimeUnit.SECONDS);
+            assertEquals(1, observer.complete);
+            assertEquals(0, observer.errors);
+            assertEquals("query-context", observer.context);
+            assertSame(protocol.subject, observer.subject);
+            assertEquals(Boolean.TRUE, observer.container);
+            assertNull(REQUEST_CONTEXT.get());
+            assertNull(CONTAINER.get());
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
+    void shouldRejectCompletionAfterConnectionCancellation()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try (Context.CancellableContext context = Context.current().withCancellation())
+            {
+            CompletableFuture<Object[]> selection = new CompletableFuture<>();
+            protocol.selections.add(selection);
+            Observer observer = new Observer();
+            context.run(() -> protocol.query(open(1), observer));
+            context.cancel(null);
+            selection.complete(empty());
+            assertEquals(1, observer.errors);
+            assertEquals(0, observer.complete);
+            assertTrue(observer.values.isEmpty());
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    private static Object[] empty()
+        {
+        return new Object[] {Collections.emptyList(), false};
+        }
+
+    private static ByteString id(int n)
+        {
+        return ByteString.copyFrom(ByteBuffer.allocate(16).putInt(n).array());
+        }
+
+    private static QueryPageRequest open(int n)
+        {
+        return QueryPageRequest.newBuilder().setOpen(QueryPageDefinition.newBuilder().setQueryId(id(n))
+                .setTarget(QueryPageDefinition.OrderingTarget.Value).setRowLimit(2).setByteLimit(1024)
+                .setTimeoutMillis(1000)).build();
+        }
+
+    private static <T> T stub(Class<T> type, InvocationHandler handler, Class<?>... additional)
+        {
+        Class<?>[] types = new Class<?>[additional.length + 1];
+        types[0] = type;
+        System.arraycopy(additional, 0, types, 1, additional.length);
+        return (T) Proxy.newProxyInstance(type.getClassLoader(), types, handler);
+        }
+
+    private static class TestProtocol extends NamedCacheProxyProtocol
+        {
+        TestProtocol()
+            {
+            m_nProtocolVersion = 3;
+            m_serializer = new DefaultSerializer();
+            proxy.setCacheId(1);
+            CacheService cacheService = stub(CacheService.class, (p, method, args) -> m_serializer);
+            AsyncNamedCache async = stub(AsyncNamedCache.class, (p, method, args) ->
+                {
+                assertEquals("aggregate", method.getName());
+                PriorityAggregator priority = (PriorityAggregator) args[1];
+                assertEquals(1000, priority.getRequestTimeoutMillis());
+                assertEquals(1000, priority.getExecutionTimeoutMillis());
+                aggregateCalls++;
+                return selections.remove();
+                });
+            cache = stub(NamedCache.class, (p, method, args) ->
+                {
+                switch (method.getName())
+                    {
+                    case "getQueryPageIdentity": return identity;
+                    case "getCacheService": return cacheService;
+                    case "async": return async;
+                    default: throw new AssertionError("Unexpected synchronous cache call: " + method.getName());
+                    }
+                }, QueryPageSupport.class);
+            ContainerContext container = stub(ContainerContext.class, (p, method, args) ->
+                {
+                assertEquals("runInDomainPartitionContext", method.getName());
+                Boolean previous = CONTAINER.get();
+                CONTAINER.set(true);
+                try
+                    {
+                    return ((Callable<?>) args[0]).call();
+                    }
+                finally
+                    {
+                    if (previous == null) CONTAINER.remove();
+                    else CONTAINER.set(previous);
+                    }
+                });
+            com.tangosol.application.Context application = stub(com.tangosol.application.Context.class,
+                    (p, method, args) -> container);
+            GrpcService.Dependencies dependencies = stub(GrpcService.Dependencies.class,
+                    (p, method, args) -> Optional.of(application));
+            m_service = stub(GrpcService.class, (p, method, args) -> dependencies);
+            }
+
+        void query(QueryPageRequest request, Observer observer)
+            {
+            onQueryPage(proxy, NamedCacheRequest.newBuilder().setCacheId(1)
+                    .setType(NamedCacheRequestType.QueryPage).setMessage(Any.pack(request)).build(), observer);
+            }
+
+        @Override
+        protected NamedCache<?, ?> getNonPassThruCache(NamedCacheProxy ignored)
+            {
+            return cache;
+            }
+
+        @Override
+        protected Subject getSubject()
+            {
+            return subject;
+            }
+
+        final Queue<CompletableFuture<Object[]>> selections = new ArrayDeque<>();
+        final NamedCacheProxy proxy = new NamedCacheProxy();
+        final Object identity = new Object();
+        final Subject subject = new Subject();
+        final NamedCache cache;
+        int aggregateCalls;
+        }
+
+    private static class Observer implements StreamObserver<NamedCacheResponse>
+        {
+        @Override
+        public void onNext(NamedCacheResponse value)
+            {
+            values.add(value);
+            subject = GrpcSecurityContext.getCurrentSubject();
+            context = REQUEST_CONTEXT.get();
+            container = CONTAINER.get();
+            }
+
+        @Override
+        public void onError(Throwable error)
+            {
+            errors++;
+            }
+
+        @Override
+        public void onCompleted()
+            {
+            complete++;
+            }
+
+        final List<NamedCacheResponse> values = new ArrayList<>();
+        int complete;
+        int errors;
+        Subject subject;
+        String context;
+        Boolean container;
+        }
+
+    private static final Context.Key<String> REQUEST_CONTEXT = Context.key("query-page-test");
+    private static final ThreadLocal<Boolean> CONTAINER = new ThreadLocal<>();
+    }
