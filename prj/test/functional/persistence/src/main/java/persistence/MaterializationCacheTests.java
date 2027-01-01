@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -36,7 +36,9 @@ import java.net.http.HttpResponse;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -545,6 +547,54 @@ public class MaterializationCacheTests
         assertTrue(error.toString(), error.toString().contains("materialization-cache"));
         }
 
+    @Test
+    public void eagerFillDuringAggregate() throws Exception
+        {
+        NamedCache<Integer, Counted> off  = CacheFactory.getCache("local-off");
+        NamedCache<Integer, Counted> warm = CacheFactory.getCache("heap-warm");
+        try (AutoCloseable destroyOff  = off::destroy;
+             AutoCloseable destroyWarm = warm::destroy;
+             var executor = Executors.newVirtualThreadPerTaskExecutor())
+            {
+            // use separate services so the held read cannot block a single-worker service
+            off.put(1, new Counted(11));
+            Manager manager = new Manager(warm);
+            AtomicInteger fills = Counted.eagerReads(warm);
+            fills.set(0);
+            var started = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            Counted.readHook = () ->
+                {
+                started.countDown();
+                try
+                    {
+                    assertTrue(release.await(15, TimeUnit.SECONDS));
+                    }
+                catch (InterruptedException e)
+                    {
+                    throw new AssertionError(e);
+                    }
+                };
+
+            var aggregate = executor.submit(() -> conversions(off, 11));
+            try
+                {
+                assertTrue(started.await(15, TimeUnit.SECONDS));
+                Counted.readHook = null;
+                // finish a real eager conversion inside the aggregate's measurement window
+                warm.put(1, new Counted(42));
+                manager.awaitSize(1);
+                assertEquals(1, fills.get());
+                }
+            finally
+                {
+                Counted.readHook = null;
+                release.countDown();
+                }
+            assertEquals(Integer.valueOf(1), aggregate.get(15, TimeUnit.SECONDS));
+            }
+        }
+
     private void exercise(String map) throws Exception
         {
         NamedCache<Integer, Counted> off   = CacheFactory.getCache(map + "-off");
@@ -553,50 +603,55 @@ public class MaterializationCacheTests
         NamedCache<Integer, Counted> large = CacheFactory.getCache(map + "-large");
         NamedCache<Integer, Counted> warm  = CacheFactory.getCache(map + "-warm");
         Map<Integer, Counted> values = new HashMap<>();
-        for (int i = 0; i < 16; i++)
+        try (AutoCloseable destroyOff   = off::destroy;
+             AutoCloseable destroyLazy  = lazy::destroy;
+             AutoCloseable destroyLarge = large::destroy;
+             AutoCloseable destroyWarm  = warm::destroy)
             {
-            values.put(i, new Counted(i));
+            try (AutoCloseable destroySmall = small::destroy)
+                {
+                for (int i = 0; i < 16; i++)
+                    {
+                    values.put(i, new Counted(i));
+                    }
+
+                off.putAll(values);
+                assertEquals(16, conversions(off, 120));
+                assertEquals(16, conversions(off, 120));
+
+                // empty override of the bounded eager parent restores lazy unlimited defaults
+                lazy.putAll(values);
+                assertEquals(16, conversions(lazy, 120));
+                assertEquals(0, conversions(lazy, 120));
+                lazy.put(0, new Counted(100));
+                assertEquals(1, conversions(lazy, 220));
+                assertEquals(0, conversions(lazy, 220));
+
+                small.putAll(values);
+                large.putAll(values);
+                awaitConversions(small, 12);
+                awaitConversions(large, 8);
+                small.truncate();
+                assertEquals(0, small.size());
+                small.putAll(values);
+                awaitConversions(small, 12);
+                }
+            assertEquals(8, conversions(large, 120));
+            assertEquals(16, conversions(off, 120));
+
+            AtomicInteger fills = Counted.eagerReads(warm);
+            fills.set(0);
+            warm.putAll(values);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (fills.get() < values.size() && System.nanoTime() < deadline)
+                {
+                Thread.sleep(10);
+                }
+            assertTrue("eager population before the first read", fills.get() >= values.size());
+            awaitConversions(warm, 0);
+            warm.clear();
+            assertEquals(0, warm.size());
             }
-
-        off.putAll(values);
-        assertEquals(16, conversions(off, 120));
-        assertEquals(16, conversions(off, 120));
-
-        // empty override of the bounded eager parent restores lazy unlimited defaults
-        lazy.putAll(values);
-        assertEquals(16, conversions(lazy, 120));
-        assertEquals(0, conversions(lazy, 120));
-        lazy.put(0, new Counted(100));
-        assertEquals(1, conversions(lazy, 220));
-        assertEquals(0, conversions(lazy, 220));
-
-        small.putAll(values);
-        large.putAll(values);
-        awaitConversions(small, 12);
-        awaitConversions(large, 8);
-        small.truncate();
-        assertEquals(0, small.size());
-        small.putAll(values);
-        awaitConversions(small, 12);
-        small.destroy();
-        assertEquals(8, conversions(large, 120));
-        assertEquals(16, conversions(off, 120));
-
-        Counted.READS.set(0);
-        warm.putAll(values);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (Counted.READS.get() < values.size() && System.nanoTime() < deadline)
-            {
-            Thread.sleep(10);
-            }
-        assertTrue("eager population before the first read", Counted.READS.get() >= values.size());
-        awaitConversions(warm, 0);
-        warm.clear();
-        assertEquals(0, warm.size());
-        warm.destroy();
-        lazy.destroy();
-        large.destroy();
-        off.destroy();
         }
 
     private static void awaitConversions(NamedCache<Integer, Counted> cache, int expected) throws InterruptedException
@@ -679,7 +734,21 @@ public class MaterializationCacheTests
                 {
                 hook.run();
                 }
-            READS.incrementAndGet();
+            // a destroyed cache can still have a conversion in flight on its eager worker
+            String name = Thread.currentThread().getName();
+            if (name.startsWith(EAGER_PREFIX))
+                {
+                EAGER_READS.computeIfAbsent(name, ignored -> new AtomicInteger()).incrementAndGet();
+                }
+            else
+                {
+                READS.incrementAndGet();
+                }
+            }
+
+        static AtomicInteger eagerReads(NamedCache<?, ?> cache)
+            {
+            return EAGER_READS.computeIfAbsent(EAGER_PREFIX + cache.getCacheName(), ignored -> new AtomicInteger());
             }
 
         public int intValue()       { return m_value[0]; }
@@ -692,6 +761,10 @@ public class MaterializationCacheTests
         private final int[] m_value;
         private static final AtomicInteger COPIES = new AtomicInteger();
         private static final AtomicInteger READS = new AtomicInteger();
+
+        // match Storage.MaterializationCache.warmUp and verify the worker in eagerFillDuringAggregate
+        private static final String EAGER_PREFIX = "Materialize-";
+        private static final Map<String, AtomicInteger> EAGER_READS = new ConcurrentHashMap<>();
         private static volatile Runnable readHook;
         }
 
