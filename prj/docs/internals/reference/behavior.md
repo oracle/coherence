@@ -60,7 +60,7 @@ and the [lookup tool](#look-up-a-mapping) for its evidence and open question.
 | Remote topic | [Counts](#inspect-a-remote-topic) · [Lifecycle](#open-or-destroy-a-topic) · [Groups](#manage-a-subscriber-group) · [Destruction](#recognize-topic-destruction) · [Publisher](#create-a-remote-publisher) · [Offer](#publish-a-topic-batch) |
 | Remote subscriber | [Create](#create-a-remote-subscriber) · [Initialize](#initialize-a-remote-subscription) · [Ownership](#follow-remote-channel-ownership) · [Receive](#receive-or-peek-at-an-element) · [Commit](#commit-after-remote-reassignment) · [Seek](#seek-on-a-remote-topic) |
 | gRPC proxy stream | [Initialization](#grpc-initialization) · [Cancellation](#grpc-stream-cancellation) · [Heartbeats](#grpc-heartbeats) |
-| gRPC cache | [Ensure and dispatch](#route-a-grpc-cache-operation) · [Replies](#correlate-a-grpc-cache-reply) · [Reads](#decode-grpc-cache-reads) · [Writes](#interpret-grpc-cache-writes) · [Queries](#trace-a-grpc-query-or-page) |
+| gRPC cache | [Ensure and dispatch](#route-a-grpc-cache-operation) · [Replies](#correlate-a-grpc-cache-reply) · [Reads](#decode-grpc-cache-reads) · [Writes](#interpret-grpc-cache-writes) · [Queries](#trace-a-grpc-query-or-page) · [Ordered pages](#traverse-ordered-grpc-query-pages) |
 | gRPC cache work | [Aggregation and invoke](#select-a-grpc-aggregation-target) · [Continuous](#manage-a-continuous-grpc-aggregate) · [Listen](#register-a-grpc-cache-listener) · [Event](#decode-a-grpc-cache-event) |
 | gRPC queue | [Ensure](#ensure-a-grpc-queue) · [Dispatch](#dispatch-a-grpc-queue-request) · [Result](#read-a-grpc-queue-response) · [Offer](#interpret-a-grpc-queue-offer) |
 | gRPC topic | [Routing](#grpc-topic-routing) · [Lifecycle](#grpc-topic-lifecycle) · [Groups](#grpc-topic-groups) · [Publisher](#grpc-topic-publisher) · [Publish](#grpc-topic-publish) |
@@ -3020,7 +3020,7 @@ A valid stream rejects a cache request. Reconstruct the
 | Initiator | The channel sends `NamedCacheRequest` with type (1), optional cache ID (2) and optional inner `Any` (3). `EnsureCache` (1) carries `EnsureCacheRequest.cache` (1). |
 | Recipient | The proxy allocates a nonzero ID, binds the cache proxy, channel stub and deactivation listener and records the handle. Other operations resolve that handle before dispatch. |
 | Thread | The proxy runs inline or on its executor. Ensure holds the protocol lock through registration and the reply. |
-| Version | [CacheService](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) negotiates 1–2. The enum uses 1–29 for operations. `Unknown` (0) and unrecognized numbers fail. Check the extra version gate for 29. |
+| Version | [CacheService](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) negotiates 1–3. The enum uses 1–30 for operations. `Unknown` (0) and unrecognized numbers fail. Continuous aggregation (29) requires version 2, and ordered query pages (30) require version 3. |
 | Outcome | Ensure sends the cache ID then completion. `Clear` (3) and `Truncate` (28) change contents. `Destroy` (7) removes the proxy and retires its ID. |
 | Failure | Zero, destroyed and missing IDs can fail a later request. A new stream needs its own ensure. A dispatch exception can end just the affected request. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks a missing ID, destruction and truncation. [GrpcMessageCatalogTest](../../../coherence-grpc/src/test/java/com/oracle/coherence/grpc/GrpcMessageCatalogTest.java) checks operation numbers. |
@@ -3146,6 +3146,27 @@ asked for a page or a filtered query.
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks sorted index creation, key selection and value ordering. Exercise interrupted pages separately. |
 | Owner | gRPC query maintainers |
 | Question | Did the client mistake the cookie for data or advance it before successful completion? |
+
+## Traverse ordered gRPC query pages
+
+Keep the page rows provisional until the matching successful completion.
+A continuation resumes the ordering on the same connection; it is not a
+snapshot or a reconnect token.
+
+[Catalog](grpc-messages.md) · [Cache payloads](grpc-messages.md#cache_service_messages_v1proto)
+
+| Check | Evidence |
+| --- | --- |
+| Source | [NamedCacheProxyProtocol.onQueryPage](../../../coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/NamedCacheProxyProtocol.java) dispatches the request through [QueryPageRegistry](../../../coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/QueryPageRegistry.java). |
+| Initiator | `QueryPage` (30) carries `QueryPageRequest` with exactly one operation: open (1), continuation (2), or releaseQueryId (3). `QueryPageDefinition` fixes a 16-byte query ID, optional filter and comparator, ordering target, direction, row and byte limits, and per-fetch timeout. |
+| Recipient | The registry binds the query to its connection, cache ID and cache incarnation. `OrderingTarget` selects Key (1), Value (2), or Entry (3); UnknownTarget (0) is invalid. Key and value ordering default to null-first natural ordering; entry ordering requires a comparator. Equal comparisons use ascending stored key binary identity, even for descending pages. |
+| Thread | Selection runs outside the registry monitor. The registry commits a complete staged page only after rechecking query state, so release or cache invalidation can discard an in-flight result. |
+| Version | CacheService version 3 admits operation 30. Versions 1–2 retain the existing query and byte-cookie page operations and reject ordered query pages. |
+| Outcome | Open and continuation return one `QueryPageResponse` followed by successful completion. It contains the query ID, ordinal, entries, continuation, end flag, limits and fixed expiry. The latest completed fetch can be replayed until its next token is used, the query is released, or it expires. Release completes without a page. |
+| Failure | Changed open controls, stale or foreign continuations, invalid limits and invalidated cache incarnations fail. A selection failure does not advance the page. Concurrent data changes can cause misses or revisits; reconnect and failover do not resume a query. Never advance using a response that did not complete successfully. |
+| Test | [QueryPageRegistryTest](../../../coherence-grpc-proxy-common/src/test/java/com/oracle/coherence/grpc/proxy/common/cache/QueryPageRegistryTest.java) covers replay, fixed expiry, release, invalidation and failed selection. [NamedCacheProxyProtocolIT.shouldTraverseOrderedQueryPagesAndReplay](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks page ordering, limits, replay and serialized null values. |
+| Owner | gRPC query maintainers |
+| Question | Is this the latest completed page on the same connection and cache incarnation, or has the query advanced, expired or been invalidated? |
 
 ## Register a gRPC cache listener
 
