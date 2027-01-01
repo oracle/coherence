@@ -243,6 +243,24 @@ class QueryPageProtocolTest
         }
 
     @Test
+    void shouldExposeStorageOwnerRefusalUnderSafeDisclosure()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            protocol.ownerRefusal = "ordered query pages require support from every storage owner";
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> protocol.query(open(1), new Observer()));
+            assertSafeMessage(failure, protocol.ownerRefusal);
+            assertEquals(0, protocol.aggregateCalls);
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
     void shouldKeepSelectionFailurePrivateUnderSafeDisclosure()
         {
         TestProtocol protocol = new TestProtocol();
@@ -332,7 +350,12 @@ class QueryPageProtocolTest
                 {
                 switch (method.getName())
                     {
-                    case "getQueryPageIdentity": return identity;
+                    case "getQueryPageIdentity":
+                        if (ownerRefusal != null)
+                            {
+                            throw new UnsupportedOperationException(ownerRefusal);
+                            }
+                        return identity;
                     case "getCacheService": return cacheService;
                     case "async": return async;
                     default: throw new AssertionError("Unexpected synchronous cache call: " + method.getName());
@@ -384,6 +407,7 @@ class QueryPageProtocolTest
         final Subject subject = new Subject();
         final NamedCache cache;
         int aggregateCalls;
+        String ownerRefusal;
         }
 
     private static class Observer implements StreamObserver<NamedCacheResponse>
