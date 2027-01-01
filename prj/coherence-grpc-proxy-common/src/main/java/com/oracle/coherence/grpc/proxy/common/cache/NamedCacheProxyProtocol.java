@@ -1291,6 +1291,8 @@ public class NamedCacheProxyProtocol
     protected void onTruncate(NamedCacheProxy proxy, StreamObserver<NamedCacheResponse> observer)
         {
         proxy.truncate();
+        // The lifecycle callback may arrive after the caller's next request.
+        f_queryPages.invalidate(proxy.getCacheId());
         observer.onCompleted();
         }
 
