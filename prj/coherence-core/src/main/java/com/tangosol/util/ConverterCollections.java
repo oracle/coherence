@@ -1433,9 +1433,12 @@ public abstract class ConverterCollections
             if (o instanceof ConverterCollection)
                 {
                 ConverterCollection<F, T> that = (ConverterCollection<F, T>) o;
-                return this.getCollection()   .equals(that.getCollection()   )
-                    && this.getConverterUp()  .equals(that.getConverterUp()  )
-                    && this.getConverterDown().equals(that.getConverterDown());
+                if (this.getCollection()   .equals(that.getCollection()   )
+                        && this.getConverterUp()  .equals(that.getConverterUp()  )
+                        && this.getConverterDown().equals(that.getConverterDown()))
+                    {
+                    return true;
+                    }
                 }
 
             if (o instanceof Set)
@@ -1451,10 +1454,11 @@ public abstract class ConverterCollections
          */
         public int hashCode()
             {
-            int nHash = 0;
-            for (Object o : this.getCollection())
+            int             nHash  = 0;
+            Converter<F, T> convUp = getConverterUp();
+            for (F raw : getCollection())
                 {
-                nHash += NaturalHasher.INSTANCE.hashCode(o);
+                nHash += NaturalHasher.INSTANCE.hashCode(convUp.convert(raw));
                 }
             return nHash;
             }
