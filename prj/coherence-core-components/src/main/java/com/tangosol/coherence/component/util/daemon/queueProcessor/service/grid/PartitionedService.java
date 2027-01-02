@@ -1,6 +1,6 @@
 
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -175,6 +175,37 @@ public abstract class PartitionedService
         extends    com.tangosol.coherence.component.util.daemon.queueProcessor.service.Grid
         implements com.tangosol.net.PartitionedService
     {
+    /**
+     * Storage implementations of the non-default expiry contracts. Keep these
+     * independent because support for one operation does not imply the other.
+     */
+    public static final String BULK_EXPIRY_VERSION        = "bulk-put-expiry-version";
+    public static final String CONDITIONAL_EXPIRY_VERSION = "put-if-absent-expiry-version";
+
+    /**
+     * Local generation of the evidence used by serving proxies. A partition
+     * moving away and back or a member withdrawing and restoring support must
+     * invalidate observations even if the final owner set looks identical.
+     */
+    private final java.util.concurrent.atomic.AtomicLong f_capabilityEpoch =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    public long getCapabilityEpoch()
+        {
+        return f_capabilityEpoch.get();
+        }
+
+    private void onCapabilityChange(Object key)
+        {
+        if ("ownership-enabled".equals(key) || BULK_EXPIRY_VERSION.equals(key)
+                || CONDITIONAL_EXPIRY_VERSION.equals(key)
+                || com.tangosol.internal.net.QueryPageSupport.MEMBER_CONFIG_KEY.equals(key)
+                || com.tangosol.internal.net.ContinuousAggregationSupport.MEMBER_CONFIG_KEY.equals(key))
+            {
+            f_capabilityEpoch.incrementAndGet();
+            }
+        }
+
     // ---- Fields declarations ----
     
     /**
@@ -5442,6 +5473,9 @@ public abstract class PartitionedService
             com.tangosol.internal.net.QueryPageSupport.MEMBER_CONFIG_KEY,
             Integer.valueOf(com.tangosol.internal.net.QueryPageSupport.MEMBER_CONFIG_VERSION));
 
+        getThisMemberConfigMap().put(BULK_EXPIRY_VERSION, Integer.valueOf(1));
+        getThisMemberConfigMap().put(CONDITIONAL_EXPIRY_VERSION, Integer.valueOf(1));
+
         // configure the deferred backup timeout; default to packet timeout
         String sDelayMillis = Config.getProperty("coherence.distributed.deferredbackuptimeout");
         setDeferredBackupTimeoutMillis(sDelayMillis == null
@@ -6467,6 +6501,7 @@ public abstract class PartitionedService
      */
     public void onNotifyServiceLeft(com.tangosol.coherence.component.net.Member member)
         {
+        f_capabilityEpoch.incrementAndGet();
         if (deferBackupAction((PartitionSet) null, () -> onNotifyServiceLeft(member)))
             {
             return;
@@ -6967,6 +7002,7 @@ public abstract class PartitionedService
      */
     public void onPartitionConfigUpdate(com.tangosol.util.MapEvent event)
         {
+        f_capabilityEpoch.incrementAndGet();
         if (deferBackupAction((Integer) event.getKey(), () -> onPartitionConfigUpdate(event)))
             {
             return;
@@ -7637,6 +7673,7 @@ public abstract class PartitionedService
      */
     public void onPrimaryOwnershipChanged(int nPartition)
         {
+        f_capabilityEpoch.incrementAndGet();
         if (getPartitionAssignments()[nPartition][0] != 0)
             {
             clearContention(nPartition);
@@ -18535,6 +18572,8 @@ public abstract class PartitionedService
         // Declared at the super level
         public void onEvent(com.tangosol.util.MapEvent event)
             {
+            // the service replaces the bootstrap map when it joins
+            ((PartitionedService) get_Module()).onCapabilityChange(event.getKey());
             super.onEvent(event);
             }
         }
@@ -18670,6 +18709,7 @@ public abstract class PartitionedService
             
             PartitionedService service = (PartitionedService) getService();
 
+            service.onCapabilityChange(getKey());
             if (Base.equals("ownership-enabled", getKey()))
                 {
                 com.tangosol.internal.net.security.PeerProofReadiness.recordTopologyChange();
