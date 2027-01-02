@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2022, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -15,6 +15,8 @@ import com.tangosol.util.function.Remote;
 import org.junit.Test;
 
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.hamcrest.Matchers.allOf;
 import static org.junit.Assert.assertEquals;
@@ -77,5 +79,56 @@ public class ConverterCollectionsTest
                 cacheStrings.merge("4", "4", functionMerge));
         assertThat(cacheStrings, hasEntry("4", "7"));
                 assertThat(cacheInts, hasEntry(4, 7));
+        }
+
+    @Test
+    public void testConverterSetEqualsComparesVisibleElements()
+        {
+        assertEquivalentViews(Set.<Integer>of(), Set.<Integer>of(), Set.<String>of());
+        assertEquivalentViews(Set.of(1, 2, 3), Set.of(1, 2, 3), Set.of("1", "2", "3"));
+
+        Set<String> lower = new HashSet<>();
+        lower.add("a");
+        lower.add("b");
+        lower.add("c");
+        Set<String> upper = new HashSet<>();
+        upper.add("A");
+        upper.add("B");
+        upper.add("C");
+        Set<String> fromLower = ConverterCollections.getSet(lower, String::toUpperCase, String::toLowerCase);
+        Set<String> fromUpper = ConverterCollections.getSet(upper, value -> value, value -> value);
+        Set<String> plainUpper = Set.of("A", "B", "C");
+
+        assertBothWays(fromLower, fromUpper);
+        assertBothWays(fromLower, plainUpper);
+        assertEquals(plainUpper.hashCode(), fromLower.hashCode());
+        assertEquals(fromLower.hashCode(), fromUpper.hashCode());
+
+        Set<String> keys = ConverterCollections.getSet(Set.of(1, 2, 3),
+                n -> String.valueOf(n), s -> Integer.valueOf(s));
+        Set<String> other = ConverterCollections.getSet(Set.of(1, 2, 4),
+                n -> String.valueOf(n), Integer::valueOf);
+
+        assertFalse(keys.equals(other));
+        assertFalse(other.equals(keys));
+        }
+
+    private static void assertEquivalentViews(Set<Integer> rawFirst, Set<Integer> rawSecond, Set<String> visible)
+        {
+        Set<String> first = ConverterCollections.getSet(rawFirst,
+                n -> String.valueOf(n), Integer::valueOf);
+        Set<String> second = ConverterCollections.getSet(rawSecond,
+                n -> Integer.toString(n), s -> Integer.parseInt(s));
+
+        assertBothWays(first, second);
+        assertBothWays(first, visible);
+        assertEquals(visible.hashCode(), first.hashCode());
+        assertEquals(first.hashCode(), second.hashCode());
+        }
+
+    private static void assertBothWays(Set<?> left, Set<?> right)
+        {
+        assertEquals(left, right);
+        assertEquals(right, left);
         }
     }
