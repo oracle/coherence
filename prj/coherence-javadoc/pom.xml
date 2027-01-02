@@ -121,6 +121,12 @@
 
     <dependency>
       <groupId>${coherence.group.id}</groupId>
+      <artifactId>coherence-eclipselink</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+
+    <dependency>
+      <groupId>${coherence.group.id}</groupId>
       <artifactId>coherence-discovery</artifactId>
       <version>${project.version}</version>
     </dependency>
@@ -444,6 +450,9 @@
                     </resource>
                     <resource>
                       <directory>../coherence-jpa/src/main/java</directory>
+                    </resource>
+                    <resource>
+                      <directory>../coherence-eclipselink/src/main/java</directory>
                     </resource>
                     <resource>
                       <directory>../coherence-discovery/src/main/java</directory>
