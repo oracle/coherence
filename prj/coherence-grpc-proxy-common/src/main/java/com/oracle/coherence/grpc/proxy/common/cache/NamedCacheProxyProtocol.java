@@ -16,6 +16,8 @@ import com.oracle.coherence.grpc.GrpcSecurityContext;
 import com.oracle.coherence.grpc.GrpcService;
 import com.oracle.coherence.grpc.NamedCacheProtocol;
 
+import com.oracle.coherence.grpc.messages.cache.v1.CacheCapabilitiesRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.GuardedCacheRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.EnsureCacheRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.ContinuousAggregationRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.ExecuteRequest;
@@ -154,6 +156,7 @@ public class NamedCacheProxyProtocol
             for (NamedCacheProxy proxy : m_aProxy)
                 {
                 com.tangosol.net.messaging.Channel channel = proxy.getChannel();
+                invalidateCapabilities(proxy);
                 proxy.unregisterChannel(channel);
                 NamedCache<?, ?> cache = proxy.getNamedCache();
                 if (cache != null && cache.isActive())
@@ -219,6 +222,37 @@ public class NamedCacheProxyProtocol
             if (proxy == null)
                 {
                 throw new IllegalStateException("No cache proxy exist for id " + cacheId + " request=" + requestType);
+                }
+
+            if (requestType == NamedCacheRequestType.CacheCapabilities
+                    || requestType == NamedCacheRequestType.ExecuteGuarded)
+                {
+                if (m_nProtocolVersion < 4)
+                    {
+                    throw Status.UNIMPLEMENTED.withDescription("cache capabilities require CacheService protocol version 4")
+                            .asRuntimeException();
+                    }
+                ChannelStub channel = (ChannelStub) proxy.getChannel();
+                if (m_fClosed || channel == null)
+                    {
+                    throw Status.FAILED_PRECONDITION.withDescription("Cache channel is closed").asRuntimeException();
+                    }
+
+                CacheCapabilities capabilities = channel.f_capabilities;
+                if (requestType == NamedCacheRequestType.CacheCapabilities)
+                    {
+                    var probe = unpack(request, CacheCapabilitiesRequest.class);
+                    var result = capabilities.discover(probe, () -> CacheCapabilities.inspect(proxy));
+                    observer.onNext(response(proxy).setMessage(Any.pack(result)).build());
+                    observer.onCompleted();
+                    return;
+                    }
+
+                // the operation fixes both the message type and handler
+                GuardedCacheRequest guarded = unpack(request, GuardedCacheRequest.class);
+                requestType = capabilities.validate(guarded, () -> CacheCapabilities.inspect(proxy));
+                request = NamedCacheRequest.newBuilder().setCacheId(cacheId).setType(requestType)
+                        .setMessage(guarded.getMessage()).build();
                 }
 
             switch (requestType)
@@ -464,6 +498,7 @@ public class NamedCacheProxyProtocol
             f_queryPages.invalidate(nId);
             if (proxy != null)
                 {
+                invalidateCapabilities(proxy);
                 proxy.getNamedCache().destroy();
                 }
             m_destroyedIds.add(nId);
@@ -498,7 +533,6 @@ public class NamedCacheProxyProtocol
             NamedCacheProxy   cacheProxy = new NamedCacheProxy();
             cacheProxy.setNamedCache(cache);
             cacheProxy.setCacheId(cacheId);
-            cacheProxy.addMapListener(new CacheListener(cacheId));
 
             Serializer serializerThis = m_proxy.getSerializer();
             Serializer serializerThat = CacheServiceProxy.getSerializer(cache);
@@ -506,6 +540,7 @@ public class NamedCacheProxyProtocol
 
             ChannelStub channelStub = new ChannelStub(cacheId, fCompatible);
             channelStub.setSubject(getSubject());
+            cacheProxy.addMapListener(new CacheListener(cacheId, channelStub.f_capabilities));
             cacheProxy.registerChannel(channelStub);
 
             m_aProxy.set(cacheId, cacheProxy);
@@ -1311,9 +1346,18 @@ public class NamedCacheProxyProtocol
         complete(proxy.size(), proxy.getCacheId(), observer);
         }
 
+    private void invalidateCapabilities(NamedCacheProxy proxy)
+        {
+        if (proxy.getChannel() instanceof ChannelStub channel)
+            {
+            channel.f_capabilities.invalidate();
+            }
+        }
+
     protected void onTruncate(NamedCacheProxy proxy, StreamObserver<NamedCacheResponse> observer)
         {
         proxy.truncate();
+        invalidateCapabilities(proxy);
         // The lifecycle callback may arrive after the caller's next request.
         f_queryPages.invalidate(proxy.getCacheId());
         observer.onCompleted();
@@ -1372,6 +1416,8 @@ public class NamedCacheProxyProtocol
     public class ChannelStub
             extends Channel
         {
+        private final CacheCapabilities f_capabilities = new CacheCapabilities();
+
         /**
          * Create the {@link ChannelStub}.
          *
@@ -1541,8 +1587,25 @@ public class NamedCacheProxyProtocol
         {
         public CacheListener(int cacheId)
             {
-            m_cacheId = cacheId;
+            this(cacheId, null);
             }
+
+        private CacheListener(int cacheId, CacheCapabilities capabilities)
+            {
+            m_cacheId = cacheId;
+            f_capabilities = capabilities;
+            }
+
+        private void invalidate()
+            {
+            if (f_capabilities != null)
+                {
+                f_capabilities.invalidate();
+                }
+            f_queryPages.invalidate(m_cacheId);
+            }
+
+        private final CacheCapabilities f_capabilities;
 
         @Override
         public void entryInserted(MapEvent evt)
@@ -1554,14 +1617,14 @@ public class NamedCacheProxyProtocol
         public void entryUpdated(MapEvent evt)
             {
             // Cache truncated
-            f_queryPages.invalidate(m_cacheId);
+            invalidate();
             send(ResponseType.Truncated);
             }
 
         @Override
         public void entryDeleted(MapEvent evt)
             {
-            f_queryPages.invalidate(m_cacheId);
+            invalidate();
             // Deactivation also dispatches entryDeleted when a cache is released
             // or its local cache service stops; only report true destruction.
             Object source = evt.getSource();
@@ -1631,5 +1694,5 @@ public class NamedCacheProxyProtocol
     /**
      * A flag indicating whether this proxy protocol is closed.
      */
-    protected boolean m_fClosed;
+    protected volatile boolean m_fClosed;
     }

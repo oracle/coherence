@@ -31,6 +31,10 @@ import com.oracle.coherence.grpc.BinaryHelper;
 import com.oracle.coherence.grpc.ErrorsHelper;
 import com.oracle.coherence.grpc.NamedCacheProtocol;
 
+import com.oracle.coherence.grpc.messages.cache.v1.CacheCapabilitiesRequest;
+import com.oracle.coherence.grpc.messages.cache.v1.CacheCapabilitiesResponse;
+import com.oracle.coherence.grpc.messages.cache.v1.CacheCapability;
+import com.oracle.coherence.grpc.messages.cache.v1.GuardedCacheRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.EnsureCacheRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.ExecuteRequest;
 import com.oracle.coherence.grpc.messages.cache.v1.IndexRequest;
@@ -150,6 +154,244 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class NamedCacheProxyProtocolIT
         extends BaseVersionOneGrpcServiceIT
     {
+    @Test
+    public void shouldKeepOlderCacheStreamsUsable() throws Exception
+        {
+        String name = ensureUniqueName("legacy-capability");
+        String scope = Coherence.DEFAULT_SCOPE;
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        cache.put("legacy", 17);
+        for (int version = 1; version <= 3; version++)
+            {
+            var observer = new TestProxyResponseStreamObserver();
+            var channel = openChannel(observer);
+            try
+                {
+                channel.onNext(ProxyRequest.newBuilder().setId(m_messageID.incrementAndGet())
+                        .setInit(InitRequest.newBuilder().setProtocol(NamedCacheProtocol.PROTOCOL_NAME)
+                                .setProtocolVersion(version).setSupportedProtocolVersion(1)
+                                .setFormat(new JsonSerializer().getName()).setScope(scope)).build());
+                observer.awaitCount(1, 1, TimeUnit.MINUTES);
+                assertThat(observer.values().get(0).getInit().getProtocolVersion(), is(version));
+                int id = ensureCache(channel, observer, name);
+                assertThrows(RequestIncompleteException.class, () -> discover(channel, observer, id));
+                assertThrows(RequestIncompleteException.class, () -> sendCacheRequest(channel, observer,
+                        id, NamedCacheRequestType.ExecuteGuarded, GuardedCacheRequest.getDefaultInstance()));
+                NamedCacheResponse size = sendCacheRequest(channel, observer, id, NamedCacheRequestType.Size,
+                        Empty.getDefaultInstance());
+                assertThat(size.getMessage().unpack(Int32Value.class).getValue(), is(1));
+                }
+            finally
+                {
+                channel.onCompleted();
+                }
+            }
+        }
+
+    @ParameterizedTest(name = "{index} serializer={0} scope={2}")
+    @MethodSource("serializers")
+    public void shouldBindCacheCapabilitiesToThisRoute(String ignored, Serializer serializer, String scope)
+            throws Exception
+        {
+        String name = ensureUniqueName("effective-capabilities");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        var observer = new TestProxyResponseStreamObserver();
+        var channel = openChannel(observer);
+        var otherObserver = new TestProxyResponseStreamObserver();
+        var other = openChannel(otherObserver);
+        try
+            {
+            init(channel, observer, serializer, scope);
+            init(other, otherObserver, serializer, scope);
+            assertThat(observer.values().get(0).getInit().getProtocolVersion(), is(4));
+            int id = ensureCache(channel, observer, name);
+            int sibling = ensureCache(channel, observer, name);
+            int replacement = ensureCache(other, otherObserver, name);
+            var report = discover(channel, observer, id);
+            assertThat(report.getResultsList().stream().map(CacheCapability::getStateValue).toList(),
+                    is(List.of(1, 1, 1, 1, 2, 0)));
+            assertThat(discover(channel, observer, id), is(report));
+            assertThat(cache.isEmpty(), is(true));
+
+            var put = PutAllRequest.newBuilder().setTtl(-1).addEntries(BinaryKeyAndValue.newBuilder()
+                    .setKey(toByteString("bulk", serializer)).setValue(toByteString(12, serializer))).build();
+            var guarded = guarded(report, 2, put);
+            assertThrows(RequestIncompleteException.class, () -> execute(other, otherObserver, replacement, guarded));
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, sibling, guarded));
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id,
+                    guarded.toBuilder().setOperation(3).build()));
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id,
+                    guarded(report, 2, put.toBuilder().setTtl(0).build())));
+            assertThat(cache.isEmpty(), is(true));
+
+            execute(channel, observer, id, guarded);
+            assertThat(cache.get("bulk"), is(12));
+            var conditional = PutRequest.newBuilder().setTtl(60000).setKey(toByteString("absent", serializer))
+                    .setValue(toByteString(33, serializer)).build();
+            execute(channel, observer, id, guarded(report, 3, conditional));
+            assertThat(cache.get("absent"), is(33));
+
+            var open = queryPageOpen(21, 1, 4096, QueryPageDefinition.OrderingTarget.Key, false);
+            NamedCacheResponse row = (NamedCacheResponse) execute(channel, observer, id, guarded(report, 1, open));
+            QueryPageResponse page = row.getMessage().unpack(QueryPageResponse.class);
+            assertThat(page.getEntriesCount(), is(1));
+            assertThat(page.getEnd(), is(false));
+            var release = QueryPageRequest.newBuilder().setReleaseQueryId(open.getOpen().getQueryId()).build();
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, guarded(report, 1, release)));
+            queryPage(channel, observer, id, release);
+
+            sendCacheRequest(channel, observer, id, NamedCacheRequestType.Truncate, Empty.getDefaultInstance());
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, guarded));
+            assertThat(cache.isEmpty(), is(true));
+            var current = discover(channel, observer, id);
+            assertThat(current.getResults(1).getGuard(), is(not(report.getResults(1).getGuard())));
+            assertThat(current.getResults(1).getState(), is(CacheCapability.State.SUPPORTED));
+            }
+        finally
+            {
+            other.onCompleted();
+            channel.onCompleted();
+            }
+        }
+
+    @Test
+    public void shouldInvalidateGuardsDuringRollingOwnershipChanges() throws Exception
+        {
+        String scope = Coherence.DEFAULT_SCOPE;
+        String name = ensureUniqueName("rolling-capabilities");
+        NamedCache<String, Integer> cache = ensureEmptyCache(scope, name);
+        PartitionedService service = (PartitionedService) cache.getCacheService();
+        var actual = (com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.partitionedService.PartitionedCache)
+                ((com.tangosol.coherence.component.util.SafeService) service).getService();
+        Map config = actual.getThisMemberConfigMap();
+        String key = com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid.PartitionedService.BULK_EXPIRY_VERSION;
+        Object version = config.get(key);
+        assertThat(version, is(Integer.valueOf(1)));
+        var observer = new TestProxyResponseStreamObserver();
+        var channel = openChannel(observer);
+        Serializer serializer = new JsonSerializer();
+        try
+            {
+            init(channel, observer, serializer, scope);
+            int id = ensureCache(channel, observer, name);
+            var write = PutAllRequest.newBuilder().setTtl(60000).addEntries(BinaryKeyAndValue.newBuilder()
+                    .setKey(toByteString("rolling", serializer)).setValue(toByteString(42, serializer))).build();
+            var before = guarded(discover(channel, observer, id), 2, write);
+            GuardedCacheRequest during;
+            try (var second = launchQueryOwner(name, service.getSerializer().getName()))
+                {
+                Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().size(), is(2));
+                Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().stream()
+                        .allMatch(owner -> service.getOwnedPartitions(owner).cardinality() > 0), is(true));
+                assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, before));
+                // the first primary can move while other transfers are still in flight
+                Eventually.assertDeferred(actual::isDistributionStable, is(true));
+                var supported = discover(channel, observer, id);
+                assertThat(supported.getResults(1).getState(), is(CacheCapability.State.SUPPORTED));
+                var held = guarded(supported, 2, write);
+                config.remove(key);
+                var missing = discover(channel, observer, id);
+                assertThat(missing.getResults(1).getState(), is(CacheCapability.State.UNKNOWN));
+                assertThat(missing.getResults(2).getState(), is(CacheCapability.State.SUPPORTED));
+                assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, held));
+                config.put(key, 0);
+                assertThat(discover(channel, observer, id).getResults(1).getState(), is(CacheCapability.State.UNSUPPORTED));
+                config.put(key, version);
+                var restored = guarded(discover(channel, observer, id), 2, write);
+                config.remove(key);
+                config.put(key, version);
+                // no intervening probe, all member IDs and current values are identical
+                assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, restored));
+                during = guarded(discover(channel, observer, id), 2, write);
+                }
+            Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().size(), is(1));
+            Eventually.assertDeferred(() -> service.getOwnedPartitions(CacheFactory.getCluster().getLocalMember())
+                    .cardinality(), is(service.getPartitionCount()));
+            Eventually.assertDeferred(actual::isDistributionStable, is(true));
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, during));
+            assertThrows(RequestIncompleteException.class, () -> execute(channel, observer, id, before));
+            assertThat(cache.isEmpty(), is(true));
+            execute(channel, observer, id, guarded(discover(channel, observer, id), 2, write));
+            assertThat(cache.get("rolling"), is(42));
+            }
+        finally
+            {
+            config.put(key, version);
+            channel.onCompleted();
+            }
+        }
+
+    private CacheCapabilitiesResponse discover(StreamObserver<ProxyRequest> channel,
+            TestProxyResponseStreamObserver observer, int id) throws Exception
+        {
+        var ids = List.of(1, 2, 3, 4, 5, -1);
+        var payload = CacheCapabilitiesRequest.newBuilder().addAllOperations(ids).build();
+        ProxyRequest request = newRequest(NamedCacheRequest.newBuilder().setCacheId(id)
+                .setType(NamedCacheRequestType.CacheCapabilities).setMessage(Any.pack(payload)).build());
+        var terminal = observer.addListener(r -> r.getId() == request.getId() && (r.hasComplete() || r.hasError()));
+        channel.onNext(request);
+        var end = terminal.get(1, TimeUnit.MINUTES);
+        var frames = observer.values().stream().filter(r -> r.getId() == request.getId()).toList();
+        if (end.hasError())
+            {
+            assertThat(frames.size(), is(1));
+            throw new RequestIncompleteException(end.getError().getMessage());
+            }
+        assertThat(frames.size(), is(2));
+        assertThat(frames.get(1).hasComplete(), is(true));
+        var envelope = frames.get(0).getMessage().unpack(NamedCacheResponse.class);
+        assertThat(envelope.getCacheId(), is(id));
+        assertThat(envelope.getType(), is(ResponseType.Message));
+        var report = envelope.getMessage().unpack(CacheCapabilitiesResponse.class);
+        assertThat(report.getResultsList().stream().map(CacheCapability::getOperation).toList(), is(ids));
+        for (var entry : report.getResultsList())
+            {
+            assertThat(entry.getGuard().size(), is(entry.getState() == CacheCapability.State.SUPPORTED ? 16 : 0));
+            }
+        return report;
+        }
+
+    private GuardedCacheRequest guarded(CacheCapabilitiesResponse report, int id, Message payload)
+        {
+        var capability = report.getResults(id - 1);
+        assertThat(capability.getOperation(), is(id));
+        assertThat(capability.getState(), is(CacheCapability.State.SUPPORTED));
+        return GuardedCacheRequest.newBuilder().setOperation(id).setGuard(capability.getGuard())
+                .setMessage(Any.pack(payload)).build();
+        }
+
+    private Message execute(StreamObserver<ProxyRequest> channel, TestProxyResponseStreamObserver observer,
+            int id, GuardedCacheRequest request) throws Exception
+        {
+        return sendCacheRequest(channel, observer, id, NamedCacheRequestType.ExecuteGuarded, request);
+        }
+
+    private CoherenceClusterMember launchQueryOwner(String name, String storageName) throws Exception
+        {
+        LocalPlatform platform = LocalPlatform.get();
+        int clusterPort = CacheFactory.getCluster().getDependencies().getGroupPort();
+        Path output = Files.createDirectories(Path.of("target", "test-output", name));
+        OptionsByType options = BedrockInvocationProperties.inherit(OptionsByType.of(
+                ClassName.of(DefaultCacheServer.class),
+                DisplayName.of("query-page-owner"),
+                ClusterName.of(CacheFactory.getCluster().getClusterName()),
+                SystemProperty.of("coherence.localhost", "127.0.0.1"),
+                SystemProperty.of("coherence.ttl", "0"),
+                SystemProperty.of("coherence.wka", "127.0.0.1"),
+                SystemProperty.of("coherence.clusterport", clusterPort),
+                SystemProperty.of("test.multicast.port", clusterPort),
+                SystemProperty.of("test.unicast.port", 0),
+                SystemProperty.of("coherence.cacheconfig", "coherence-config.xml"),
+                SystemProperty.of("coherence.override", "test-coherence-override.xml"),
+                SystemProperty.of("coherence.pof.config", "test-pof-config.xml"),
+                SystemProperty.of("coherence.distributed.localstorage", "true"),
+                SystemProperty.of("test.grpc.storage.serializer", storageName),
+                SystemProperty.of("coherence.grpc.enabled", "false"),
+                SystemProperty.of("coherence.topic.enabled", "false"),
+                FileWriterApplicationConsole.builder(output.toAbsolutePath().toString(), null)));
+        return platform.launch(CoherenceCacheServer.class, options.asArray());
+        }
+
     @ParameterizedTest(name = "{index} serializer={0} scope={2}")
     @MethodSource("serializers")
     public void shouldTraverseOrderedQueryPagesAndReplay(String ignored, Serializer serializer, String scope)
@@ -530,28 +772,7 @@ public class NamedCacheProxyProtocolIT
         PartitionedService service = (PartitionedService) cache.getCacheService();
         Serializer storage = service.getSerializer();
         assertThat(storage.getName(), is(storageName));
-        LocalPlatform platform = LocalPlatform.get();
-        int clusterPort = CacheFactory.getCluster().getDependencies().getGroupPort();
-        Path output = Files.createDirectories(Path.of("target", "test-output", name));
-        OptionsByType options = BedrockInvocationProperties.inherit(OptionsByType.of(
-                ClassName.of(DefaultCacheServer.class),
-                DisplayName.of("query-page-owner"),
-                ClusterName.of(CacheFactory.getCluster().getClusterName()),
-                SystemProperty.of("coherence.localhost", "127.0.0.1"),
-                SystemProperty.of("coherence.ttl", "0"),
-                SystemProperty.of("coherence.wka", "127.0.0.1"),
-                SystemProperty.of("coherence.clusterport", clusterPort),
-                SystemProperty.of("test.multicast.port", clusterPort),
-                SystemProperty.of("test.unicast.port", 0),
-                SystemProperty.of("coherence.cacheconfig", "coherence-config.xml"),
-                SystemProperty.of("coherence.override", "test-coherence-override.xml"),
-                SystemProperty.of("coherence.pof.config", "test-pof-config.xml"),
-                SystemProperty.of("coherence.distributed.localstorage", "true"),
-                SystemProperty.of("test.grpc.storage.serializer", storageName),
-                SystemProperty.of("coherence.grpc.enabled", "false"),
-                SystemProperty.of("coherence.topic.enabled", "false"),
-                FileWriterApplicationConsole.builder(output.toAbsolutePath().toString(), null)));
-        try (CoherenceClusterMember member = platform.launch(CoherenceCacheServer.class, options.asArray()))
+        try (CoherenceClusterMember member = launchQueryOwner(name, storageName))
             {
             Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().size(), is(2));
             Eventually.assertDeferred(() -> service.getOwnershipEnabledMembers().stream()
