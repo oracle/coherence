@@ -326,6 +326,70 @@ class QueryPageProtocolTest
         }
 
     @Test
+    void shouldExposeStorageOwnerRefusalUnderSafeDisclosure()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            protocol.ownerRefusal = "ordered query pages require support from every storage owner";
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> protocol.query(open(1), new Observer()));
+            assertSafeMessage(failure, protocol.ownerRefusal);
+            assertEquals(io.grpc.Status.Code.FAILED_PRECONDITION, io.grpc.Status.fromThrowable(failure).getCode());
+            assertEquals(0, protocol.aggregateCalls);
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
+    void shouldRejectPageWhenOwnersDisappearDuringSelection()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            CompletableFuture<Object[]> selection = new CompletableFuture<>();
+            protocol.selections.add(selection);
+            Observer observer = new Observer();
+            protocol.query(open(1), observer);
+            assertEquals(1, protocol.aggregateCalls);
+
+            protocol.ownerRefusal = "ordered query pages require available storage owners";
+            selection.complete(empty());
+
+            assertEquals(1, observer.errors);
+            assertEquals(0, observer.complete);
+            assertTrue(observer.values.isEmpty());
+            assertSafeMessage(observer.failure, protocol.ownerRefusal);
+            assertEquals(io.grpc.Status.Code.FAILED_PRECONDITION, io.grpc.Status.fromThrowable(observer.failure).getCode());
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
+    void shouldKeepUnrelatedIdentityFailurePrivate()
+        {
+        TestProtocol protocol = new TestProtocol();
+        try
+            {
+            protocol.ownerRefusal = "private provider diagnostic";
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> protocol.query(open(1), new Observer()));
+            assertSafeMessage(failure, ErrorsHelper.SAFE_INTERNAL_ERROR_MESSAGE);
+            assertEquals(0, protocol.aggregateCalls);
+            }
+        finally
+            {
+            protocol.close();
+            }
+        }
+
+    @Test
     void shouldKeepSelectionFailurePrivateUnderSafeDisclosure()
         {
         TestProtocol protocol = new TestProtocol();
@@ -415,7 +479,12 @@ class QueryPageProtocolTest
                 {
                 switch (method.getName())
                     {
-                    case "getQueryPageIdentity": return identity;
+                    case "getQueryPageIdentity":
+                        if (ownerRefusal != null)
+                            {
+                            throw new UnsupportedOperationException(ownerRefusal);
+                            }
+                        return identity;
                     case "getCacheService": return cacheService;
                     case "async": return async;
                     default: throw new AssertionError("Unexpected synchronous cache call: " + method.getName());
@@ -483,6 +552,7 @@ class QueryPageProtocolTest
         final Subject subject = new Subject();
         final NamedCache cache;
         int aggregateCalls;
+        String ownerRefusal;
         }
 
     private static class Observer implements StreamObserver<NamedCacheResponse>
