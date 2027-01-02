@@ -60,7 +60,7 @@ and the [lookup tool](#look-up-a-mapping) for its evidence and open question.
 | Remote topic | [Counts](#inspect-a-remote-topic) · [Lifecycle](#open-or-destroy-a-topic) · [Groups](#manage-a-subscriber-group) · [Destruction](#recognize-topic-destruction) · [Publisher](#create-a-remote-publisher) · [Offer](#publish-a-topic-batch) |
 | Remote subscriber | [Create](#create-a-remote-subscriber) · [Initialize](#initialize-a-remote-subscription) · [Ownership](#follow-remote-channel-ownership) · [Receive](#receive-or-peek-at-an-element) · [Commit](#commit-after-remote-reassignment) · [Seek](#seek-on-a-remote-topic) |
 | gRPC proxy stream | [Initialization](#grpc-initialization) · [Cancellation](#grpc-stream-cancellation) · [Heartbeats](#grpc-heartbeats) |
-| gRPC cache | [Ensure and dispatch](#route-a-grpc-cache-operation) · [Replies](#correlate-a-grpc-cache-reply) · [Reads](#decode-grpc-cache-reads) · [Writes](#interpret-grpc-cache-writes) · [Queries](#trace-a-grpc-query-or-page) · [Ordered pages](#traverse-ordered-grpc-query-pages) |
+| gRPC cache | [Ensure and dispatch](#route-a-grpc-cache-operation) · [Capabilities](#check-a-grpc-cache-capability) · [Replies](#correlate-a-grpc-cache-reply) · [Reads](#decode-grpc-cache-reads) · [Writes](#interpret-grpc-cache-writes) · [Queries](#trace-a-grpc-query-or-page) · [Ordered pages](#traverse-ordered-grpc-query-pages) |
 | gRPC cache work | [Aggregation and invoke](#select-a-grpc-aggregation-target) · [Continuous](#manage-a-continuous-grpc-aggregate) · [Listen](#register-a-grpc-cache-listener) · [Event](#decode-a-grpc-cache-event) |
 | gRPC queue | [Ensure](#ensure-a-grpc-queue) · [Dispatch](#dispatch-a-grpc-queue-request) · [Result](#read-a-grpc-queue-response) · [Offer](#interpret-a-grpc-queue-offer) |
 | gRPC topic | [Routing](#grpc-topic-routing) · [Lifecycle](#grpc-topic-lifecycle) · [Groups](#grpc-topic-groups) · [Publisher](#grpc-topic-publisher) · [Publish](#grpc-topic-publish) |
@@ -3034,12 +3034,32 @@ A valid stream rejects a cache request. Reconstruct the
 | Initiator | The channel sends `NamedCacheRequest` with type (1), optional cache ID (2) and optional inner `Any` (3). `EnsureCache` (1) carries `EnsureCacheRequest.cache` (1). |
 | Recipient | The proxy allocates a nonzero ID, binds the cache proxy, channel stub and deactivation listener and records the handle. Other operations resolve that handle before dispatch. |
 | Thread | The proxy runs inline or on its executor. Ensure holds the protocol lock through registration and the reply. |
-| Version | [CacheService](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) negotiates 1–3. The enum uses 1–30 for operations. `Unknown` (0) and unrecognized numbers fail. Continuous aggregation (29) requires version 2, and ordered query pages (30) require version 3. |
+| Version | [CacheService](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) negotiates 1–4. The enum uses 1–32 for operations. `Unknown` (0) and unrecognized numbers fail. Continuous aggregation (29) requires at least version 2, ordered query pages (30) at least 3 and capability requests (31–32) at least 4. |
 | Outcome | Ensure sends the cache ID then completion. `Clear` (3) and `Truncate` (28) change contents. `Destroy` (7) removes the proxy and retires its ID. |
 | Failure | Zero, destroyed and missing IDs can fail a later request. A new stream needs its own ensure. A dispatch exception can end just the affected request. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks a missing ID, destruction and truncation. [GrpcMessageCatalogTest](../../../coherence-grpc/src/test/java/com/oracle/coherence/grpc/GrpcMessageCatalogTest.java) checks operation numbers. |
 | Owner | gRPC cache maintainers |
 | Question | Was the handle issued on this stream and still registered when dispatch began? |
+
+## Check a gRPC cache capability
+
+A proxy accepts a version 4 stream while storage owners are upgrading.
+Before a bulk write with expiry, check support on the ensured cache.
+
+[Catalog](grpc-messages.md) · [Cache payloads](grpc-messages.md#cache_service_messages_v1proto)
+
+| Check | Evidence |
+| --- | --- |
+| Source | [NamedCacheProxyProtocol.onRequestInternal](../../../coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/NamedCacheProxyProtocol.java) invokes [CacheCapabilities](../../../coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/CacheCapabilities.java) on the cache channel. |
+| Initiator | Send `CacheCapabilities` (31) with a `CacheCapabilitiesRequest` listing 1 to 32 distinct, nonzero operation IDs. Use 1 for ordered query pages, 2 for bulk put with expiry, 3 for put-if-absent with expiry, 4 for maintained aggregation and 5 for managed triggers. |
+| Recipient | The proxy checks the service, partition coverage and each primary owner's advertised support. The read-only probe does not access cache entries. |
+| Thread | The proxy samples the route during discovery. On `ExecuteGuarded` (32) it validates the operation, payload and guard against current evidence before invoking the original handler. |
+| Version | Both requests require CacheService 4. On versions 1–3 the requests fail and the stream remains usable. Keep existing deployment checks. |
+| Outcome | Match one `CacheCapabilitiesResponse` and a clean completion to the request. Check the cache ID and one `CacheCapability` per requested ID in order. Only `SUPPORTED` supplies a 16-byte guard. Send it with the operation ID and original payload in `GuardedCacheRequest` on that cache and stream. The handler preserves the operation's reply format. |
+| Failure | `UNKNOWN` indicates incomplete evidence, `UNSUPPORTED` indicates an explicit incompatibility and `UNAVAILABLE` indicates a temporary condition. Managed triggers are unsupported. A stale guard fails before dispatch. Obtain a fresh result after a reconnect, ownership change or truncate. A lost reply after dispatch leaves the outcome uncertain. Never replay that write automatically. |
+| Test | [CacheCapabilitiesTest](../../../coherence-grpc-proxy-common/src/test/java/com/oracle/coherence/grpc/proxy/common/cache/CacheCapabilitiesTest.java) checks guard isolation. [NamedCacheProxyProtocolIT.shouldInvalidateGuardsDuringRollingOwnershipChanges](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks ownership changes and recovery. |
+| Owner | gRPC cache maintainers |
+| Question | Did this stream receive a complete result for the same cache and operation before the route changed? |
 
 ## Correlate a gRPC cache reply
 
@@ -3054,7 +3074,7 @@ Use the outer ID to find the waiting observer.
 | Initiator | Operation handlers write to the request observer. The cache listener and channel stub use the event observer. |
 | Recipient | The forwarding observer preserves the request ID for results. Outer zero routes unsolicited messages through client listeners that filter by cache ID. |
 | Thread | A response callback delivers each value. An outer completion or request error releases that operation. See [stream cancellation](#grpc-stream-cancellation). |
-| Version | In versions 1–2 `NamedCacheResponse` carries cache ID (1), response type (2) and optional `Any` (3). Types are `Message` (0), `MapEvent` (1), `Destroyed` (2) and `Truncated` (3). |
+| Version | In versions 1–4 `NamedCacheResponse` carries cache ID (1), response type (2) and optional `Any` (3). Types are `Message` (0), `MapEvent` (1), `Destroyed` (2) and `Truncated` (3). |
 | Outcome | The two-argument `response(int, Any)` leaves the ID at zero. The one-argument builder sets it. Lifecycle notifications carry the affected cache ID and no value. |
 | Failure | A missing inner ID on an ordinary result does not identify an event. If an event fails to reach a listener, inspect the outer ID and the listener's resource predicate. |
 | Test | [GrpcAggregateTrace](../examples/GrpcAggregateTrace.java) compares inner IDs. [NamedCacheProxyProtocolIT.shouldReceiveTruncateEvent](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks deactivation. |
@@ -3074,7 +3094,7 @@ A caller expects a scalar but receives a key/value pair. Inspect the
 | Initiator | `Aggregate` (2) and `Invoke` (13) carry `ExecuteRequest` with serialized agent (1) and optional `KeysOrFilter` (3). Its oneof chooses key (1), key collection (2) or filter (3). |
 | Recipient | The handler checks admission for the aggregator or processor and any filter. Without a selector it aggregates the cache or invokes with an always filter. A present empty key collection explicitly selects no keys. |
 | Thread | The proxy waits for the cache call. For multi-key invoke it iterates the returned map. A forwarding client can see entries before completion. |
-| Version | Both negotiated versions support these operations. The Java aggregate overloads send a key collection or filter. The handler also supports a single key. |
+| Version | Versions 1–4 support these operations. The Java aggregate overloads send a key collection or filter. The handler also supports a single key. |
 | Outcome | Single-key dispatch returns `BinaryKeyAndValue`. Other aggregations return one `BytesValue` even for a map result. Bulk invocation sends one pair per result, then completion. |
 | Failure | A missing processor can fail before execution. After a partial reply or [stream loss](#grpc-stream-cancellation), check for applied processor effects before repeating the call. |
 | Test | [GrpcAggregateTrace](../examples/GrpcAggregateTrace.java) checks both key selectors. [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) exercises filter, key and unscoped aggregation and missing processors. |
@@ -3094,7 +3114,7 @@ the negotiated CacheService version in the init reply.
 | Initiator | `ContinuousAggregation` (29) carries operation (1), filter bytes (2) and aggregator bytes (3). |
 | Recipient | The proxy requires a streaming aggregator, checks filter and aggregator admission and builds the definition for the cache. |
 | Thread | The dispatch thread waits for register, remove or query. Registration finishes its own request. |
-| Version | Version 2 is required. The Java client checks before polling and the proxy checks before unpacking the payload. The protobuf package stays at v1. |
+| Version | Version 2 or later is required. The Java client checks before polling and the proxy checks before unpacking the payload. The protobuf package stays at v1. |
 | Outcome | `Register` (1) and `Remove` (2) send completion alone. `Query` (3) sends the aggregate as bytes followed by completion. |
 | Failure | Version 1 rejects the operation. `Unknown` (0), an unrecognized operation or the wrong aggregator type also fails. Check backing cache support separately. |
 | Test | [GrpcAggregateTrace](../examples/GrpcAggregateTrace.java) checks the version 1 rejection. [GrpcMessageCatalogTest](../../../coherence-grpc/src/test/java/com/oracle/coherence/grpc/GrpcMessageCatalogTest.java) verifies the enum. Neither exercises a live definition. |
@@ -3114,7 +3134,7 @@ keys with the selected set and check the terminal callback.
 | Initiator | `Get` (10) supplies one binary key. `GetAll` (11) carries `CollectionOfBytesValues.values` (1). `ContainsEntry` (4) sends a `BinaryKeyAndValue` with key (1) and value (2). |
 | Recipient | A compatible get reads through the proxy. For different serializers the proxy converts the key and value around a pass-through processor. Bulk get iterates the result map. |
 | Thread | The server sends each pair before completion. The Java get-all observer buffers responses until the request completes. |
-| Version | Versions 1–2 use `OptionalValue.present` (1) and `value` (2) for get. Queue reads also use this wrapper. `ContainsKey` (5) and `ContainsValue` (6) accept single byte wrappers. |
+| Version | Versions 1–4 use `OptionalValue.present` (1) and `value` (2) for get. Queue reads also use this wrapper. `ContainsKey` (5) and `ContainsValue` (6) accept single byte wrappers. |
 | Outcome | Inspect presence before decoding a value. Bulk reads return matching entries. Containment, `IsEmpty` (8) and `IsReady` (9) return booleans and `Size` (27) returns an integer. |
 | Failure | A missing key can produce no pair. A terminal error after some pairs leaves the caller without a complete result. Check the outer ID. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks absent keys, empty collections and partial matches. [GrpcAggregateTrace](../examples/GrpcAggregateTrace.java) counts two matching entries. |
@@ -3134,7 +3154,7 @@ Identify the operation before retrying it.
 | Initiator | `Put` (17) and `PutIfAbsent` (19) send `PutRequest` with key (1), value (2) and optional TTL (3). `PutAll` (18) sends repeated entries (1) and an optional TTL (2). |
 | Recipient | Put uses the supplied expiry or the cache default. Put-if-absent uses the default path even though the schema shares the TTL field. Put-all collapses duplicate keys in a map. |
 | Thread | Bulk writes use `putAll` for default expiry or join the asynchronous TTL operation. Empty batches complete directly. |
-| Version | In versions 1–2 `Remove` (23) uses key bytes. `RemoveMapping` (24) and `Replace` (25) use a pair. `ReplaceMapping` (26) supplies key (1), expected value (2) and replacement (3). |
+| Version | In versions 1–4 `Remove` (23) uses key bytes. `RemoveMapping` (24) and `Replace` (25) use a pair. `ReplaceMapping` (26) supplies key (1), expected value (2) and replacement (3). |
 | Outcome | Ordinary single-key changes return the previous value as bytes. The conditional remove and compare-and-replace return booleans. Bulk put returns only completion. |
 | Failure | A false comparison completes normally. Losing the stream after dispatch can hide a completed write. Repeating a put can reset expiry or change the previous value returned. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) covers expiry, empty batches and matching and nonmatching replacement values. |
@@ -3154,7 +3174,7 @@ asked for a page or a filtered query.
 | Initiator | `QueryEntries` (20), `QueryKeys` (21) and `QueryValues` (22) take `QueryRequest` with optional filter (1) and comparator (2). `Index` (12) supplies add (1), extractor (2), sorted (3) and comparator (4). |
 | Recipient | Queries default to an always filter. Entry and value handlers can sort. The key path only uses the filter. Index admission checks the extractor on both paths and comparator on add. |
 | Thread | The handler iterates the cache result and completes the observer. Page requests run an [Extend query](#resume-a-cache-query) locally and can skip empty batches with a continuation. |
-| Version | Versions 1–2 use `PageOfEntries` (15) and `PageOfKeys` (16) with a byte cookie. The proxy sends the next cookie first, even on the final page. |
+| Version | Versions 1–4 use `PageOfEntries` (15) and `PageOfKeys` (16) with a byte cookie. The proxy sends the next cookie first, even on the final page. |
 | Outcome | Entry results are pairs, keys and values are byte wrappers. Index changes finish without a value. Consume the final page even when its leading cookie is empty. |
 | Failure | Check admission before blaming a missing index. If a page ends in error, advancing to its next cookie can lose undelivered entries. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks sorted index creation, key selection and value ordering. Exercise interrupted pages separately. |
@@ -3175,7 +3195,7 @@ snapshot or a reconnect token.
 | Initiator | `QueryPage` (30) carries `QueryPageRequest` with exactly one operation: open (1), continuation (2), or releaseQueryId (3). `QueryPageDefinition` fixes a 16-byte query ID, optional filter and comparator, ordering target, direction, row and byte limits, and per-fetch timeout. |
 | Recipient | The registry binds the query to its connection, cache ID and cache incarnation. `OrderingTarget` selects Key (1), Value (2), or Entry (3); UnknownTarget (0) is invalid. Key and value ordering default to null-first natural ordering; entry ordering requires a comparator. Equal comparisons use ascending stored key binary identity, even for descending pages. |
 | Thread | Selection runs outside the registry monitor. The registry commits a complete staged page only after rechecking query state, so release or cache invalidation can discard an in-flight result. |
-| Version | CacheService version 3 admits operation 30. Versions 1–2 retain the existing query and byte-cookie page operations and reject ordered query pages. |
+| Version | CacheService versions 3–4 admit operation 30. Versions 1–2 retain the existing query and byte-cookie page operations and reject ordered query pages. |
 | Outcome | Open and continuation return one `QueryPageResponse` followed by successful completion. It contains the query ID, ordinal, entries, continuation, end flag, limits and fixed expiry. The latest completed fetch can be replayed until its next token is used, the query is released, or it expires. Release completes without a page. |
 | Failure | Changed open controls, stale or foreign continuations, invalid limits and invalidated cache incarnations fail. A selection failure does not advance the page. Concurrent data changes can cause misses or revisits; reconnect and failover do not resume a query. Never advance using a response that did not complete successfully. |
 | Test | [QueryPageRegistryTest](../../../coherence-grpc-proxy-common/src/test/java/com/oracle/coherence/grpc/proxy/common/cache/QueryPageRegistryTest.java) covers replay, fixed expiry, release, invalidation and failed selection. [NamedCacheProxyProtocolIT.shouldTraverseOrderedQueryPagesAndReplay](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks page ordering, limits, replay and serialized null values. |
@@ -3195,7 +3215,7 @@ and the channel that owns the registration.
 | Initiator | `MapListener` (14) carries subscribe (1), `KeyOrFilter` (2), filter ID (3), lite (4), synchronous (5), priming (6) and trigger bytes (7). |
 | Recipient | The key arm (1) builds a listener key request. Otherwise the handler builds a filter request, unpacks the filter arm (2) when present and converts keys for an in-key-set filter. |
 | Thread | The handler runs the corresponding Extend request on the proxy channel. Later [events](#decode-a-grpc-cache-event) use the stream's event observer. |
-| Version | Both versions copy lite and priming. The filter builder also sets the filter ID and trigger. Neither builder here copies the synchronous flag. |
+| Version | Versions 1–4 copy lite and priming. The filter builder also sets the filter ID and trigger. Neither builder here copies the synchronous flag. |
 | Outcome | A successful completion acknowledges the listener operation. Match the filter ID and resource on delivery. A priming event can arrive during registration. |
 | Failure | Check the underlying request failure and whether the channel survived. After reconnect, a new handle needs its own listener state. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) exercises priming for present and absent keys and a filter. |
@@ -3215,7 +3235,7 @@ treating it as an ordinary update.
 | Initiator | The proxy converts an Extend event into `MapEventMessage` with event ID (1), key (2), new value (3), old value (4), transformation state (5) and filter IDs (6). |
 | Recipient | The client matches the cache ID and dispatches the event to its listener support. Destroyed and truncated responses have separate callbacks. |
 | Thread | The stream event observer handles this unsolicited message independently of request completion. |
-| Version | For both versions the state is `NON_TRANSFORMABLE` (0), `TRANSFORMABLE` (1) or `TRANSFORMED` (2). Tags 7–10 carry synthetic, priming, expired and version-update flags. |
+| Version | In versions 1–4 the state is `NON_TRANSFORMABLE` (0), `TRANSFORMABLE` (1) or `TRANSFORMED` (2). Tags 7–10 carry synthetic, priming, expired and version-update flags. |
 | Outcome | The proxy identifies a version update by a synthetic priming update with null key and both values null. Check the wire flags directly. This Java dispatch call passes synthetic, priming and transformation state but omits expired and version-update. |
 | Failure | Unknown transformation numbers can fail conversion. A listener seeing no value may have requested lite delivery. |
 | Test | [NamedCacheProxyProtocolIT](../../../test/functional/grpc-proxy-tck/src/main/java/grpc/proxy/version_1/NamedCacheProxyProtocolIT.java) checks priming delivery and truncation. [GrpcMessageCatalogTest](../../../coherence-grpc/src/test/java/com/oracle/coherence/grpc/GrpcMessageCatalogTest.java) checks the state numbers. |
