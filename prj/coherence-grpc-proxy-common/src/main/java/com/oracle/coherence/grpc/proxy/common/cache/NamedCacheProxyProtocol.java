@@ -949,7 +949,7 @@ public class NamedCacheProxyProtocol
                     .asRuntimeException();
             }
         QueryPageSupport support = (QueryPageSupport) cache;
-        Object identity = support.getQueryPageIdentity();
+        Object identity = queryPageIdentity(support);
         Context context = Context.current();
         f_queryPages.fetch(cacheId, identity, page,
                 fetch -> selectQueryPage(cache, support, identity, fetch, context))
@@ -1077,12 +1077,35 @@ public class NamedCacheProxyProtocol
             {
             builder.setEnd(true).clearContinuation();
             }
-        if (Context.current().isCancelled() || support.getQueryPageIdentity() != identity)
+        if (Context.current().isCancelled() || queryPageIdentity(support) != identity)
             {
             throw Status.FAILED_PRECONDITION.withDescription("Ordered query cache incarnation or connection changed during fetch")
                     .asRuntimeException();
             }
         return new QueryPageRegistry.Page(builder.build(), anchor);
+        }
+
+    /**
+     * Read the cache incarnation. A storage-owner refusal is a status so safe
+     * disclosure keeps its message.
+     */
+    private static Object queryPageIdentity(QueryPageSupport support)
+        {
+        try
+            {
+            return support.getQueryPageIdentity();
+            }
+        catch (UnsupportedOperationException e)
+            {
+            // only the two public owner preconditions are safe to disclose
+            String message = e.getMessage();
+            if ("ordered query pages require support from every storage owner".equals(message)
+                    || "ordered query pages require available storage owners".equals(message))
+                {
+                throw Status.FAILED_PRECONDITION.withDescription(message).asRuntimeException();
+                }
+            throw e;
+            }
         }
 
     /** Retain the authenticated subject, gRPC cancellation and container on completion. */
