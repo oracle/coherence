@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.util;
@@ -303,8 +303,14 @@ public abstract class InvocableMapHelper
 
         // try to lock them all at once
         List listLocked = lockAll(map, setKeys, 0l);
-        if (listLocked == null)
+        if (listLocked == null || listLocked.size() != setKeys.size())
             {
+            if (listLocked != null)
+                {
+                // a short list still holds locks; release them before retrying
+                unlockAll(map, listLocked);
+                }
+
             // the attempt failed; do it one-by-one
             Map<K, R> mapResult = new HashMap(setEntries.size());
             for (InvocableMap.Entry<K, V> entry : setEntries)
@@ -384,6 +390,7 @@ public abstract class InvocableMapHelper
                     // so next iteration we will attempt to lock it first
                     listKeys.remove(i);
                     listKeys.add(0, oKey);
+                    break;
                     }
                 }
             } while (!fSuccess);
