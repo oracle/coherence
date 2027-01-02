@@ -1,8 +1,8 @@
 /*
- * Copyright (c) 2000, 2020, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
- * http://oss.oracle.com/licenses/upl.
+ * https://oss.oracle.com/licenses/upl.
  */
 
 package com.tangosol.util.filter;
@@ -117,11 +117,22 @@ public class InKeySetFilter<T>
     public Filter applyIndex(Map mapIndexes, Set setKeys)
         {
         setKeys.retainAll(m_setKeys);
-
+        if (setKeys.isEmpty())
+            {
+            return null;
+            }
+            
         Filter<T> filter = m_filter;
-        return filter instanceof IndexAwareFilter
+        Filter<?> filterRemaining = filter instanceof IndexAwareFilter
                 ? ((IndexAwareFilter) filter).applyIndex(mapIndexes, setKeys)
-                : null;
+                : filter;
+
+        // An index candidate set can accept the requested keys without checking
+        // storage. Preserve a presence check even when the inner filter is fully
+        // resolved by indexes, so keys-only queries cannot return absent entries.
+        return filterRemaining == null
+                ? PresentFilter.INSTANCE
+                : new AndFilter(PresentFilter.INSTANCE, filterRemaining);
         }
 
 
