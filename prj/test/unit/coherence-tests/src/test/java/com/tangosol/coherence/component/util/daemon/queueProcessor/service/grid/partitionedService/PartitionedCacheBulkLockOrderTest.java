@@ -8,6 +8,7 @@ package com.tangosol.coherence.component.util.daemon.queueProcessor.service.grid
 
 import com.tangosol.coherence.component.net.Member;
 import com.tangosol.coherence.component.net.Message;
+import com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.KeySetRequest;
 import com.tangosol.coherence.component.util.DaemonPool;
 
@@ -108,21 +109,16 @@ public class PartitionedCacheBulkLockOrderTest
         service.setTaskSplitThreshold(Integer.MAX_VALUE);
         for (String name : List.of("PartitionedInvokeAllRequest", "ReadOnlyPartitionedInvokeAllRequest"))
             {
-            pool.tasks.clear();
-            decode(keys(name)).onReceived();
-            assertEquals(1, pool.tasks.size());
-            assertOrdered(((PartitionedCache.InvokeAllRequest.InvokeJob) pool.tasks.get(0)).getMap().keySet());
+            Runnable task = preparePartitionJob(decode(keys(name)));
+            assertOrdered(((PartitionedCache.InvokeAllRequest.InvokeJob) task).getMap().keySet());
 
             KeySetRequest request = keys(name);
             request.setOrderId(123L);
             request.setOwnershipVersions(new PartitionVersions(new PartitionSet(17, 0), new int[] {7}));
             for (KeySetRequest incoming : List.of(request, decode(request)))
                 {
-                pool.tasks.clear();
                 incoming.setFromPollId(42L);
-                incoming.onReceived();
-                assertEquals(1, pool.tasks.size());
-                KeySetRequest job = (KeySetRequest) pool.tasks.get(0);
+                KeySetRequest job = (KeySetRequest) preparePartitionJob(incoming);
                 assertNotSame(incoming, job);
                 assertSame(incoming.getClass(), job.getClass());
                 assertSame(incoming.getFromMember(), job.getFromMember());
@@ -178,6 +174,24 @@ public class PartitionedCacheBulkLockOrderTest
         put.setMap(entries);
         assertOrdered(put.getMapSafe().keySet());
         assertOrdered(decode(put).getMapSafe().keySet());
+        }
+
+    private Runnable preparePartitionJob(KeySetRequest request)
+        {
+        pool.tasks.clear();
+        service.partitionJobs = null;
+        request.onReceived();
+        assertEquals(1, pool.tasks.size());
+        Runnable task = pool.tasks.get(0);
+        assertTrue(task instanceof PartitionedCache.PartitionedInvokeTask);
+        assertEquals(request.getAssociatedKey(), ((DistributedCacheRequest) task).getAssociatedKey());
+        assertNull("partition jobs must be prepared on the admitted worker", service.partitionJobs);
+
+        task.run();
+        assertNotNull(service.partitionJobs);
+        assertEquals(1, service.partitionJobs.size());
+        assertEquals("a single worker must not queue helpers", 1, pool.tasks.size());
+        return service.partitionJobs.get(0);
         }
 
     private void checkSplit(String name) throws IOException
@@ -246,6 +260,7 @@ public class PartitionedCacheBulkLockOrderTest
             super("BulkLockOrder", null, true);
             setDaemonPool(pool);
             setConcurrent(true);
+            setPartitionCount(17);
             setTaskSplitThreshold(1);
             setSerializer(new DefaultSerializer());
             }
@@ -263,6 +278,15 @@ public class PartitionedCacheBulkLockOrderTest
             return 0;
             }
 
+        @Override
+        protected List<Runnable> createPartitionedInvokeJobs(DistributedCacheRequest request)
+            {
+            // retain the real operations for lock-order assertions without executing storage access
+            partitionJobs = super.createPartitionedInvokeJobs(request);
+            return List.of();
+            }
+
+        private List<Runnable> partitionJobs;
         private final Member local = new Member();
         }
 
