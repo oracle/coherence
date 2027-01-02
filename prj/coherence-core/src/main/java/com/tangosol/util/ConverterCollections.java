@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1136,20 +1136,31 @@ public abstract class ConverterCollections
                 return true;
                 }
 
-            if (o instanceof ConverterCollection)
+            if (!(o instanceof Set))
                 {
-                ConverterCollection<F, T> that = (ConverterCollection<F, T>) o;
-                return this.getCollection()   .equals(that.getCollection()   )
-                    && this.getConverterUp()  .equals(that.getConverterUp()  )
-                    && this.getConverterDown().equals(that.getConverterDown());
+                return false;
                 }
 
-            if (o instanceof Set)
+            try
                 {
-                Set<T> set = (Set<T>) o;
+                if (o instanceof ConverterSet)
+                    {
+                    ConverterSet<?, ?> that = (ConverterSet<?, ?>) o;
+                    if (this.getConverterUp()  .equals(that.getConverterUp()  )
+                     && this.getConverterDown().equals(that.getConverterDown())
+                     && this.getCollection()   .equals(that.getCollection()   ))
+                        {
+                        return true;
+                        }
+                    }
+
+                Set<?> set = (Set<?>) o;
                 return set.size() == this.size() && this.containsAll(set);
                 }
-            return false;
+            catch (ClassCastException | NullPointerException e)
+                {
+                return false;
+                }
             }
 
         /**
@@ -1158,7 +1169,7 @@ public abstract class ConverterCollections
         public int hashCode()
             {
             int nHash = 0;
-            for (Object o : this.getCollection())
+            for (Object o : this)
                 {
                 nHash += NaturalHasher.INSTANCE.hashCode(o);
                 }
