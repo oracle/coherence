@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -207,6 +207,59 @@ enum NamedCacheRequestType {
     // QueryPageRequest. Open/fetch returns one QueryPageResponse and Complete;
     // release returns only Complete. Existing query/page requests are unchanged.
     QueryPage = 30;
+    // CacheService 4. Pack a CacheCapabilitiesRequest for an ensured cache.
+    // Exactly one CacheCapabilitiesResponse precedes Complete.
+    CacheCapabilities = 31;
+    // CacheService 4. Pack a GuardedCacheRequest on the same stream and cache.
+    // Success uses the operation's normal response and completion sequence.
+    ExecuteGuarded = 32;
+}
+
+// Request 1..32 distinct, nonzero operation IDs in the desired result order.
+// 1 = ordered query pages (open, continue or replay)
+// 2 = PutAll with positive or never (-1) expiry
+// 3 = PutIfAbsent with positive or never (-1) expiry
+// 4 = continuously maintained aggregation
+// 5 = managed trigger ownership (unsupported until separately implemented)
+// A future ID unknown to the proxy returns UNKNOWN, never implied support.
+message CacheCapabilitiesRequest {
+    repeated uint32 operations = 1;
+}
+
+// Accept results only after matching the cache, request ID and clean Complete.
+// Missing, duplicate, out-of-order or extra results invalidate the response.
+message CacheCapabilitiesResponse {
+    repeated CacheCapability results = 1;
+}
+
+message CacheCapability {
+    enum State {
+        // No trustworthy evidence, including missing member advertisements.
+        UNKNOWN = 0;
+        // This serving route and all required owners implement the contract.
+        SUPPORTED = 1;
+        // Explicitly incompatible or unimplemented.
+        UNSUPPORTED = 2;
+        // Temporarily unavailable or changing ownership.
+        UNAVAILABLE = 3;
+    }
+    uint32 operation = 1;
+    State state = 2;
+    // Exactly 16 opaque bytes for SUPPORTED only. Bound to this connection,
+    // cache, operation, service and ownership generation. Discard after any
+    // change. This does not replace deployment, authorization or input checks.
+    bytes guard = 3;
+}
+
+// The proxy rechecks support and the guard before entering the handler.
+// Stale guards fail without dispatch. Never replay an uncertain mutation.
+// Use ordinary QueryPage for release, including after a capability change.
+message GuardedCacheRequest {
+    uint32 operation = 1;
+    bytes guard = 2;
+    // Original QueryPageRequest, PutAllRequest, PutRequest or
+    // ContinuousAggregationRequest for operations 1..4, respectively.
+    google.protobuf.Any message = 3;
 }
 
 // A request to register, remove, or query a continuous aggregation.
