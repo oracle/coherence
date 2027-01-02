@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -22,14 +22,21 @@ import com.tangosol.net.CacheFactory;
 import com.tangosol.net.Coherence;
 import com.tangosol.net.DistributedCacheService;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
 
 import com.tangosol.util.Filter;
+import com.tangosol.util.aggregator.Count;
 import com.tangosol.util.extractor.IdentityExtractor;
+import com.tangosol.util.filter.AlwaysFilter;
+import com.tangosol.util.filter.EqualsFilter;
+import com.tangosol.util.filter.PresentFilter;
 import com.tangosol.util.filter.GreaterFilter;
 import com.tangosol.util.filter.InKeySetFilter;
 
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -49,14 +56,16 @@ public class InKeySetFilterTest
     @ClassRule
     public static final CoherenceClusterResource s_clusterRunner = new CoherenceClusterResource()
             .include(2, LocalStorage.enabled())
-            .with(ClusterName.of(InKeySetFilterTest.class.getSimpleName() + "Cluster"),
+            .with(ClusterName.of(InKeySetFilterTest.class.getSimpleName() + "-" + System.nanoTime()),
+                  SystemProperty.of("coherence.serializer", Config.getProperty("coherence.serializer", "java")),
+                  SystemProperty.of("coherence.pof.config", Config.getProperty("coherence.pof.config", "coherence-pof-config.xml")),
                   SystemProperty.of(Lambdas.LAMBDAS_SERIALIZATION_MODE_PROPERTY, Config.getProperty(Lambdas.LAMBDAS_SERIALIZATION_MODE_PROPERTY)));
 
     public static SessionBuilder MEMBER = SessionBuilders.storageDisabledMember();
 
     public static SessionBuilder EXTEND = SessionBuilders.extendClient("client-cache-config.xml");
 
-    @Parameterized.Parameters(name = "client={0}, serializer={1}")
+    @Parameterized.Parameters(name = "client={0}")
     public static Collection<Object[]> parameters()
         {
         return Arrays.asList(new Object[][] {{MEMBER}, {EXTEND}});
@@ -98,5 +107,84 @@ public class InKeySetFilterTest
 
         Set<Map.Entry<Integer, Integer>> entries = cache.entrySet(inKeySetFilter);
         assertEquals(3, entries.size());
+        }
+
+    @Test
+    public void shouldOmitAbsentKeysAndKeepNullValues()
+        {
+        assertPresentKeys("presence-always", AlwaysFilter.INSTANCE, false);
+        }
+
+    @Test
+    public void shouldOmitAbsentKeysWithoutInnerFilter()
+        {
+        assertPresentKeys("presence-no-filter", null, false);
+        }
+
+    @Test
+    public void shouldOmitAbsentKeysWithPresentFilter()
+        {
+        assertPresentKeys("presence-filter", PresentFilter.INSTANCE, false);
+        }
+
+    @Test
+    public void shouldOmitAbsentKeysWithValueIndex()
+        {
+        assertPresentKeys("presence-index", new EqualsFilter(IdentityExtractor.INSTANCE, null), true);
+        }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void assertPresentKeys(String name, Filter filter, boolean indexed)
+        {
+        NamedCache<String, Integer> local = s_clusterRunner.createSession(MEMBER).ensureCache(name, null);
+        NamedCache<String, Integer> cache = s_clusterRunner.createSession(m_bldrSession).ensureCache(name, null);
+        PartitionedService service = (PartitionedService) local.getCacheService();
+        String present = "nullable";
+        int partition = service.getKeyPartitioningStrategy().getKeyPartition(present);
+        String absent = null;
+        for (int i = 0; i < 100000; ++i)
+            {
+            String candidate = "absent-" + i;
+            if (service.getKeyPartitioningStrategy().getKeyPartition(candidate) == partition)
+                {
+                absent = candidate;
+                break;
+                }
+            }
+        assertTrue("Could not select two keys in the same partition", absent != null);
+        cache.clear();
+        try
+            {
+            cache.put(present, null);
+            if (indexed)
+                {
+                cache.addIndex(IdentityExtractor.INSTANCE, false, null);
+                }
+            Set<String> requested = new HashSet<>(Arrays.asList(present, absent));
+            for (int cycle = 0; cycle < 2; ++cycle)
+                {
+                if (cycle == 1)
+                    {
+                    cache.put(absent, null);
+                    assertTrue(cache.containsKey(absent));
+                    cache.remove(absent);
+                    }
+                assertTrue(cache.containsKey(present));
+                assertTrue(!cache.containsKey(absent));
+                Filter restriction = new InKeySetFilter(filter, requested);
+                assertEquals(Collections.singleton(present), cache.keySet(restriction));
+                assertEquals(Collections.singletonMap(present, null).entrySet(), cache.entrySet(restriction));
+                assertEquals(Integer.valueOf(1), cache.aggregate(restriction, new Count()));
+                assertEquals(new HashSet<>(Arrays.asList(present, absent)), requested);
+                }
+            }
+        finally
+            {
+            if (indexed)
+                {
+                cache.removeIndex(IdentityExtractor.INSTANCE);
+                }
+            cache.clear();
+            }
         }
     }
