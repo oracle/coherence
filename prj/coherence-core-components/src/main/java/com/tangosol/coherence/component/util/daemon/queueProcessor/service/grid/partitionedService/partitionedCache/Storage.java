@@ -12184,6 +12184,39 @@ public class Storage
         // import java.util.Set;
         // import java.util.HashSet;
 
+        // A partition index can only filter keys owned by that partition.
+        // Each recheck also needs its own residual filter and retry state.
+        if (partMask.cardinality() > 1)
+            {
+            PartitionedCache service = (PartitionedCache) get_Module();
+            Map<Integer, Map> mapByPartition = new java.util.HashMap<>();
+            Map mapRetained = new java.util.HashMap();
+            for (Object object : mapEval.entrySet())
+                {
+                Map.Entry entry = (Map.Entry) object;
+                int part = service.getKeyPartition((Binary) entry.getKey());
+                if (partMask.contains(part))
+                    {
+                    mapByPartition.computeIfAbsent(part, ignored -> new java.util.HashMap())
+                            .put(entry.getKey(), entry.getValue());
+                    }
+                else
+                    {
+                    mapRetained.put(entry.getKey(), entry.getValue());
+                    }
+                }
+            for (Map.Entry<Integer, Map> partition : mapByPartition.entrySet())
+                {
+                PartitionSet singleton = new PartitionSet(partMask.getPartitionCount());
+                singleton.add(partition.getKey());
+                reevaluateQueryResults(filterOrig, partition.getValue(), nQueryType, singleton);
+                mapRetained.putAll(partition.getValue());
+                }
+            mapEval.clear();
+            mapEval.putAll(mapRetained);
+            return;
+            }
+
         PartitionedCache service     = (PartitionedCache) get_Module();
         Map     mapPrime    = getBackingMapInternal();
         com.tangosol.net.internal.StorageVersion version     = getVersion();
