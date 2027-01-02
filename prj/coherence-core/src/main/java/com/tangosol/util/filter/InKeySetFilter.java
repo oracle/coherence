@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -147,9 +147,16 @@ public class InKeySetFilter<T>
             }
             
         Filter<T> filter = m_filter;
-        return filter instanceof IndexAwareFilter
+        Filter<?> filterRemaining = filter instanceof IndexAwareFilter
                 ? ((IndexAwareFilter) filter).applyIndex(mapIndexes, setKeys)
                 : filter;
+
+        // An index candidate set can accept the requested keys without checking
+        // storage. Preserve a presence check even when the inner filter is fully
+        // resolved by indexes, so keys-only queries cannot return absent entries.
+        return filterRemaining == null
+                ? PresentFilter.INSTANCE
+                : new AndFilter(PresentFilter.INSTANCE, filterRemaining);
         }
 
 

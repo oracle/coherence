@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2027, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <defaults>
+    <serializer system-property="coherence.serializer">java</serializer>
+  </defaults>
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>*</cache-name><scheme-name>membership</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <remote-cache-scheme>
+      <scheme-name>membership</scheme-name>
+      <service-name>MembershipRemote</service-name>
+      <proxy-service-name>MembershipProxy</proxy-service-name>
+    </remote-cache-scheme>
+  </caching-schemes>
+</cache-config>
