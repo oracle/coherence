@@ -1,5 +1,5 @@
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -27,7 +27,7 @@ Channelz have their own schemas.
 
 | Protocol | Minimum | Current | Protobuf package | Version declaration |
 | --- | ---: | ---: | --- | --- |
-| `CacheService` | 1 | 3 | `coherence.cache.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) |
+| `CacheService` | 1 | 4 | `coherence.cache.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedCacheProtocol.java) |
 | `QueueService` | 1 | 1 | `coherence.concurrent.queue.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedQueueProtocol.java) |
 | `TopicService` | 1 | 1 | `coherence.topic.v1` | [Java source](../../../coherence-grpc/src/main/java/com/oracle/coherence/grpc/NamedTopicProtocol.java) |
 
@@ -135,6 +135,10 @@ Package `coherence.cache.v1`. [Protobuf source](../../../coherence-grpc/src/main
 
 | Message | Fields by tag |
 | --- | --- |
+| `coherence.cache.v1.CacheCapabilitiesRequest` | `1` `operations` repeated `uint32` |
+| `coherence.cache.v1.CacheCapabilitiesResponse` | `1` `results` repeated `coherence.cache.v1.CacheCapability` |
+| `coherence.cache.v1.CacheCapability` | `1` `operation` `uint32`, `2` `state` `coherence.cache.v1.CacheCapability.State`, `3` `guard` `bytes` |
+| `coherence.cache.v1.GuardedCacheRequest` | `1` `operation` `uint32`, `2` `guard` `bytes`, `3` `message` `google.protobuf.Any` |
 | `coherence.cache.v1.ContinuousAggregationRequest` | `1` `operation` `coherence.cache.v1.ContinuousAggregationRequest.Operation`, `2` `filter` `bytes`, `3` `aggregator` `bytes` |
 | `coherence.cache.v1.NamedCacheRequest` | `1` `type` `coherence.cache.v1.NamedCacheRequestType`, `2` `cacheId` optional `int32`, `3` `message` optional `google.protobuf.Any` |
 | `coherence.cache.v1.NamedCacheResponse` | `1` `cacheId` `int32`, `2` `type` `coherence.cache.v1.ResponseType`, `3` `message` optional `google.protobuf.Any` |
@@ -188,6 +192,8 @@ Package `coherence.cache.v1`. [Protobuf source](../../../coherence-grpc/src/main
 | 28 | `Truncate` |
 | 29 | `ContinuousAggregation` |
 | 30 | `QueryPage` |
+| 31 | `CacheCapabilities` |
+| 32 | `ExecuteGuarded` |
 
 ### coherence.cache.v1.ResponseType
 
@@ -197,6 +203,15 @@ Package `coherence.cache.v1`. [Protobuf source](../../../coherence-grpc/src/main
 | 1 | `MapEvent` |
 | 2 | `Destroyed` |
 | 3 | `Truncated` |
+
+### coherence.cache.v1.CacheCapability.State
+
+| Number | Value |
+| ---: | --- |
+| 0 | `UNKNOWN` |
+| 1 | `SUPPORTED` |
+| 2 | `UNSUPPORTED` |
+| 3 | `UNAVAILABLE` |
 
 ### coherence.cache.v1.ContinuousAggregationRequest.Operation
 

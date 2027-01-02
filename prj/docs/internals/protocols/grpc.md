@@ -1,5 +1,5 @@
 <!--
-  Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+  Copyright (c) 2000, 2027, Oracle and/or its affiliates.
 
   Licensed under the Universal Permissive License v 1.0 as shown at
   https://oss.oracle.com/licenses/upl.
@@ -64,12 +64,24 @@ For a field-by-field investigation, follow [the initialization evidence](../refe
 
 The `v1` in the RPC path names the protobuf service. The negotiated
 integer comes from the named protocol. In this checkout, `CacheService`
-supports versions 1 through 2. `QueueService` and `TopicService` each
-support version 1. For example, a cache stream negotiated at 1 accepts
-`Put`, while `ContinuousAggregation` requires 2. The Java client and
-server both check that gate. Use the protobuf field assignments and
-request enum numbers as wire identifiers. Append new enum numbers and
-follow the version-bump rule in the schema when adding a request.
+supports versions 1 through 4. `QueueService` and `TopicService` each
+support version 1. A cache stream negotiated at 1 accepts `Put`.
+`ContinuousAggregation` requires at least 2 and `QueryPage` requires
+at least 3. Version 4 adds `CacheCapabilities` and `ExecuteGuarded`.
+
+On a version 4 cache stream, send `CacheCapabilities` (31) with the
+ensured cache ID and the operation IDs you need. Wait for the matching
+`Complete`. Only a `SUPPORTED` result supplies a 16-byte guard. Send
+the operation ID, guard and original payload in `ExecuteGuarded` (32)
+on the same stream and cache. The proxy checks the current service and
+storage owners again before dispatch. Discard the guard if the cache is
+truncated or destroyed, or if the connection changes. Keep the existing
+deployment checks. Never replay a write whose outcome is uncertain.
+[Capability requests](../../../coherence-grpc/src/main/proto/cache_service_messages_v1.proto) · [Guard checks](../../../coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/CacheCapabilities.java)
+
+Use the protobuf field assignments and request enum numbers as wire
+identifiers. Append new enum numbers and follow the version-bump rule
+in the schema when adding a request.
 [Version declarations](../reference/grpc-messages.md#negotiated-protocols) · [Cache schema and version rule](../../../coherence-grpc/src/main/proto/cache_service_messages_v1.proto) · [Client version gate](../../../coherence-grpc-client-common/src/main/java/com/oracle/coherence/grpc/client/common/v1/NamedCacheClientChannel_V1.java) · [Server version gate](../../../coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/NamedCacheProxyProtocol.java)
 
 ## Trace an ensure and put
