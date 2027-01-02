@@ -27,6 +27,7 @@ import com.tangosol.coherence.component.net.memberSet.actualMemberSet.ServiceMem
 import com.tangosol.coherence.component.net.message.MapEventMessage;
 import com.tangosol.coherence.component.net.message.RequestMessage;
 import com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheKeyRequest;
+import com.tangosol.coherence.component.net.message.requestMessage.DistributedCacheRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.chainedRequest.BackupRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.KeySetRequest;
 import com.tangosol.coherence.component.net.message.requestMessage.distributedCacheRequest.PartialRequest;
@@ -9815,6 +9816,294 @@ public class PartitionedCache
                 releasePartitionedWorkLanes(context.getReservedLaneCount());
                 }
             }
+        }
+
+    /**
+     * Admit one task for a partition-scoped invocation. Snapshot local request
+     * collections before responses can modify the sender's retry state.
+     */
+    protected void submitPartitionedInvoke(DistributedCacheRequest request)
+        {
+        DistributedCacheRequest copy = partitionJob(request);
+        if (copy instanceof InvokeFilterRequest filtered)
+            {
+            filtered.setRequestMask(new PartitionSet(filtered.getRequestMask()));
+            }
+        else if (copy instanceof InvokeAllRequest keyed)
+            {
+            Set keys = keyed.instantiateKeySet(keyed.getKeySet().size());
+            keys.addAll(keyed.getKeySet());
+            keyed.setKeySet(keys);
+            }
+        PartitionedInvokeContext context = new PartitionedInvokeContext(this, copy);
+        PartitionedInvokeTask task = new PartitionedInvokeTask(context, false);
+        context.f_tasks.add(task);
+        try
+            {
+            getDaemonPool().add(task);
+            }
+        catch (Throwable e)
+            {
+            context.fail(e);
+            }
+        }
+
+    /**
+     * Build one operation per partition on the admitted worker. Each operation
+     * retains its own processor, invocation context, commit and reply handling.
+     */
+    protected List<Runnable> createPartitionedInvokeJobs(DistributedCacheRequest request)
+        {
+        if (request instanceof InvokeAllRequest keyed)
+            {
+            return keyed.createPartitionJobs();
+            }
+
+        InvokeFilterRequest filtered = (InvokeFilterRequest) request;
+        PartitionSet parts = filtered.getRequestMask();
+        List<Runnable> jobs = new ArrayList<>(parts.cardinality());
+        for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
+            {
+            InvokeFilterRequest job = partitionJob(filtered);
+            job.setRequestMask(instantiatePartitionSet(part));
+            job.m_fPartitionJob = true;
+            jobs.add(job);
+            }
+        return jobs;
+        }
+
+    /**
+     * Report a dispatch failure for the logical request. User processor failures
+     * are still handled by each existing partition operation independently.
+     */
+    protected void failPartitionedInvoke(DistributedCacheRequest request, Throwable e)
+        {
+        com.tangosol.coherence.component.net.message.responseMessage.DistributedPartialResponse response =
+                (com.tangosol.coherence.component.net.message.responseMessage.DistributedPartialResponse)
+                        instantiateMessage(request instanceof InvokeFilterRequest
+                                ? "QueryResponse" : "PartialMapResponse");
+        response.respondTo(request);
+        response.setException(tagException(e));
+        post(response);
+        }
+
+    /**
+     * Shared work cursor for an invocation; only helper tasks reserve lanes.
+     * No worker waits for another worker to finish or become available.
+     */
+    protected static class PartitionedInvokeContext
+        {
+        protected PartitionedInvokeContext(PartitionedCache service, DistributedCacheRequest request)
+            {
+            f_service = service;
+            f_request = request;
+            }
+
+        protected void start()
+            {
+            m_jobs = f_service.createPartitionedInvokeJobs(f_request);
+            if (f_failure.get() != null)
+                {
+                return;
+                }
+
+            // Ordered tasks retain their association until all partitions have
+            // run. Helpers would either deadlock behind it or let a successor
+            // overtake work after the initial worker returns.
+            int reserved = f_request.getAssociatedKey() == null
+                    ? f_service.reservePartitionedWorkLanes(m_jobs.size()) - 1 : 0;
+            int assigned = 0;
+            try
+                {
+                while (assigned < reserved)
+                    {
+                    PartitionedInvokeTask helper = new PartitionedInvokeTask(this, true);
+                    ++assigned;
+                    f_tasks.add(helper);
+                    if (f_failure.get() == null)
+                        {
+                        f_service.getDaemonPool().add(helper);
+                        }
+                    else
+                        {
+                        helper.cancelQueued();
+                        }
+                    }
+                }
+            catch (Throwable e)
+                {
+                fail(e);
+                }
+            finally
+                {
+                f_service.releasePartitionedWorkLanes(reserved - assigned);
+                }
+            }
+
+        protected Runnable claim()
+            {
+            if (f_failure.get() != null)
+                {
+                return null;
+                }
+            int index = f_next.getAndIncrement();
+            if (index >= m_jobs.size())
+                {
+                return null;
+                }
+            f_request.checkTimeoutRemaining();
+            return m_jobs.get(index);
+            }
+
+        protected void fail(Throwable e)
+            {
+            if (f_failure.compareAndSet(null, e))
+                {
+                // Cancel unstarted helpers immediately. A running helper keeps
+                // its permit until it actually exits, even after abandonment.
+                for (PartitionedInvokeTask task : f_tasks)
+                    {
+                    task.cancelQueued();
+                    }
+                try
+                    {
+                    f_service.failPartitionedInvoke(f_request, e);
+                    }
+                catch (Throwable failure)
+                    {
+                    if (failure != e)
+                        {
+                        e.addSuppressed(failure);
+                        }
+                    }
+                }
+            }
+
+        private final PartitionedCache f_service;
+        private final DistributedCacheRequest f_request;
+        private final AtomicInteger f_next = new AtomicInteger();
+        private final AtomicReference<Throwable> f_failure = new AtomicReference<>();
+        private final java.util.concurrent.ConcurrentLinkedQueue<PartitionedInvokeTask> f_tasks =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        private volatile List<Runnable> m_jobs;
+        }
+
+    /**
+     * Local-only worker task. Delegating request traits preserves priority,
+     * ordered admission and virtual-pool read-only classification.
+     */
+    protected static class PartitionedInvokeTask extends DistributedCacheRequest
+        {
+        protected PartitionedInvokeTask(PartitionedInvokeContext context, boolean helper)
+            {
+            f_context = context;
+            f_helper = helper;
+            setService(context.f_service);
+            setCacheId(context.f_request.getCacheId());
+            setTracingSpanContext(context.f_request.getTracingSpanContext());
+            setProcessedPartitions(new PartitionSet(context.f_service.getPartitionCount()));
+            }
+
+        @Override
+        public Object getAssociatedKey()
+            {
+            return f_context.f_request.getAssociatedKey();
+            }
+
+        @Override
+        public boolean isReadOnly()
+            {
+            return f_context.f_request.isReadOnly();
+            }
+
+        @Override
+        public int getSchedulingPriority()
+            {
+            return f_context.f_request.getSchedulingPriority();
+            }
+
+        @Override
+        public long getExecutionTimeoutMillis()
+            {
+            return f_context.f_request.getExecutionTimeoutMillis();
+            }
+
+        @Override
+        public long getRequestTimeoutMillis()
+            {
+            return f_context.f_request.getRequestTimeoutMillis();
+            }
+
+        @Override
+        public void run()
+            {
+            if (!f_state.compareAndSet(0, 1))
+                {
+                return;
+                }
+            try
+                {
+                if (!f_helper)
+                    {
+                    f_context.start();
+                    }
+                for (Runnable job; (job = f_context.claim()) != null; )
+                    {
+                    job.run();
+                    if (job instanceof DistributedCacheRequest request)
+                        {
+                        PartitionSet parts = request.getProcessedPartitions();
+                        if (parts != null)
+                            {
+                            getProcessedPartitions().add(parts);
+                            }
+                        }
+                    else if (job instanceof com.tangosol.coherence.component.util.PartialJob partial)
+                        {
+                        getProcessedPartitions().add(partial.getPartition());
+                        }
+                    }
+                }
+            catch (Throwable e)
+                {
+                f_context.fail(e);
+                }
+            finally
+                {
+                f_state.set(2);
+                if (f_helper)
+                    {
+                    f_context.f_service.releasePartitionedWorkLanes(1);
+                    }
+                }
+            }
+
+        @Override
+        public void runCanceled(boolean abandoned)
+            {
+            if (f_state.get() == 0 && f_context.m_jobs != null
+                    && f_context.f_next.get() >= f_context.m_jobs.size())
+                {
+                // An unused helper need not turn completed work into a failure.
+                cancelQueued();
+                }
+            else if (f_state.get() != 2)
+                {
+                f_context.fail(new RequestTimeoutException());
+                }
+            }
+
+        protected void cancelQueued()
+            {
+            if (f_state.compareAndSet(0, 2) && f_helper)
+                {
+                f_context.f_service.releasePartitionedWorkLanes(1);
+                }
+            }
+
+        private final PartitionedInvokeContext f_context;
+        private final boolean f_helper;
+        private final AtomicInteger f_state = new AtomicInteger();
         }
 
     /**
@@ -28951,6 +29240,25 @@ public class PartitionedCache
         @Override
         protected void scheduleJobs()
             {
+            PartitionedCache service = (PartitionedCache) getService();
+            if (isByPartition() && getReadException() == null && !getKeySet().isEmpty())
+                {
+                service.submitPartitionedInvoke(this);
+                }
+            else
+                {
+                for (Runnable job : createPartitionJobs())
+                    {
+                    service.getDaemonPool().add(job);
+                    }
+                }
+            }
+
+        /**
+         * Prepare independent partition operations without scheduling them.
+         */
+        protected List<Runnable> createPartitionJobs()
+            {
             // import Component.Net.RequestContext as com.tangosol.coherence.component.net.RequestContext;
             // import Component.Util.DaemonPool as com.tangosol.coherence.component.util.DaemonPool;
             // import com.tangosol.util.Binary;
@@ -28962,7 +29270,7 @@ public class PartitionedCache
             // import java.util.Set;
             
             PartitionedCache    service  = (PartitionedCache) getService();
-            com.tangosol.coherence.component.util.DaemonPool pool     = service.getDaemonPool();
+            List<Runnable> jobs = new ArrayList<>();
             Set        setKeys  = getKeySet();
             int        cEntries = setKeys.size();
             
@@ -28978,9 +29286,9 @@ public class PartitionedCache
                     Set ordered = job.instantiateKeySet(keys.size());
                     ordered.addAll(keys);
                     job.setKeySet(ordered);
-                    pool.add(job);
+                    jobs.add(job);
                     });
-                return;
+                return jobs;
                 }
 
             PartitionedCache.PartialMapResponse msgResponse = (PartitionedCache.PartialMapResponse)
@@ -28991,7 +29299,7 @@ public class PartitionedCache
                 {
                 msgResponse.setException(service.tagException(getReadException()));
                 service.post(msgResponse);
-                return;
+                return jobs;
                 }
             
             // we need to prepare result arrays up-front
@@ -29044,8 +29352,9 @@ public class PartitionedCache
                 job.setResultIndex(iEntry);
                 iEntry += job.getMap().size();
             
-                pool.add(job);
+                jobs.add(job);
                 }
+            return jobs;
             }
         
         // Accessor for the property "Processor"
@@ -29823,22 +30132,14 @@ public class PartitionedCache
         @Override
         public void onReceived()
             {
-            if (!(this instanceof PartitionedInvokeFilterRequest || this instanceof ReadOnlyPartitionedInvokeFilterRequest)
-                    || getReadException() != null || getRequestMask().isEmpty())
+            if ((this instanceof PartitionedInvokeFilterRequest || this instanceof ReadOnlyPartitionedInvokeFilterRequest)
+                    && getReadException() == null && !getRequestMask().isEmpty())
+                {
+                ((PartitionedCache) getService()).submitPartitionedInvoke(this);
+                }
+            else
                 {
                 super.onReceived();
-                return;
-                }
-
-            // The sender's mask may be updated by replies on a local invocation.
-            PartitionedCache service = (PartitionedCache) getService();
-            PartitionSet     parts   = new PartitionSet(getRequestMask());
-            for (int part = parts.next(0); part >= 0; part = parts.next(part + 1))
-                {
-                InvokeFilterRequest job = partitionJob(this);
-                job.setRequestMask(service.instantiatePartitionSet(part));
-                job.m_fPartitionJob = true;
-                service.getDaemonPool().add(job);
                 }
             }
 

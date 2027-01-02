@@ -70,5 +70,6 @@
     <class name="processor.VirtualDaemonPoolProcessorTests$RecordingAsyncProcessor" source="manual" executable="true"/>
     <class name="processor.VirtualDaemonPoolProcessorTests$SlowIncrementProcessor" source="manual" executable="true"/>
     <class name="processor.IndexRecheckTests$Mark" source="manual" executable="true"/>
+    <class name="processor.PartitionedInvokeSchedulingTests$Work" source="manual" executable="true"/>
   </allowed-classes>
 </security-config>

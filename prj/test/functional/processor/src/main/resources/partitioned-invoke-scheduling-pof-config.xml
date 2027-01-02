@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!--
+  Copyright (c) 2027, Oracle and/or its affiliates.
+
+  Licensed under the Universal Permissive License v 1.0 as shown at
+  https://oss.oracle.com/licenses/upl.
+  -->
+<pof-config xmlns="http://xmlns.oracle.com/coherence/coherence-pof-config">
+  <user-type-list>
+    <include>coherence-pof-config.xml</include>
+    <user-type><type-id>18500</type-id><class-name>processor.PartitionedInvokeSchedulingTests$Work</class-name></user-type>
+  </user-type-list>
+</pof-config>
